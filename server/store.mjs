@@ -1,0 +1,352 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+
+export const id = () => randomUUID();
+export const now = () => new Date().toISOString();
+// Preparing the same SQL on every call is pure overhead; keep one statement per
+// connection and SQL string. The set of distinct statements is fixed by the routes.
+const statementCaches = new WeakMap();
+export function prepare(db, sql) {
+  let cache = statementCaches.get(db);
+  if (!cache) {
+    cache = new Map();
+    statementCaches.set(db, cache);
+  }
+  let statement = cache.get(sql);
+  if (!statement) {
+    statement = db.prepare(sql);
+    cache.set(sql, statement);
+  }
+  return statement;
+}
+export function createStatements(db) {
+  return {
+    get: (sql, ...args) => prepare(db, sql).get(...args),
+    all: (sql, ...args) => prepare(db, sql).all(...args),
+    run: (sql, ...args) => prepare(db, sql).run(...args),
+  };
+}
+export function openStore(path) {
+  const db = new DatabaseSync(path);
+  db.exec(`
+    PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('admin','member')), created_at TEXT NOT NULL,
+      student_id TEXT, nickname TEXT NOT NULL DEFAULT '', position TEXT NOT NULL DEFAULT '干事',
+      status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('pending','approved','rejected','deleted')),
+      access_role TEXT NOT NULL DEFAULT 'staff' CHECK(access_role IN ('minister','vice_minister','staff')),
+      avatar_attachment_id TEXT REFERENCES attachments(id)
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS credentials (
+      username TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE REFERENCES users(id), password_hash TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workspace_settings (
+      setting_key TEXT PRIMARY KEY, value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS registration_reviews (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), reviewer_id TEXT NOT NULL REFERENCES users(id),
+      decision TEXT NOT NULL CHECK(decision IN ('approved','rejected')), note TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS tasks (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
+      deadline TEXT NOT NULL, reference TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','withdrawn'))
+    );
+    CREATE TABLE IF NOT EXISTS slots (
+      id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id), name TEXT NOT NULL,
+      capacity INTEGER NOT NULL CHECK(capacity BETWEEN 1 AND 20), hours REAL NOT NULL CHECK(hours>0),
+      deleted_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS claims (
+      id TEXT PRIMARY KEY, slot_id TEXT NOT NULL REFERENCES slots(id), user_id TEXT NOT NULL REFERENCES users(id),
+      status TEXT NOT NULL CHECK(status IN ('active','submitted','revision','approved','withdrawn')),
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      cancelled_by_task INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_by_task IN (0,1)),
+      cancelled_by_manager INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_by_manager IN (0,1))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS unique_active_claim ON claims(slot_id,user_id) WHERE status!='withdrawn';
+    CREATE TABLE IF NOT EXISTS submissions (
+      id TEXT PRIMARY KEY, claim_id TEXT NOT NULL REFERENCES claims(id), version INTEGER NOT NULL,
+      note TEXT NOT NULL, link TEXT NOT NULL, hours REAL NOT NULL CHECK(hours>0), created_at TEXT NOT NULL,
+      UNIQUE(claim_id,version)
+    );
+    CREATE TABLE IF NOT EXISTS attachments (
+      id TEXT PRIMARY KEY, stored_name TEXT NOT NULL UNIQUE, original_name TEXT NOT NULL,
+      mime TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>0), sha256 TEXT NOT NULL,
+      created_at TEXT NOT NULL, created_by TEXT NOT NULL REFERENCES users(id)
+    );
+    CREATE TABLE IF NOT EXISTS task_attachments (
+      task_id TEXT NOT NULL REFERENCES tasks(id), attachment_id TEXT NOT NULL REFERENCES attachments(id),
+      position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4), PRIMARY KEY(task_id,attachment_id),
+      UNIQUE(task_id,position)
+    );
+    CREATE TABLE IF NOT EXISTS submission_attachments (
+      submission_id TEXT NOT NULL REFERENCES submissions(id), attachment_id TEXT NOT NULL REFERENCES attachments(id),
+      position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4), PRIMARY KEY(submission_id,attachment_id),
+      UNIQUE(submission_id,position)
+    );
+    CREATE TABLE IF NOT EXISTS reviews (
+      id TEXT PRIMARY KEY, submission_id TEXT NOT NULL UNIQUE REFERENCES submissions(id),
+      user_id TEXT NOT NULL REFERENCES users(id), decision TEXT NOT NULL CHECK(decision IN ('approved','revision')),
+      note TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS work_materials (
+      id TEXT PRIMARY KEY, category TEXT NOT NULL CHECK(category IN ('requirement','example')),
+      title TEXT NOT NULL, description TEXT NOT NULL, link TEXT NOT NULL,
+      created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS work_material_attachments (
+      work_material_id TEXT NOT NULL REFERENCES work_materials(id),
+      attachment_id TEXT NOT NULL REFERENCES attachments(id),
+      position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4),
+      PRIMARY KEY(work_material_id,attachment_id), UNIQUE(work_material_id,position)
+    );
+    CREATE TABLE IF NOT EXISTS events (
+      id TEXT PRIMARY KEY, task_id TEXT REFERENCES tasks(id), user_id TEXT NOT NULL REFERENCES users(id),
+      action TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), task_id TEXT REFERENCES tasks(id),
+      type TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL,
+      dedupe_key TEXT NOT NULL UNIQUE, read_at TEXT, created_at TEXT NOT NULL, deleted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_slots_task ON slots(task_id);
+    CREATE INDEX IF NOT EXISTS idx_claims_slot ON claims(slot_id);
+    CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,read_at,created_at);
+    CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id,position);
+    CREATE INDEX IF NOT EXISTS idx_work_material_attachments_material ON work_material_attachments(work_material_id,position);
+  `);
+  // Versioned migrations tracked by PRAGMA user_version. Step 1 keeps its column
+  // guards so databases created before versioning re-run it harmlessly once;
+  // append new steps as `if (schemaVersion < 2) { ... }` and so on.
+  const schemaVersion = db.prepare('PRAGMA user_version').get().user_version;
+  if (schemaVersion < 1) {
+    // Migrate local databases created before account applications were added.
+    let userColumns = db
+      .prepare('PRAGMA table_info(users)')
+      .all()
+      .map((column) => column.name);
+    if (!userColumns.includes('student_id'))
+      db.exec('ALTER TABLE users ADD COLUMN student_id TEXT');
+    if (!userColumns.includes('nickname'))
+      db.exec("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
+    if (!userColumns.includes('position'))
+      db.exec("ALTER TABLE users ADD COLUMN position TEXT NOT NULL DEFAULT '干事'");
+    if (!userColumns.includes('status'))
+      db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'");
+    if (!userColumns.includes('access_role'))
+      db.exec(
+        "ALTER TABLE users ADD COLUMN access_role TEXT NOT NULL DEFAULT 'staff' CHECK(access_role IN ('minister','vice_minister','staff'))",
+      );
+    if (!userColumns.includes('avatar_attachment_id'))
+      db.exec('ALTER TABLE users ADD COLUMN avatar_attachment_id TEXT REFERENCES attachments(id)');
+    if (userColumns.includes('openid')) {
+      db.exec('PRAGMA foreign_keys=OFF');
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        db.exec(`
+        CREATE TABLE users_rebuilt (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK(role IN ('admin','member')), created_at TEXT NOT NULL,
+          student_id TEXT, nickname TEXT NOT NULL DEFAULT '', position TEXT NOT NULL DEFAULT '干事',
+          status TEXT NOT NULL DEFAULT 'approved' CHECK(status IN ('pending','approved','rejected','deleted')),
+          access_role TEXT NOT NULL DEFAULT 'staff' CHECK(access_role IN ('minister','vice_minister','staff')),
+          avatar_attachment_id TEXT REFERENCES attachments(id)
+        );
+        INSERT INTO users_rebuilt (id,name,role,created_at,student_id,nickname,position,status,access_role,avatar_attachment_id)
+          SELECT id,name,role,created_at,student_id,nickname,position,status,access_role,avatar_attachment_id FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_rebuilt RENAME TO users;
+      `);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      } finally {
+        db.exec('PRAGMA foreign_keys=ON');
+      }
+      userColumns = db
+        .prepare('PRAGMA table_info(users)')
+        .all()
+        .map((column) => column.name);
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)');
+    db.prepare(
+      "UPDATE users SET nickname=CASE WHEN nickname IS NULL OR nickname='' THEN name ELSE nickname END, position=CASE WHEN role='admin' OR position='主席' THEN '部长' WHEN position='副主席' THEN '副部长' WHEN position IS NULL OR position='' THEN '干事' ELSE position END, status=CASE WHEN status IS NULL OR status='' THEN 'approved' ELSE status END, access_role=CASE WHEN role='admin' THEN 'minister' WHEN access_role IS NULL OR access_role='' THEN 'staff' ELSE access_role END",
+    ).run();
+    const legacyUsers = db
+      .prepare("SELECT id FROM users WHERE student_id IS NULL OR student_id='' ORDER BY rowid")
+      .all();
+    const usedStudentIds = new Set(
+      db
+        .prepare("SELECT student_id FROM users WHERE student_id IS NOT NULL AND student_id!=''")
+        .all()
+        .map((row) => row.student_id),
+    );
+    legacyUsers.forEach((user, index) => {
+      let suffix = String(index + 1).padStart(8, '0'),
+        candidate = 'LG' + suffix;
+      while (usedStudentIds.has(candidate)) {
+        suffix = String(Number(suffix) + 1).padStart(8, '0');
+        candidate = 'LG' + suffix;
+      }
+      usedStudentIds.add(candidate);
+      db.prepare('UPDATE users SET student_id=? WHERE id=?').run(candidate, user.id);
+    });
+    db.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS users_student_id_uq ON users(student_id) WHERE student_id IS NOT NULL AND student_id!=''",
+    );
+    // Keep existing local databases usable after adding optional metadata columns.
+    const taskColumns = db
+      .prepare('PRAGMA table_info(tasks)')
+      .all()
+      .map((column) => column.name);
+    if (!taskColumns.includes('status'))
+      db.exec(
+        "ALTER TABLE tasks ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','withdrawn'))",
+      );
+    db.prepare("UPDATE tasks SET status='active' WHERE status IS NULL OR status='' ").run();
+    const slotColumns = db
+      .prepare('PRAGMA table_info(slots)')
+      .all()
+      .map((column) => column.name);
+    if (!slotColumns.includes('deleted_at'))
+      db.exec('ALTER TABLE slots ADD COLUMN deleted_at TEXT');
+    const claimColumns = db
+      .prepare('PRAGMA table_info(claims)')
+      .all()
+      .map((column) => column.name);
+    if (!claimColumns.includes('cancelled_by_task'))
+      db.exec(
+        'ALTER TABLE claims ADD COLUMN cancelled_by_task INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_by_task IN (0,1))',
+      );
+    if (!claimColumns.includes('cancelled_by_manager'))
+      db.exec(
+        'ALTER TABLE claims ADD COLUMN cancelled_by_manager INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_by_manager IN (0,1))',
+      );
+    const submissionColumns = db
+      .prepare('PRAGMA table_info(submissions)')
+      .all()
+      .map((column) => column.name);
+    if (!submissionColumns.includes('attachment_id'))
+      db.exec('ALTER TABLE submissions ADD COLUMN attachment_id TEXT REFERENCES attachments(id)');
+    const notificationColumns = db
+      .prepare('PRAGMA table_info(notifications)')
+      .all()
+      .map((column) => column.name);
+    if (!notificationColumns.includes('deleted_at'))
+      db.exec('ALTER TABLE notifications ADD COLUMN deleted_at TEXT');
+    db.exec('PRAGMA user_version = 1');
+  }
+  if (schemaVersion < 2) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS task_attachments (
+        task_id TEXT NOT NULL REFERENCES tasks(id), attachment_id TEXT NOT NULL REFERENCES attachments(id),
+        position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4), PRIMARY KEY(task_id,attachment_id),
+        UNIQUE(task_id,position)
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id,position);
+      PRAGMA user_version = 2;
+    `);
+  }
+  return db;
+}
+export function transaction(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+export function record(db, task, user, action, detail) {
+  prepare(db, 'INSERT INTO events VALUES (?,?,?,?,?,?)').run(
+    id(),
+    task,
+    user,
+    action,
+    detail,
+    now(),
+  );
+}
+export function seedDemo(db) {
+  if (db.prepare('SELECT id FROM users LIMIT 1').get()) return;
+  transaction(db, () => {
+    for (const [key, name, role, accessRole, studentId, position] of [
+      ['minister', '部长（演示）', 'admin', 'minister', 'DM00000001', '部长'],
+      ['member-a', '林同学（演示）', 'member', 'vice_minister', 'DM00000002', '副部长'],
+      ['member-b', '陈同学（演示）', 'member', 'staff', 'DM00000003', '干事'],
+    ]) {
+      db.prepare(
+        'INSERT INTO users (id,name,role,created_at,student_id,nickname,position,status,access_role) VALUES (?,?,?,?,?,?,?,?,?)',
+      ).run(
+        key,
+        name,
+        role,
+        now(),
+        studentId,
+        name.replace('（演示）', ''),
+        position,
+        'approved',
+        accessRole,
+      );
+    }
+    const rows = [
+      [
+        '迎新季 · 把第一份校园记忆留下来',
+        '为学院迎新活动制作宣传内容。文案需包含活动信息和新生寄语；摄影请交付精选照片及原片链接；设计请提供可编辑源文件链接。',
+        3,
+        [
+          ['推送文案', 1, 2],
+          ['现场摄影', 2, 3],
+          ['视觉设计', 1, 3],
+        ],
+      ],
+      [
+        '网络安全宣传周 · 科普推送',
+        '围绕密码安全、钓鱼邮件与个人信息保护，完成一篇面向同学的科普推送。请注明事实来源并附排版预览。',
+        6,
+        [
+          ['内容采编', 2, 3],
+          ['推送排版', 1, 2],
+        ],
+      ],
+      [
+        '部门招新 · 宣传海报',
+        '设计招新海报一张，包含部门介绍与报名入口占位。提交预览图及源文件链接，文案以最终确认版本为准。',
+        8,
+        [['海报设计', 1, 4]],
+      ],
+    ];
+    for (const [title, description, days, slots] of rows) {
+      const task = id();
+      db.prepare(
+        'INSERT INTO tasks (id,title,description,deadline,reference,created_by,created_at,status) VALUES (?,?,?,?,?,?,?,?)',
+      ).run(
+        task,
+        title,
+        description,
+        new Date(Date.now() + days * 86400000).toISOString(),
+        '',
+        'minister',
+        now(),
+        'active',
+      );
+      slots.forEach(([name, capacity, hours]) =>
+        db
+          .prepare('INSERT INTO slots (id,task_id,name,capacity,hours) VALUES (?,?,?,?,?)')
+          .run(id(), task, name, capacity, hours),
+      );
+      record(db, task, 'minister', '发布任务', '示例任务，仅用于体验');
+    }
+  });
+}

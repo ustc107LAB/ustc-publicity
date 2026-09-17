@@ -1,0 +1,284 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createApp } from '../server/app.mjs';
+import { assets } from '../server/web-assets.mjs';
+
+test('browser modules are served as JavaScript and private paths remain unavailable', async (t) => {
+  const app = createApp({ demo: true });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => app.server.close(resolve));
+    app.db.close();
+  });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const html = await (await fetch(base)).text();
+  assert.match(html, /<script type="module" src="\/app.js"/);
+  for (const url of Object.keys(assets).filter((url) => url.endsWith('.js'))) {
+    const response = await fetch(base + url);
+    assert.equal(response.status, 200, url);
+    assert.match(response.headers.get('content-type'), /text\/javascript/, url);
+    const source = await response.text();
+    for (const match of source.matchAll(/from ['"]([^'"]+)['"]/g)) {
+      const dependency = new URL(match[1], base + url).pathname;
+      assert.ok(Object.hasOwn(assets, dependency), `${url} imports missing asset ${dependency}`);
+    }
+  }
+  for (const url of [
+    '/routes/accounts.mjs',
+    '/views/../../.env',
+    '/node_modules/prettier/package.json',
+  ]) {
+    assert.notEqual((await fetch(base + url)).status, 200, url);
+  }
+});
+
+test('browser entry initializes and navigates all views through the real HTTP API', async (t) => {
+  const app = createApp({ demo: true });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const originalFetch = globalThis.fetch;
+  const previous = new Map(
+    ['document', 'window', 'location'].map((key) => [
+      key,
+      Object.getOwnPropertyDescriptor(globalThis, key),
+    ]),
+  );
+  const nodes = new Map(
+    ['#app', '#main', '#cards', '#result-count', '#dialog', '#toast'].map((key) => [
+      key,
+      { innerHTML: '', textContent: '' },
+    ]),
+  );
+  const listeners = new Map();
+  globalThis.document = {
+    querySelector: (selector) => {
+      assert.ok(nodes.has(selector), selector);
+      return nodes.get(selector);
+    },
+    addEventListener: (type, handler) => {
+      const handlers = listeners.get(type) || [];
+      handlers.push(handler);
+      listeners.set(type, handlers);
+    },
+    removeEventListener: (type, handler) => {
+      listeners.set(
+        type,
+        (listeners.get(type) || []).filter((item) => item !== handler),
+      );
+    },
+  };
+  globalThis.window = { addEventListener() {} };
+  globalThis.location = { hash: '#all' };
+  let cookie = '';
+  globalThis.fetch = async (url, options = {}) => {
+    const response = await originalFetch(new URL(url, base), {
+      ...options,
+      headers: { ...options.headers, Cookie: cookie },
+    });
+    const next = response.headers.get('set-cookie');
+    if (next) cookie = next.split(';')[0];
+    return response;
+  };
+  t.after(async () => {
+    globalThis.fetch = originalFetch;
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+    await new Promise((resolve) => app.server.close(resolve));
+    app.db.close();
+  });
+  await import('../web/app.js');
+  for (let i = 0; i < 100 && !nodes.get('#app').innerHTML.includes('部长工作台'); i++)
+    await delay(10);
+  assert.match(nodes.get('#app').innerHTML, /部长工作台/);
+  assert.ok(listeners.has('submit'));
+  const button = { dataset: { action: 'demo', account: 'minister' }, disabled: false };
+  await listeners.get('click')[0]({ target: { closest: () => button } });
+  const { S } = await import('../web/state.js');
+  const { navigate } = await import('../web/router.js');
+  assert.equal(S.me.role, 'admin');
+  assert.match(nodes.get('#app').innerHTML, /data-action="about"/);
+  nodes.get('#dialog').showModal = () => {
+    nodes.get('#dialog').open = true;
+  };
+  nodes.get('#dialog').close = () => {
+    nodes.get('#dialog').open = false;
+  };
+  const aboutButton = { dataset: { action: 'about' }, disabled: false };
+  await listeners.get('click')[0]({ target: { closest: () => aboutButton } });
+  assert.equal(nodes.get('#dialog').open, true);
+  assert.match(nodes.get('#dialog').innerHTML, /关于宣传部协作台/);
+  assert.match(nodes.get('#dialog').innerHTML, /HELLO，部长/);
+  assert.match(nodes.get('#dialog').innerHTML, /让每一份热情都有回响/);
+  assert.match(nodes.get('#dialog').innerHTML, /class="pet"/);
+  const inviteButton = { dataset: { action: 'invite' }, disabled: false };
+  await listeners.get('click')[0]({ target: { closest: () => inviteButton } });
+  assert.match(nodes.get('#dialog').innerHTML, /id="invite-code"/);
+  assert.match(nodes.get('#dialog').innerHTML, /readonly/);
+  assert.match(nodes.get('#dialog').innerHTML, /data-action="select-invite"/);
+  assert.match(nodes.get('#dialog').innerHTML, /若浏览器限制自动复制/);
+  assert.match(nodes.get('#cards').innerHTML, /查看任务/);
+  for (const [route, text] of [
+    ['#team', '待审核注册'],
+    ['#account', '个人信息'],
+    ['#materials', '工作资料'],
+    ['#mine', '我的工作'],
+    ['#notifications', '通知中心'],
+    ['#review', '待审核'],
+  ]) {
+    location.hash = route;
+    await navigate();
+    assert.equal(nodes.get('#dialog').open, false);
+    assert.match(nodes.get('#main').innerHTML, new RegExp(text));
+  }
+  location.hash = '#task/' + S.tasks[0].id;
+  await navigate();
+  assert.match(nodes.get('#main').innerHTML, /工作要求/);
+  assert.match(nodes.get('#main').innerHTML, /工作记录/);
+  const { renderAuth, renderPending } = await import('../web/views/auth.js');
+  S.config.demo = false;
+  S.config.setupRequired = false;
+  S.auth = 'register';
+  renderAuth();
+  assert.match(nodes.get('#app').innerHTML, /name="studentId"/);
+  assert.match(nodes.get('#app').innerHTML, /name="passwordConfirm"/);
+  renderPending({ name: '测试成员', nickname: '<script>', studentId: 'PB25331945' });
+  assert.match(nodes.get('#app').innerHTML, /等待部长审核/);
+  assert.doesNotMatch(nodes.get('#app').innerHTML, /<script>/);
+
+  const { renderList } = await import('../web/views/tasks.js');
+  S.me = { id: 'member-a', role: 'member' };
+  S.view = 'mine';
+  S.filter = '全部';
+  S.query = '';
+  S.tasks = [
+    {
+      id: 'mine-task',
+      title: '我的工时',
+      description: '展示最近一次提交的累计工时。',
+      deadline: new Date(Date.now() + 86400000).toISOString(),
+      status: '进行中',
+      taskStatus: 'active',
+      capacity: 1,
+      filled: 1,
+      overdue: false,
+      complete: false,
+      pending: 1,
+      slots: [{ name: '文案', filled: 1, capacity: 1 }],
+      mine: [{ status: 'submitted' }],
+      mineHours: 4.5,
+    },
+  ];
+  renderList();
+  assert.match(nodes.get('#main').innerHTML, /我的已填报时长/);
+  assert.match(nodes.get('#cards').innerHTML, /已填报工作时长：<strong>4.5 小时/);
+
+  S.view = 'all';
+  S.tasks = [
+    {
+      ...S.tasks[0],
+      id: 'available-task',
+      title: '可认领任务',
+      status: '待认领',
+      taskStatus: 'active',
+      filled: 0,
+      mine: [],
+      slots: [{ name: '文案', filled: 0, capacity: 1 }],
+    },
+    {
+      ...S.tasks[0],
+      id: 'withdrawn-task',
+      title: '已撤回任务',
+      status: '已撤回',
+      taskStatus: 'withdrawn',
+      filled: 0,
+      mine: [],
+      slots: [{ name: '摄影', filled: 0, capacity: 1 }],
+    },
+  ];
+  renderList();
+  assert.match(nodes.get('#main').innerHTML, /待认领任务<\/div><div class="value">1<\/div>/);
+  assert.doesNotMatch(nodes.get('#cards').innerHTML, /已撤回任务/);
+  assert.equal(nodes.get('#result-count').textContent, '1 个任务');
+
+  const { renderTeam } = await import('../web/views/team.js');
+  S.me = { id: 'minister', role: 'admin', accessRole: 'minister' };
+  S.registrations = [];
+  S.stats = [
+    {
+      id: 'disabled-member',
+      studentId: 'PB25331999',
+      name: '已停用成员',
+      nickname: '旧成员',
+      position: '干事',
+      status: 'deleted',
+      role: 'member',
+      accessRole: 'staff',
+      active: 0,
+      plannedHours: 0,
+      pending: 0,
+      completed: 1,
+      actualHours: 2,
+    },
+  ];
+  renderTeam();
+  assert.match(nodes.get('#main').innerHTML, /data-action="purge-user"/);
+  assert.match(nodes.get('#main').innerHTML, /永久删除记录/);
+  const purgeButton = {
+    dataset: { action: 'purge-user', id: 'disabled-member' },
+    disabled: false,
+  };
+  await listeners.get('click')[0]({ target: { closest: () => purgeButton } });
+  assert.match(nodes.get('#dialog').innerHTML, /data-form="purge-user"/);
+  assert.match(nodes.get('#dialog').innerHTML, /输入“永久删除”确认/);
+
+  const { copyInvite } = await import('../web/actions.js');
+  const copied = {
+      value: '',
+      selected: false,
+      removed: false,
+      clipboardText: '',
+      prevented: false,
+    },
+    copyEvent = {
+      clipboardData: {
+        setData(type, value) {
+          assert.equal(type, 'text/plain');
+          copied.clipboardText = value;
+        },
+      },
+      preventDefault() {
+        copied.prevented = true;
+      },
+    };
+  document.createElement = () => ({
+    style: {},
+    setAttribute() {},
+    focus() {},
+    select() {
+      copied.selected = true;
+    },
+    remove() {
+      copied.removed = true;
+    },
+    set value(value) {
+      copied.value = value;
+    },
+  });
+  document.body = { append() {} };
+  document.execCommand = (command) => {
+    if (command !== 'copy') return false;
+    for (const handler of listeners.get('copy') || []) handler(copyEvent);
+    return true;
+  };
+  assert.equal(await copyInvite('invite-code-at-least-16'), 'legacy');
+  assert.deepEqual(copied, {
+    value: 'invite-code-at-least-16',
+    selected: true,
+    removed: true,
+    clipboardText: 'invite-code-at-least-16',
+    prevented: true,
+  });
+});

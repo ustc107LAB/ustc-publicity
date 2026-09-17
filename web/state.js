@@ -1,0 +1,15 @@
+export const S = {
+  config: {},
+  me: null,
+  tasks: [],
+  materials: [],
+  stats: [],
+  registrations: [],
+  notifications: [],
+  notificationUnread: 0,
+  view: 'all',
+  filter: '全部',
+  query: '',
+  auth: 'login',
+  detail: null,
+};

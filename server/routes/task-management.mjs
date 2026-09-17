@@ -1,0 +1,395 @@
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_JSON_UPLOAD_BYTES,
+  MAX_MULTIPART_UPLOAD_BYTES,
+} from '../attachments.mjs';
+import { body, isMultipart, multipart } from '../http-body.mjs';
+import { id, now, record, transaction } from '../store.mjs';
+import { fail, link, number, str } from '../validation.mjs';
+import {
+  requireMinister,
+  requireTaskManager,
+  requireTaskOwnerOrMinister,
+} from '../permissions.mjs';
+import { notify } from '../notifications.mjs';
+
+const resourceId = /^[a-f0-9-]{36}$/;
+
+function list(value) {
+  if (value === undefined || value === null || value === '') return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+function attachmentIds(value, field) {
+  const values = list(value);
+  if (values.some((item) => typeof item !== 'string' || !resourceId.test(item)))
+    fail(400, `${field}格式不正确`);
+  if (new Set(values).size !== values.length) fail(400, `${field}不能重复`);
+  return values;
+}
+
+function slotsFrom(value) {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    fail(400, '岗位格式不正确');
+  }
+}
+
+function taskInput(value) {
+  const title = str(value.title, '任务标题', 80),
+    description = str(value.description, '任务说明', 6000),
+    reference = link(value.reference),
+    deadline = Date.parse(value.deadline),
+    slotsValue = slotsFrom(value.slots);
+  if (
+    !Number.isFinite(deadline) ||
+    deadline <= Date.now() ||
+    deadline > Date.now() + 366 * 86400000
+  )
+    fail(400, '截止时间须在未来一年内');
+  if (!Array.isArray(slotsValue) || slotsValue.length < 1 || slotsValue.length > 10)
+    fail(400, '请设置 1–10 个岗位');
+  const slots = slotsValue.map((slot) => ({
+    id: typeof slot?.id === 'string' ? slot.id : '',
+    name: str(slot?.name, '岗位名称', 30),
+    capacity: number(slot?.capacity, '人数', 1, 20, true),
+    hours: number(slot?.hours, '预计每人工时', 0.5, 100),
+  }));
+  if (new Set(slots.map((slot) => slot.name)).size !== slots.length) fail(400, '岗位名称不能重复');
+  const sourceTaskId = typeof value.sourceTaskId === 'string' ? value.sourceTaskId.trim() : '';
+  if (sourceTaskId && !resourceId.test(sourceTaskId)) fail(400, '来源任务格式不正确');
+  return {
+    title,
+    description,
+    reference,
+    deadline: new Date(deadline).toISOString(),
+    slots,
+    attachments: list(value.attachments),
+    removeAttachments: attachmentIds(value.removeAttachments, '待移除附件'),
+    reuseAttachments: attachmentIds(value.reuseAttachments, '待复制附件'),
+    sourceTaskId,
+  };
+}
+
+export function createTaskManagementRoutes({
+  db,
+  get,
+  all,
+  run,
+  domain,
+  attachmentService,
+  uploadDir,
+}) {
+  const attachmentRowsFor = (taskId) =>
+    all(
+      `SELECT a.* FROM task_attachments ta JOIN attachments a ON a.id=ta.attachment_id WHERE ta.task_id=? ORDER BY ta.position`,
+      taskId,
+    );
+  const linkAttachments = (taskId, attachments, start = 0) => {
+    attachments.forEach((attachment, index) =>
+      run('INSERT INTO task_attachments VALUES (?,?,?)', taskId, attachment.id, start + index),
+    );
+  };
+  const readTaskInput = async (req) => {
+    if (!isMultipart(req)) return { input: taskInput(await body(req, MAX_JSON_UPLOAD_BYTES)) };
+    const parsed = await multipart(req, {
+      uploadDir,
+      maxBytes: MAX_MULTIPART_UPLOAD_BYTES,
+      maxFileBytes: MAX_ATTACHMENT_BYTES,
+    });
+    try {
+      return {
+        input: taskInput({ ...parsed.fields, attachments: parsed.files }),
+        uploaded: parsed.files,
+      };
+    } catch (error) {
+      await attachmentService.removeIncomingUploads(parsed.files);
+      throw error;
+    }
+  };
+  const storeAttachments = (uploaded, values, user, write) =>
+    (uploaded
+      ? attachmentService.withUploadedAttachments
+      : attachmentService.withStoredAttachments)(values, user, write);
+  const attachmentStillUsed = (attachmentId) =>
+    get(
+      `SELECT 1 WHERE EXISTS(SELECT 1 FROM task_attachments WHERE attachment_id=?) OR EXISTS(SELECT 1 FROM submission_attachments WHERE attachment_id=?) OR EXISTS(SELECT 1 FROM work_material_attachments WHERE attachment_id=?) OR EXISTS(SELECT 1 FROM users WHERE avatar_attachment_id=?)`,
+      attachmentId,
+      attachmentId,
+      attachmentId,
+      attachmentId,
+    );
+
+  return async function taskManagement({ req, path, method, user }) {
+    if (path === '/api/tasks' && method === 'POST') {
+      requireTaskManager(user);
+      const { input, uploaded } = await readTaskInput(req);
+      return await storeAttachments(uploaded, input.attachments, user, (appended) =>
+        transaction(db, () => {
+          if (input.removeAttachments.length) fail(400, '新任务不能移除附件');
+          let reused = [];
+          if (input.sourceTaskId) {
+            const source = domain.taskExists(input.sourceTaskId);
+            requireTaskOwnerOrMinister(source, user);
+            const available = new Map(
+              attachmentRowsFor(source.id).map((attachment) => [attachment.id, attachment]),
+            );
+            if (input.reuseAttachments.some((attachmentId) => !available.has(attachmentId)))
+              fail(400, '待复制附件不属于来源任务');
+            reused = input.reuseAttachments.map((attachmentId) => available.get(attachmentId));
+          } else if (input.reuseAttachments.length) {
+            fail(400, '复制附件时必须提供来源任务');
+          }
+          if (reused.length + appended.length > 5) fail(400, '每个任务最多保留 5 个附件');
+          const taskId = id();
+          run(
+            'INSERT INTO tasks (id,title,description,deadline,reference,created_by,created_at,status) VALUES (?,?,?,?,?,?,?,?)',
+            taskId,
+            input.title,
+            input.description,
+            input.deadline,
+            input.reference,
+            user.id,
+            now(),
+            'active',
+          );
+          input.slots.forEach((slot) =>
+            run(
+              'INSERT INTO slots (id,task_id,name,capacity,hours) VALUES (?,?,?,?,?)',
+              id(),
+              taskId,
+              slot.name,
+              slot.capacity,
+              slot.hours,
+            ),
+          );
+          attachmentService.persist(appended);
+          linkAttachments(taskId, [...reused, ...appended]);
+          record(
+            db,
+            taskId,
+            user.id,
+            '发布任务',
+            input.title +
+              (reused.length + appended.length
+                ? ` · 附 ${reused.length + appended.length} 个文件`
+                : ''),
+          );
+          return { id: taskId };
+        }),
+      );
+    }
+
+    const taskMatch = path.match(/^\/api\/tasks\/([^/]+)$/);
+    if (taskMatch && method === 'PUT') {
+      const task = domain.taskExists(taskMatch[1]);
+      requireTaskOwnerOrMinister(task, user);
+      domain.requireMutable(task);
+      const { input, uploaded } = await readTaskInput(req);
+      const result = await storeAttachments(uploaded, input.attachments, user, (appended) =>
+        transaction(db, () => {
+          const currentTask = domain.taskExists(task.id);
+          requireTaskOwnerOrMinister(currentTask, user);
+          domain.requireMutable(currentTask);
+          if (input.sourceTaskId || input.reuseAttachments.length)
+            fail(400, '编辑任务时不能复制其他任务的附件');
+          const existing = domain.slotsFor(task.id),
+            existingById = new Map(existing.map((slot) => [slot.id, slot])),
+            suppliedIds = new Set();
+          for (const slot of input.slots) {
+            if (!slot.id) continue;
+            if (!existingById.has(slot.id)) fail(400, '岗位信息已过期，请刷新后重试');
+            if (suppliedIds.has(slot.id)) fail(400, '岗位不能重复');
+            suppliedIds.add(slot.id);
+            const occupied = get(
+              "SELECT COUNT(*) AS n FROM claims WHERE slot_id=? AND status!='withdrawn'",
+              slot.id,
+            ).n;
+            if (slot.capacity < occupied)
+              fail(409, `岗位“${slot.name}”现有 ${occupied} 人，不能减少到更少人数`);
+          }
+          const removedSlots = existing.filter((slot) => !suppliedIds.has(slot.id));
+          for (const slot of removedSlots) {
+            const activeClaimCount = get(
+              "SELECT COUNT(*) AS n FROM claims WHERE slot_id=? AND status!='withdrawn'",
+              slot.id,
+            ).n;
+            if (activeClaimCount) fail(409, `岗位“${slot.name}”当前有人认领，不能删除`);
+          }
+          const currentAttachments = attachmentRowsFor(task.id),
+            currentAttachmentsById = new Map(
+              currentAttachments.map((attachment) => [attachment.id, attachment]),
+            );
+          if (
+            input.removeAttachments.some(
+              (attachmentId) => !currentAttachmentsById.has(attachmentId),
+            )
+          )
+            fail(400, '待移除附件不属于这个任务');
+          const retainedAttachments = currentAttachments.filter(
+            (attachment) => !input.removeAttachments.includes(attachment.id),
+          );
+          if (retainedAttachments.length + appended.length > 5)
+            fail(400, '每个任务最多保留 5 个附件');
+          run(
+            'UPDATE tasks SET title=?,description=?,deadline=?,reference=? WHERE id=?',
+            input.title,
+            input.description,
+            input.deadline,
+            input.reference,
+            task.id,
+          );
+          input.slots.forEach((slot) => {
+            if (slot.id)
+              run(
+                'UPDATE slots SET name=?,capacity=?,hours=? WHERE id=?',
+                slot.name,
+                slot.capacity,
+                slot.hours,
+                slot.id,
+              );
+            else
+              run(
+                'INSERT INTO slots (id,task_id,name,capacity,hours) VALUES (?,?,?,?,?)',
+                id(),
+                task.id,
+                slot.name,
+                slot.capacity,
+                slot.hours,
+              );
+          });
+          removedSlots.forEach((slot) =>
+            run('UPDATE slots SET deleted_at=? WHERE id=?', now(), slot.id),
+          );
+          input.removeAttachments.forEach((attachmentId) =>
+            run(
+              'DELETE FROM task_attachments WHERE task_id=? AND attachment_id=?',
+              task.id,
+              attachmentId,
+            ),
+          );
+          const removedFiles = input.removeAttachments
+            .filter((attachmentId) => !attachmentStillUsed(attachmentId))
+            .map((attachmentId) => currentAttachmentsById.get(attachmentId));
+          removedFiles.forEach((attachment) =>
+            run('DELETE FROM attachments WHERE id=?', attachment.id),
+          );
+          retainedAttachments.forEach((attachment, position) =>
+            run(
+              'UPDATE task_attachments SET position=? WHERE task_id=? AND attachment_id=?',
+              position,
+              task.id,
+              attachment.id,
+            ),
+          );
+          attachmentService.persist(appended);
+          linkAttachments(task.id, appended, retainedAttachments.length);
+          record(
+            db,
+            task.id,
+            user.id,
+            '修改任务',
+            `截止时间调整为 ${input.deadline}；现有 ${input.slots.length} 个岗位${removedSlots.length ? `；删除 ${removedSlots.length} 个当前无人认领岗位` : ''}${input.removeAttachments.length ? `；移除 ${input.removeAttachments.length} 个附件` : ''}${appended.length ? `；新增 ${appended.length} 个附件` : ''}`,
+          );
+          return { id: task.id, removedFiles };
+        }),
+      );
+      await attachmentService.removeFiles(result.removedFiles);
+      return { id: result.id };
+    }
+
+    const withdrawTaskMatch = path.match(/^\/api\/tasks\/([^/]+)\/withdraw$/);
+    if (withdrawTaskMatch && method === 'POST') {
+      requireMinister(user);
+      const input = await body(req),
+        reason = str(input.reason, '撤回说明', 500, true);
+      return transaction(db, () => {
+        const task = domain.taskExists(withdrawTaskMatch[1]);
+        domain.requireMutable(task);
+        const affected = all(
+          "SELECT DISTINCT c.user_id FROM claims c JOIN slots s ON s.id=c.slot_id WHERE s.task_id=? AND c.status IN ('active','revision','submitted')",
+          task.id,
+        );
+        run("UPDATE tasks SET status='withdrawn' WHERE id=?", task.id);
+        run(
+          "UPDATE claims SET status='withdrawn',cancelled_by_task=1,cancelled_by_manager=0,updated_at=? WHERE status IN ('active','revision','submitted') AND slot_id IN (SELECT id FROM slots WHERE task_id=?)",
+          now(),
+          task.id,
+        );
+        affected.forEach((item) =>
+          notify(run, {
+            userId: item.user_id,
+            taskId: task.id,
+            type: 'task-withdrawn',
+            title: '任务已撤回',
+            content: '《' + task.title + '》已撤回，未完成的认领已归档，不再计入在手工作。',
+            dedupeKey: 'task-withdrawn:' + task.id + ':' + item.user_id,
+          }),
+        );
+        record(
+          db,
+          task.id,
+          user.id,
+          '撤回任务',
+          (reason || '已停止任务并保留历史工作记录') +
+            '；已归档 ' +
+            affected.length +
+            ' 项未完成认领',
+        );
+        return { ok: true };
+      });
+    }
+
+    const assignableMembersMatch = path.match(/^\/api\/tasks\/([^/]+)\/assignable-members$/);
+    if (assignableMembersMatch && method === 'GET') {
+      const task = domain.taskExists(assignableMembersMatch[1]);
+      requireTaskOwnerOrMinister(task, user);
+      domain.requireMutable(task);
+      return all(
+        "SELECT student_id AS studentId,name,nickname,position FROM users WHERE role='member' AND status='approved' ORDER BY student_id",
+      );
+    }
+
+    const assignMatch = path.match(/^\/api\/slots\/([^/]+)\/assign$/);
+    if (assignMatch && method === 'POST') {
+      const input = await body(req),
+        studentId = str(input.studentId, '学号', 10);
+      if (!/^[A-Z]{2}[0-9]{8}$/.test(studentId))
+        fail(400, '学号必须是两位大写字母加 8 位数字，例如 PB25331945');
+      return transaction(db, () => {
+        const slot = get(
+          'SELECT s.*,t.deadline,t.status FROM slots s JOIN tasks t ON t.id=s.task_id WHERE s.id=? AND s.deleted_at IS NULL',
+          assignMatch[1],
+        );
+        if (!slot) fail(404, '岗位不存在');
+        const task = domain.taskExists(slot.task_id);
+        requireTaskOwnerOrMinister(task, user);
+        domain.requireActive(task);
+        if (Date.parse(slot.deadline) <= Date.now()) fail(409, '任务已截止，请先修改截止时间');
+        const member = get(
+          "SELECT * FROM users WHERE student_id=? AND role='member' AND status='approved'",
+          studentId,
+        );
+        if (!member) fail(404, '找不到已通过审核的该学号成员');
+        const assigned = domain.createClaim(
+          slot,
+          member,
+          user,
+          '指派岗位',
+          `${slot.name} · ${member.name}（${studentId}）`,
+        );
+        notify(run, {
+          userId: member.id,
+          taskId: task.id,
+          type: 'assignment',
+          title: '你获得了一项任务指派',
+          content: '《' + task.title + '》的「' + slot.name + '」已指派给你。',
+          dedupeKey: 'assignment:' + assigned.id,
+        });
+        return assigned;
+      });
+    }
+  };
+}

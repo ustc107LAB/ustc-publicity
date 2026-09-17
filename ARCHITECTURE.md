@@ -1,0 +1,84 @@
+# 代码结构与维护指南
+
+本项目使用原生浏览器 ES 模块、Node.js HTTP 服务与 SQLite。没有前端构建步骤。`createApp()` 为每个服务实例创建数据库连接、会话处理和路由，演示环境与真实环境分别启动。
+
+## 后端
+
+| 文件                                                          | 职责                                                                   |
+| ------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `server/web.mjs`                                              | 本机网页启动、读取配置、首次使用说明                                   |
+| `server/main.mjs`                                             | 启动监听与关闭资源                                                     |
+| `server/app.mjs`                                              | 组装数据库访问、鉴权及功能路由                                         |
+| `server/http-server.mjs`                                      | HTTP 头、跨站请求检查、静态文件（内存缓存 + ETag/304）、JSON/二进制响应和错误处理 |
+| `server/web-assets.mjs`                                       | 对外可访问的网页文件白名单                                             |
+| `server/routes/accounts.mjs`                                  | 注册、登录、会话、个人资料/头像、部长审核/职务调整、密码管理、账号停用 |
+| `server/permissions.mjs`                                      | 部长/副部长/干事的角色判断、全局权限及“任务发布者或部长”授权工具       |
+| `server/routes/tasks.mjs`                                     | 任务子路由的聚合与共享领域、附件服务装配                               |
+| `server/tasks/domain.mjs`                                     | 任务查询模型、岗位/认领计算、结项与可修改规则、认领创建                |
+| `server/routes/task-queries.mjs`                              | 任务列表、详情与截止提醒查询路由                                       |
+| `server/routes/task-management.mjs`                           | 发布、修改、复制任务附件、撤回、按学号指派及可指派成员查询路由         |
+| `server/routes/task-claims.mjs`                               | 认领、提交成果、成员退出、部长取消认领、审核及审核人记录路由           |
+| `server/routes/materials.mjs`                                 | 工作要求/示例资料的部长维护、链接与附件关联、全体成员只读查询          |
+| `server/routes/statistics.mjs`                                | 部门人员投入统计                                                       |
+| `server/routes/reports.mjs`                                   | 导出日期校验、工作记录查询及工作簿内容                                 |
+| `server/routes/downloads.mjs`                                 | 任务附件、任务成果、公共工作资料与成员头像的文件响应；`?preview=1` 时对图片和 PDF 返回内联显示 |
+| `server/routes/backups.mjs`                                   | 部长完整备份下载、数据库/附件一致性校验                                |
+| `server/routes/notifications.mjs`、`server/notifications.mjs` | 站内通知查询、已读状态、删除已读通知和去重写入                         |
+| `server/attachments.mjs`                                      | 附件类型、数量、大小校验；文件写入、元数据持久化和失败回收服务         |
+| `server/xlsx.mjs`、`server/archive.mjs`                       | OpenXML/备份 ZIP 编码与带校验的 ZIP 读取，不依赖 HTTP                  |
+| `server/validation.mjs`、`server/http-body.mjs`               | 输入校验与限量 JSON 请求读取                                           |
+| `server/store.mjs`、`server/password.mjs`                     | 数据结构/迁移/事务、预编译语句缓存与密码哈希                           |
+
+功能路由通过参数接收必要的依赖。返回 `undefined` 表示没有匹配路由；匹配后返回结果或抛出带状态码的错误。公开登录接口先处理，其余接口统一鉴权后分派；全局操作通过 `requireMinister(user)`，任务级操作通过 `requireTaskOwnerOrMinister(task, user)`。注册时，正确的一次性邀请码仅能自动创建已审核的干事账号，并在同一事务中轮换为数据库保存的新码；不填写邀请码的申请则保持待审核。附件由 `createAttachmentService()` 持久化；浏览器的任务、成果和工作资料文件通过受限的 multipart 流解析到 `uploads/.pending/`，再原子移动并在同一事务中关联元数据。任一步骤失败都会回收本次新写入或暂存文件。JSON Base64 上传仅为旧客户端兼容保留，其 70 MiB 请求上限可覆盖完整的 5×10 MiB 附件。事务边界与原有接口保持一致。
+
+查询性能按“每条语句只做一次预编译、每类数据只查一次”组织：`createStatements()` 为每个连接缓存预编译语句，`get/all/run` 不重复 `prepare`；任务列表与详情把逐任务、逐认领、逐提交的查询合并为按任务聚合的批量查询，再在内存中分组，语句数量与任务、岗位和提交数量解耦；截止提醒写入前先一次性取出该成员已有的提醒键，避免每次加载任务列表都逐条尝试插入。白名单静态资源按修订缓存在内存中，配合 ETag 让重复访问只返回 304。
+
+## 前端
+
+| 文件                              | 职责                                                                          |
+| --------------------------------- | ----------------------------------------------------------------------------- |
+| `web/app.js`                      | 启动、读取登录状态、注册事件                                                  |
+| `web/state.js`                    | 当前页面、账号、任务与筛选状态                                                |
+| `web/api.js`                      | 同源 API 请求和登录过期处理                                                   |
+| `web/ui.js`                       | DOM 查询、HTML 转义、日期、状态和提示                                         |
+| `web/router.js`                   | 根据 hash 加载页面数据，避免过期导航覆盖当前页面                              |
+| `web/views/`                      | 登录/等待审核、布局、任务列表、任务详情、工作资料、通知、成员、个人信息的渲染 |
+| `web/actions.js`                  | 统一事件注册、通用导航和各业务操作的分派                                      |
+| `web/actions/shared.js`           | 对话框、表单收尾、浏览器文件读取和粘贴图片合并等通用操作                      |
+| `web/actions/task-actions.js`     | 任务发布/复制预填、修改、认领、指派、提交、审核与任务筛选操作                 |
+| `web/actions/material-actions.js` | 工作资料新增、修改、删除与附件表单操作                                        |
+| `web/actions/account-actions.js`  | 个人资料/头像、邀请码复制、注册审核、账号管理、密码、导出和备份操作           |
+| `web/browser-tools.js`            | 可选浏览器工具接口；不支持时跳过                                              |
+| `web/style.css`                   | 排版、组件与响应式样式                                                        |
+
+依赖方向为状态及 UI 工具 → 页面渲染 → 导航 → 操作事件 → 启动入口。页面使用 `data-action` 和 `data-form` 交给统一事件处理。新增网页模块后，必须在 `server/web-assets.mjs` 中加入精确白名单，禁止改为任意路径读取。
+
+## 常见修改位置
+
+- 注册、个人资料与头像：`views/auth.js`、`views/account.js`、`actions/account-actions.js`、`routes/accounts.mjs`；需要新持久字段时在 `store.mjs` 增加兼容迁移。头像仅接受 PNG/JPG/JPEG/WEBP，最多 2 MiB，经受限 multipart 暂存、校验和原子移动后关联当前用户。
+- 邀请码复制：`actions/account-actions.js` 优先调用安全上下文中的 Clipboard API；旧式备用复制必须实际收到 `copy` 事件并写入 `clipboardData` 才能报告成功。邀请码始终显示在可全选的只读输入框中，自动复制失败时保留选区供电脑或手机手动复制。
+- 任务编辑、撤回、指派及提交/审核规则：`actions/task-actions.js`、`routes/task-management.mjs`、`routes/task-claims.mjs`、`tasks/domain.mjs`、`views/detail.js`。部长管理并撤回全部任务，且可取消尚未提交成果的成员认领；副部长仅编辑、指派和审核自己 `created_by` 的任务。任务附件通过 `task_attachments` 关联；“复制任务”由客户端预填并提交来源任务与选中的附件 ID，后端再次校验来源任务管理权限后复用附件记录，不复制文件。移除共享附件时仅在没有其他任务或资源引用后删除元数据和文件。
+- 附件预览与粘贴上传：`routes/downloads.mjs` 的 `previewableMimes` 与 `web/ui.js` 的 `canPreview` 必须同步维护，决定哪些类型可用 `?preview=1` 内联打开；附件列表只渲染预览链接，不生成图片或嵌入标签，确保点击前不请求原文件。`web/actions/shared.js` 的 `attachPastedImages()` 把剪贴板图片合并进表单文件输入，`web/actions.js` 负责在发布/编辑任务和提交成果的对话框中监听 `paste`。
+- 全局工作资料：`routes/materials.mjs`、`views/materials.js`、`actions/material-actions.js`。仅部长可维护；已审核副部长和干事只读并可下载资料附件。
+- Excel 列或日期逻辑：`routes/reports.mjs`；只涉及文件编码才修改 `xlsx.mjs`。
+- 站内通知触发与去重：`routes/task-management.mjs`、`routes/task-claims.mjs`、`routes/task-queries.mjs`、`notifications.mjs`；只允许通知所有者读取/标记已读。删除已读通知不物理删除行，而是写入 `deleted_at`，从而保留 `dedupe_key` 唯一约束，避免已删除的截止提醒在下一次加载任务列表时重新出现；列表、未读计数与新写入都必须排除已删除的行。
+- 完整备份下载：`routes/backups.mjs`；离线恢复：`scripts/restore-backup.mjs`。恢复脚本必须在服务停止后运行，并保留自动生成的回滚目录。
+- 页面样式：对应 `views/` 模块和 `style.css`。
+
+学号唯一、账号审核、权限和名额限制必须由后端保证。访问职务为 `minister`、`vice_minister`、`staff`；历史 `admin` 账号迁移为部长，其余账号保留为干事，部长可在账号管理中任命副部长。个人资料仅能由当前已登录用户修改；头像记录关联 `users.avatar_attachment_id`，下载接口只向已登录成员返回头像文件。任务以“全部岗位验收通过”为结项条件；已结项任务不可改动或撤回，撤回任务也不可恢复写入。任务负责人可删除当前无人认领的岗位；状态为 `withdrawn` 的已取消或已退出认领不占用岗位。撤回时未完成认领统一转为 `withdrawn` 且标记 `cancelled_by_task=1`；部长仅能取消尚未提交成果的认领，标记 `cancelled_by_manager=1`。两者均从在手统计中排除而不丢失历史记录。任务附件最多 5 个，由任务负责人或部长随活动任务新增、移除，撤回后仍保留并向全部已审核成员开放。审核记录关联审核用户，任务详情与 Excel 均显示审核人员；待审核或退回修改中的成果仅提交人、任务负责人和部长可读取，验收通过的版本及其附件向全部已审核成员开放。工作资料分为 `requirement`、`example` 两类，必须至少包含一个链接或附件，且仅部长可写入；其附件向所有已审核成员开放下载。账号删除分为停用和永久清除两阶段：停用会保留工作记录，成员仍有 `active`、`submitted` 或 `revision` 认领时拒绝执行；永久清除仅允许用于已停用的非部长账号，并要求文字确认，随后删除其账号、认领、成果、审核、通知、注册审核和个人操作记录。公共任务、工作资料及仍被引用的附件转交给执行操作的部长；被删除审核所影响的最新成果回到 `submitted`，避免伪造审核归属或破坏共享内容。保留现有数据库和网页接口的兼容迁移；任务状态、撤回标记、任务附件关联及头像字段迁移会保留历史记录。旧用户名登录与持初始化码的旧首次设置仍兼容；旧用户名注册已关闭。新注册必须填写学号及确认密码；填写正确一次性邀请码的注册会自动成为干事，未填写的邀请码申请进入待审核。所有会话签发和鉴权均检查账号状态，不能以客户端传入职务绕过状态检查。
+
+## 开发与验证
+
+使用 Node.js 24 或以上版本。运行服务与测试无第三方运行依赖；格式工具是固定版本开发依赖。
+
+```sh
+npm ci
+npm run format
+npm run format:check
+npm test
+npm run web:demo
+```
+
+测试使用独立数据库，覆盖账号审核、权限、任务闭环、附件与预览、导出、通知（含删除已读）、静态资源 ETag 与 304、备份恢复和持久化。浏览器模块测试验证静态模块依赖、入口初始化及真实 HTTP 数据驱动的视图渲染，使用轻量 DOM 替身，不等同于真实浏览器视觉测试。
+
+打包：`powershell -ExecutionPolicy Bypass -File scripts/package.ps1`。包中包含源码、锁文件及开发配置，不包含 `node_modules`、密钥、真实数据库或附件。完整备份由已登录部长从界面下载；离线恢复命令会校验 ZIP、SQLite 和附件，并把恢复前数据移动至同级回滚目录。

@@ -1,0 +1,24 @@
+import { S } from '../state.js';
+import { $, esc, fmt, isMinister, attachmentList } from '../ui.js';
+
+const categories = {
+  requirement: '工作要求',
+  example: '示例资料',
+};
+
+function materialCard(material) {
+  const attachments = material.attachments || [];
+  return `<article class="card material-card"><div class="row wrap"><span class="tag">${categories[material.category] || '工作资料'}</span><span class="small">更新于 ${fmt(material.updated_at)}</span></div><h2>${esc(material.title)}</h2>${material.description ? `<p class="text">${esc(material.description)}</p>` : ''}<div class="material-resources">${material.link ? `<a href="${esc(material.link)}" target="_blank" rel="noopener noreferrer">打开资料链接 ↗</a>` : ''}${attachments.length ? attachmentList(attachments) : ''}</div><p class="small">由 ${esc(material.creator_nickname || material.creator_name)} · ${esc(material.creator_position || '部长')} 发布</p>${isMinister(S.me) ? `<div class="actions"><button data-action="edit-material" data-id="${material.id}">编辑资料</button><button class="danger" data-action="delete-material" data-id="${material.id}">删除资料</button></div>` : ''}</article>`;
+}
+
+function section(category) {
+  const materials = S.materials.filter((material) => material.category === category);
+  return `<section><div class="row section-title"><h2>${categories[category]}</h2><span class="small">${materials.length} 条</span></div>${materials.length ? `<div class="stack">${materials.map(materialCard).join('')}</div>` : '<div class="empty">暂无资料</div>'}</section>`;
+}
+
+function renderMaterials() {
+  $('#main').innerHTML =
+    `<div class="page-heading row wrap"><div><div class="eyebrow">SHARED RESOURCES</div><h1>工作资料</h1><p class="muted">集中查看工作要求、格式规范和优秀示例。资料链接与附件仅供已审核成员使用。</p></div>${isMinister(S.me) ? '<button class="primary" data-action="create-material">＋ 新增资料</button>' : ''}</div><div class="notice">部长可以新增、编辑或删除资料；副部长和干事可查看、打开链接及下载附件。</div><div class="stack material-sections">${section('requirement')}${section('example')}</div>`;
+}
+
+export { renderMaterials };

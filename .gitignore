@@ -1,0 +1,9 @@
+.env
+data/
+*.sqlite*
+uploads/
+project.private.config.json
+首次使用-本机私密.txt
+
+node_modules/
+.test-restore-*/

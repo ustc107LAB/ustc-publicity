@@ -1,0 +1,20 @@
+{
+  "name": "ustc-publicity-tasks",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "web": "node server/web.mjs",
+    "web:demo": "node server/web.mjs --demo",
+    "test": "node --test test/*.test.mjs",
+    "members": "node --env-file-if-exists=.env server/manage.mjs",
+    "format": "prettier --write \"server/**/*.mjs\" \"scripts/**/*.mjs\" \"web/**/*.{js,css,html}\" \"test/**/*.mjs\"",
+    "format:check": "prettier --check \"server/**/*.mjs\" \"scripts/**/*.mjs\" \"web/**/*.{js,css,html}\" \"test/**/*.mjs\""
+  },
+  "devDependencies": {
+    "prettier": "3.6.2"
+  }
+}
