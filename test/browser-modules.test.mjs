@@ -34,7 +34,7 @@ test('browser modules are served as JavaScript and private paths remain unavaila
 });
 
 test('browser entry initializes and navigates all views through the real HTTP API', async (t) => {
-  const app = createApp({ demo: true });
+  const app = createApp({ demo: true, llmApiKey: 'test-key' });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const originalFetch = globalThis.fetch;
@@ -45,11 +45,11 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     ]),
   );
   const nodes = new Map(
-    ['#app', '#main', '#cards', '#result-count', '#dialog', '#toast'].map((key) => [
-      key,
-      { innerHTML: '', textContent: '' },
-    ]),
+    ['#app', '#main', '#cards', '#result-count', '#dialog', '#toast', '#assistant-question'].map(
+      (key) => [key, { innerHTML: '', textContent: '' }],
+    ),
   );
+  nodes.get('#assistant-question').focus = () => {};
   const listeners = new Map();
   globalThis.document = {
     querySelector: (selector) => {
@@ -113,6 +113,11 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#dialog').innerHTML, /HELLO，部长/);
   assert.match(nodes.get('#dialog').innerHTML, /让每一份热情都有回响/);
   assert.match(nodes.get('#dialog').innerHTML, /class="pet"/);
+  assert.match(nodes.get('#dialog').innerHTML, /data-action="assistant-open"/);
+  const assistantButton = { dataset: { action: 'assistant-open' }, disabled: false };
+  await listeners.get('click')[0]({ target: { closest: () => assistantButton } });
+  assert.match(nodes.get('#dialog').innerHTML, /协作台基础问答/);
+  assert.match(nodes.get('#dialog').innerHTML, /data-form="assistant"/);
   const inviteButton = { dataset: { action: 'invite' }, disabled: false };
   await listeners.get('click')[0]({ target: { closest: () => inviteButton } });
   assert.match(nodes.get('#dialog').innerHTML, /id="invite-code"/);

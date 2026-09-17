@@ -7,12 +7,17 @@ import { renderAuth, renderPending } from './views/auth.js';
 import { copyInvite, handleAccountAction, submitAccountForm } from './actions/account-actions.js';
 import { handleMaterialAction, submitMaterialForm } from './actions/material-actions.js';
 import { handleTaskAction, submitTaskForm, updateTaskCards } from './actions/task-actions.js';
+import {
+  handleAssistantAction,
+  resetAssistant,
+  submitAssistantForm,
+} from './actions/assistant-actions.js';
 
 function showAbout() {
   const name = esc(S.me?.nickname || S.me?.name || '创作者');
   modal(
     '关于宣传部协作台',
-    `<section class="about-intro"><div class="about-pet-scene" aria-hidden="true"><span class="pet-spark pet-spark-one"></span><span class="pet-spark pet-spark-two"></span><span class="pet-orbit"></span><div class="pet"><span class="pet-antenna"></span><span class="pet-face"><i></i><i></i><b></b></span><span class="pet-cheek pet-cheek-left"></span><span class="pet-cheek pet-cheek-right"></span></div><span class="pet-shadow"></span></div><div class="about-copy"><p class="about-kicker">HELLO，${name}</p><h3>让每一份热情都有回响</h3><p>这里是中国科学技术大学网络空间安全学院学生会宣传部的协作空间：发现任务、清晰交接、沉淀完成的作品。</p><p class="about-pet-note">小宣会在这里守候每一次灵感、认领和验收。</p></div></section><section class="about-features" aria-label="协作台功能"><div><strong>清楚分工</strong><span>任务、岗位与进度一目了然</span></div><div><strong>安心交付</strong><span>成果审核后沉淀为共享作品</span></div><div><strong>持续协作</strong><span>资料、通知与记录都留在同一处</span></div></section><p class="about-footer">愿每一次认真完成，都能成为下一次创作的起点。</p>`,
+    `<section class="about-intro"><button type="button" class="about-pet-scene assistant-pet-button" data-action="assistant-open" aria-label="和小宣对话" ${S.config.assistantEnabled ? '' : 'disabled'}><span class="pet-spark pet-spark-one"></span><span class="pet-spark pet-spark-two"></span><span class="pet-orbit"></span><span class="pet"><span class="pet-antenna"></span><span class="pet-face"><i></i><i></i><b></b></span><span class="pet-cheek pet-cheek-left"></span><span class="pet-cheek pet-cheek-right"></span></span><span class="pet-shadow"></span></button><div class="about-copy"><p class="about-kicker">HELLO，${name}</p><h3>让每一份热情都有回响</h3><p>这里是中国科学技术大学网络空间安全学院学生会宣传部的协作空间：发现任务、清晰交接、沉淀完成的作品。</p><p class="about-pet-note">${S.config.assistantEnabled ? '小宣已经可以回答协作台的使用问题，点击它聊一聊吧。' : '小宣会在这里守候每一次灵感、认领和验收。'}</p>${S.config.assistantEnabled ? '<button type="button" class="primary assistant-about-button" data-action="assistant-open">问问小宣</button>' : ''}</div></section><section class="about-features" aria-label="协作台功能"><div><strong>清楚分工</strong><span>任务、岗位与进度一目了然</span></div><div><strong>安心交付</strong><span>成果审核后沉淀为共享作品</span></div><div><strong>持续协作</strong><span>资料、通知与记录都留在同一处</span></div></section><p class="about-footer">愿每一次认真完成，都能成为下一次创作的起点。</p>`,
     true,
   );
 }
@@ -24,6 +29,7 @@ async function click(action, button) {
     return;
   }
   if (action === 'demo') {
+    resetAssistant();
     const result = await api('/api/web/demo', 'POST', { account: button.dataset.account });
     S.me = result.user;
     location.hash = 'all';
@@ -87,6 +93,7 @@ async function click(action, button) {
     S.detail = null;
     S.notifications = [];
     S.notificationUnread = 0;
+    resetAssistant();
     location.hash = '';
     renderAuth();
     return;
@@ -95,6 +102,7 @@ async function click(action, button) {
     $('#dialog').close();
     return;
   }
+  if (handleAssistantAction(action, button)) return;
   if (await handleTaskAction(action, button)) return;
   if (handleMaterialAction(action, button)) return;
   if (await handleAccountAction(action, button)) {
@@ -119,9 +127,14 @@ async function submitForm(form) {
         return;
       }
       S.me = result.user;
+      resetAssistant();
       S.config.setupRequired = false;
       location.hash = 'all';
       await navigate();
+      return;
+    }
+    if (type === 'assistant') {
+      await submitAssistantForm(form, data);
       return;
     }
     if (type === 'notifications-delete-read') {

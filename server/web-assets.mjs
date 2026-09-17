@@ -13,6 +13,7 @@ export const assets = Object.freeze({
   '/actions/task-actions.js': 'actions/task-actions.js',
   '/actions/material-actions.js': 'actions/material-actions.js',
   '/actions/account-actions.js': 'actions/account-actions.js',
+  '/actions/assistant-actions.js': 'actions/assistant-actions.js',
   '/browser-tools.js': 'browser-tools.js',
   '/views/auth.js': 'views/auth.js',
   '/views/shell.js': 'views/shell.js',

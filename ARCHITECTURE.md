@@ -23,6 +23,7 @@
 | `server/routes/reports.mjs`                                   | 导出日期校验、工作记录查询及工作簿内容                                 |
 | `server/routes/downloads.mjs`                                 | 任务附件、任务成果、公共工作资料与成员头像的文件响应；`?preview=1` 时对图片和 PDF 返回内联显示 |
 | `server/routes/backups.mjs`                                   | 部长完整备份下载、数据库/附件一致性校验                                |
+| `server/routes/assistant.mjs`、`server/assistant-knowledge.mjs` | 小宣基础问答、模型代理、输入与频率限制、固定协作台知识                  |
 | `server/routes/notifications.mjs`、`server/notifications.mjs` | 站内通知查询、已读状态、删除已读通知和去重写入                         |
 | `server/attachments.mjs`                                      | 附件类型、数量、大小校验；文件写入、元数据持久化和失败回收服务         |
 | `server/xlsx.mjs`、`server/archive.mjs`                       | OpenXML/备份 ZIP 编码与带校验的 ZIP 读取，不依赖 HTTP                  |
@@ -48,6 +49,7 @@
 | `web/actions/task-actions.js`     | 任务发布/复制预填、修改、认领、指派、提交、审核与任务筛选操作                 |
 | `web/actions/material-actions.js` | 工作资料新增、修改、删除与附件表单操作                                        |
 | `web/actions/account-actions.js`  | 个人资料/头像、邀请码复制、注册审核、账号管理、密码、导出和备份操作           |
+| `web/actions/assistant-actions.js` | 小宣问答弹窗、页面内对话历史、推荐问题与错误状态                             |
 | `web/browser-tools.js`            | 可选浏览器工具接口；不支持时跳过                                              |
 | `web/style.css`                   | 排版、组件与响应式样式                                                        |
 
@@ -63,6 +65,7 @@
 - Excel 列或日期逻辑：`routes/reports.mjs`；只涉及文件编码才修改 `xlsx.mjs`。
 - 站内通知触发与去重：`routes/task-management.mjs`、`routes/task-claims.mjs`、`routes/task-queries.mjs`、`notifications.mjs`；只允许通知所有者读取/标记已读。删除已读通知不物理删除行，而是写入 `deleted_at`，从而保留 `dedupe_key` 唯一约束，避免已删除的截止提醒在下一次加载任务列表时重新出现；列表、未读计数与新写入都必须排除已删除的行。
 - 完整备份下载：`routes/backups.mjs`；离线恢复：`scripts/restore-backup.mjs`。恢复脚本必须在服务停止后运行，并保留自动生成的回滚目录。
+- 小宣基础问答：`routes/assistant.mjs` 仅在后端读取 `LLM_API_KEY` 并调用兼容 Chat Completions 的模型接口；`assistant-knowledge.mjs` 是可审阅的固定知识。基础版不查询实时数据库，不提供写操作。前端对话只保存在当前页面内，退出登录时清空。
 - 页面样式：对应 `views/` 模块和 `style.css`。
 
 学号唯一、账号审核、权限和名额限制必须由后端保证。访问职务为 `minister`、`vice_minister`、`staff`；历史 `admin` 账号迁移为部长，其余账号保留为干事，部长可在账号管理中任命副部长。个人资料仅能由当前已登录用户修改；头像记录关联 `users.avatar_attachment_id`，下载接口只向已登录成员返回头像文件。任务以“全部岗位验收通过”为结项条件；已结项任务不可改动或撤回，撤回任务也不可恢复写入。任务负责人可删除当前无人认领的岗位；状态为 `withdrawn` 的已取消或已退出认领不占用岗位。撤回时未完成认领统一转为 `withdrawn` 且标记 `cancelled_by_task=1`；部长仅能取消尚未提交成果的认领，标记 `cancelled_by_manager=1`。两者均从在手统计中排除而不丢失历史记录。任务附件最多 5 个，由任务负责人或部长随活动任务新增、移除，撤回后仍保留并向全部已审核成员开放。审核记录关联审核用户，任务详情与 Excel 均显示审核人员；待审核或退回修改中的成果仅提交人、任务负责人和部长可读取，验收通过的版本及其附件向全部已审核成员开放。工作资料分为 `requirement`、`example` 两类，必须至少包含一个链接或附件，且仅部长可写入；其附件向所有已审核成员开放下载。账号删除分为停用和永久清除两阶段：停用会保留工作记录，成员仍有 `active`、`submitted` 或 `revision` 认领时拒绝执行；永久清除仅允许用于已停用的非部长账号，并要求文字确认，随后删除其账号、认领、成果、审核、通知、注册审核和个人操作记录。公共任务、工作资料及仍被引用的附件转交给执行操作的部长；被删除审核所影响的最新成果回到 `submitted`，避免伪造审核归属或破坏共享内容。保留现有数据库和网页接口的兼容迁移；任务状态、撤回标记、任务附件关联及头像字段迁移会保留历史记录。旧用户名登录与持初始化码的旧首次设置仍兼容；旧用户名注册已关闭。新注册必须填写学号及确认密码；填写正确一次性邀请码的注册会自动成为干事，未填写的邀请码申请进入待审核。所有会话签发和鉴权均检查账号状态，不能以客户端传入职务绕过状态检查。

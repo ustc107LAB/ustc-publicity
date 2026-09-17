@@ -12,6 +12,7 @@ import { createDownloadRoutes } from './routes/downloads.mjs';
 import { createBackupRoutes } from './routes/backups.mjs';
 import { createNotificationRoutes } from './routes/notifications.mjs';
 import { createWorkMaterialRoutes } from './routes/materials.mjs';
+import { createAssistantRoutes } from './routes/assistant.mjs';
 
 // Composition root: initialize per-instance resources and wire feature routes.
 export function createApp({
@@ -22,6 +23,10 @@ export function createApp({
   secureCookies = false,
   trustProxy = false,
   uploadDir,
+  llmApiKey = '',
+  llmBaseUrl = 'https://api.llm.ustc.edu.cn/v1',
+  llmModel = 'deepseek-flash',
+  llmFetch = globalThis.fetch,
 } = {}) {
   const db = openStore(database);
   uploadDir ??= join(database === ':memory:' ? process.cwd() : dirname(database), 'uploads');
@@ -39,6 +44,12 @@ export function createApp({
     trustProxy,
   });
   const privateRoutes = [
+    createAssistantRoutes({
+      apiKey: llmApiKey,
+      baseUrl: llmBaseUrl,
+      model: llmModel,
+      fetchImpl: llmFetch,
+    }),
     createDownloadRoutes({ get, uploadDir }),
     createBackupRoutes({ ...databaseContext, uploadDir }),
     createNotificationRoutes(databaseContext),
@@ -56,6 +67,7 @@ export function createApp({
       return {
         demo,
         webEnabled: true,
+        assistantEnabled: Boolean(llmApiKey?.trim()),
         setupRequired: !demo && !get("SELECT id FROM users WHERE role='admin' LIMIT 1"),
       };
     const publicResult = await accounts.publicRoutes(context);

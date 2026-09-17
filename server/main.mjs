@@ -15,6 +15,9 @@ const { server, db } = createApp({
   setupCode: process.env.SETUP_CODE,
   secureCookies: process.env.COOKIE_SECURE === 'true',
   trustProxy: process.env.TRUST_PROXY === 'true',
+  llmApiKey: process.env.LLM_API_KEY,
+  llmBaseUrl: process.env.LLM_BASE_URL,
+  llmModel: process.env.LLM_MODEL,
 });
 const host = demo ? '127.0.0.1' : process.env.HOST || '127.0.0.1';
 server.listen(Number(process.env.PORT || 8787), host, () =>
