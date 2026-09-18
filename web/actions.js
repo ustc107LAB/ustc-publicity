@@ -102,7 +102,7 @@ async function click(action, button) {
     $('#dialog').close();
     return;
   }
-  if (handleAssistantAction(action, button)) return;
+  if (await handleAssistantAction(action, button)) return;
   if (await handleTaskAction(action, button)) return;
   if (handleMaterialAction(action, button)) return;
   if (await handleAccountAction(action, button)) {

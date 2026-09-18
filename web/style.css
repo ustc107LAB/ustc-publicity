@@ -888,6 +888,15 @@ dialog header {
 .assistant-about-button {
   margin-top: 10px;
 }
+.assistant-nav {
+  margin-top: 6px;
+  border: 1px solid #80a8e433 !important;
+  color: #dceaff !important;
+  background: linear-gradient(135deg, #28548e, #2f69b7) !important;
+}
+.assistant-nav:hover {
+  background: linear-gradient(135deg, #30629f, #3979cc) !important;
+}
 .assistant-shell {
   display: grid;
   gap: 16px;
@@ -922,6 +931,24 @@ dialog header {
   background: linear-gradient(145deg, #a9c9ff, #65a0ff);
   box-shadow: inset 0 3px 0 #e8f2ff88;
   font-weight: 900;
+}
+.assistant-context {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 13px;
+  border: 1px solid #d9e6f7;
+  border-radius: 10px;
+  color: #536c8b;
+  background: #f7faff;
+  font-size: 12px;
+}
+.assistant-context strong {
+  min-width: 0;
+  overflow: hidden;
+  color: #28558f;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .assistant-suggestions {
   display: flex;
@@ -996,6 +1023,53 @@ dialog header {
   border: 1px solid #dce6f3;
   background: #fff;
   border-bottom-left-radius: 4px;
+}
+.assistant-evidence {
+  display: grid;
+  gap: 5px;
+  margin-top: 2px;
+}
+.assistant-evidence > span {
+  color: #74849a;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+}
+.assistant-evidence > div,
+.assistant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.assistant-source {
+  padding: 5px 8px;
+  border: 1px solid #dfe7f2;
+  border-radius: 999px;
+  color: #5a6f8b;
+  background: #f7f9fc;
+  font-size: 10px;
+  line-height: 1.3;
+}
+.assistant-source.is-live {
+  border-color: #bcd7c8;
+  color: #2f7650;
+  background: #f1faf5;
+}
+.assistant-actions {
+  margin-top: 3px;
+}
+.assistant-actions button,
+.assistant-context-button {
+  border-color: #c8d9ef;
+  color: #2e61a5;
+  background: #f3f7fd;
+  font-size: 12px;
+  font-weight: 700;
+}
+.assistant-actions button:hover,
+.assistant-context-button:hover {
+  border-color: #94b5df;
+  background: #eaf2fd;
 }
 .assistant-thinking p {
   color: #567294;

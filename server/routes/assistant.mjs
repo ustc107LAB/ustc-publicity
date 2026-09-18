@@ -1,10 +1,25 @@
 import { body } from '../http-body.mjs';
 import { fail, str } from '../validation.mjs';
-import { assistantInstructions } from '../assistant-knowledge.mjs';
+import {
+  assistantInstructions,
+  knowledgeSources,
+  retrieveKnowledge,
+} from '../assistant-knowledge.mjs';
+import { collectAssistantContext } from '../assistant-tools.mjs';
 
 const MAX_HISTORY_MESSAGES = 8;
 const MAX_MESSAGE_CHARS = 1600;
 const REQUESTS_PER_MINUTE = 12;
+const CONTEXT_VIEWS = new Set([
+  'all',
+  'mine',
+  'materials',
+  'notifications',
+  'review',
+  'team',
+  'account',
+  'task',
+]);
 
 function historyFrom(value) {
   if (value === undefined) return [];
@@ -26,7 +41,25 @@ function completionText(payload) {
   return content.trim();
 }
 
+function pageContextFrom(value) {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, '页面上下文格式无效');
+  const view = value.view === undefined ? undefined : str(value.view, '页面', 32);
+  if (view && !CONTEXT_VIEWS.has(view)) fail(400, '页面上下文无效');
+  const taskId = value.taskId === undefined ? undefined : str(value.taskId, '任务编号', 64);
+  if (taskId && !/^[a-f0-9-]{36}$/i.test(taskId)) fail(400, '任务编号格式无效');
+  return { ...(view ? { view } : {}), ...(taskId ? { taskId } : {}) };
+}
+
+function dedupeSources(sources) {
+  return sources.filter(
+    (item, index, list) => list.findIndex((candidate) => candidate.id === item.id) === index,
+  );
+}
+
 export function createAssistantRoutes({
+  get,
+  all,
   apiKey = '',
   baseUrl = 'https://api.llm.ustc.edu.cn/v1',
   model = 'deepseek-flash',
@@ -57,7 +90,18 @@ export function createAssistantRoutes({
     const input = await body(req, 16 * 1024);
     const question = str(input.question, '问题', 800);
     const history = historyFrom(input.history);
+    const pageContext = pageContextFrom(input.context);
     rateLimit(user.id);
+
+    const retrievalQuery = history
+      .filter((message) => message.role === 'user')
+      .slice(-2)
+      .map((message) => message.content)
+      .concat(question)
+      .join(' ');
+    const knowledge = retrieveKnowledge(question);
+    if (!knowledge.length) knowledge.push(...retrieveKnowledge(retrievalQuery));
+    const assistantContext = collectAssistantContext({ get, all }, user, question, pageContext);
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30000);
@@ -72,7 +116,13 @@ export function createAssistantRoutes({
         body: JSON.stringify({
           model,
           messages: [
-            { role: 'system', content: assistantInstructions(user) },
+            {
+              role: 'system',
+              content: assistantInstructions(user, {
+                knowledge,
+                liveContext: assistantContext.liveContext,
+              }),
+            },
             ...history,
             { role: 'user', content: question },
           ],
@@ -99,6 +149,11 @@ export function createAssistantRoutes({
     } catch {
       fail(502, '小宣服务返回了无法识别的内容');
     }
-    return { answer: completionText(payload) };
+    return {
+      answer: completionText(payload),
+      sources: dedupeSources([...assistantContext.sources, ...knowledgeSources(knowledge)]),
+      actions: assistantContext.actions,
+      usedLiveData: assistantContext.sources.length > 0,
+    };
   };
 }

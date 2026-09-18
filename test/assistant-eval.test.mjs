@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { retrieveKnowledge } from '../server/assistant-knowledge.mjs';
+import { detectAssistantIntents } from '../server/assistant-tools.mjs';
+
+const knowledgeCases = [
+  ['协作台可以做什么？', 'KB-OVERVIEW'],
+  ['任务大厅和我的工作有什么区别？', 'KB-OVERVIEW'],
+  ['我第一次使用协作台应该从哪里开始？', 'KB-OVERVIEW'],
+  ['副部长能审核部长发布的任务吗？', 'KB-ROLES'],
+  ['普通干事可以发布任务吗？', 'KB-ROLES'],
+  ['部长可以取消成员认领吗？', 'KB-ROLES'],
+  ['怎么认领一个岗位？', 'KB-CLAIM'],
+  ['岗位名额满了还能认领吗？', 'KB-CLAIM'],
+  ['截止后还能新增认领吗？', 'KB-CLAIM'],
+  ['提交成果必须填写哪些内容？', 'KB-SUBMISSION'],
+  ['成果被退回后怎么重新提交？', 'KB-SUBMISSION'],
+  ['历史审核意见会保留吗？', 'KB-SUBMISSION'],
+  ['我能退出已经认领的岗位吗？', 'KB-WITHDRAWAL'],
+  ['撤回任务以后还能恢复吗？', 'KB-WITHDRAWAL'],
+  ['退出认领会释放名额吗？', 'KB-WITHDRAWAL'],
+  ['附件最多可以上传几个？', 'KB-ATTACHMENTS'],
+  ['支持哪些文件格式？', 'KB-ATTACHMENTS'],
+  ['提交成果时可以直接粘贴截图吗？', 'KB-ATTACHMENTS'],
+  ['待审核成果其他干事能看到吗？', 'KB-VISIBILITY'],
+  ['退回成果的可见范围是什么？', 'KB-VISIBILITY'],
+  ['验收通过的作品谁能看？', 'KB-VISIBILITY'],
+  ['工作资料在哪里查看？', 'KB-MATERIALS'],
+  ['普通成员可以新增示例资料吗？', 'KB-MATERIALS'],
+  ['谁能替换工作资料附件？', 'KB-MATERIALS'],
+  ['通知页面会显示什么消息？', 'KB-NOTIFICATIONS'],
+  ['未读通知能直接清空吗？', 'KB-NOTIFICATIONS'],
+  ['什么时候会有截止提醒？', 'KB-NOTIFICATIONS'],
+  ['一次性邀请码用过后会怎样？', 'KB-ACCOUNTS'],
+  ['没有邀请码可以申请注册吗？', 'KB-ACCOUNTS'],
+  ['部长在哪里审核成员账号？', 'KB-ACCOUNTS'],
+  ['在哪里修改昵称和头像？', 'KB-PROFILE'],
+  ['修改密码后其他设备会退出吗？', 'KB-PROFILE'],
+  ['小宣会向我要密码吗？', 'KB-PROFILE'],
+  ['完整备份包含哪些数据？', 'KB-BACKUP'],
+  ['谁可以下载ZIP备份？', 'KB-BACKUP'],
+  ['恢复SQLite数据库前要做什么？', 'KB-BACKUP'],
+];
+
+const taskId = '11111111-1111-4111-8111-111111111111';
+const intentCases = [
+  ['我有哪些待办？', {}, ['my_work']],
+  ['我的任务快到期了吗？', {}, ['my_work']],
+  ['哪些成果被退回了？', {}, ['my_work']],
+  ['我有多少条未读通知？', {}, ['notifications']],
+  ['最近有什么消息提醒？', {}, ['notifications']],
+  ['现在有哪些待审核成果？', {}, ['review_queue']],
+  ['谁还没提交成果？', {}, ['review_queue']],
+  ['有哪些任务可以认领？', {}, ['available_tasks']],
+  ['现在还有空缺岗位吗？', {}, ['available_tasks']],
+  ['哪些任务还有剩余名额？', {}, ['available_tasks']],
+  ['这个任务什么时候截止？', { taskId }, ['current_task']],
+  ['我在当前任务里是什么进度？', { taskId }, ['current_task']],
+  ['这个任务还缺几人？', { taskId }, ['current_task']],
+  ['这个任务还缺几人？', {}, ['available_tasks']],
+];
+
+test(`小宣知识检索问题集覆盖 ${knowledgeCases.length} 条规则问法`, () => {
+  for (const [question, expectedId] of knowledgeCases) {
+    const ids = retrieveKnowledge(question).map((article) => article.id);
+    assert.ok(ids.includes(expectedId), `${question} -> ${ids.join(', ') || '无结果'}`);
+  }
+});
+
+test(`小宣实时意图问题集覆盖 ${intentCases.length} 条状态问法`, () => {
+  for (const [question, context, expected] of intentCases) {
+    assert.deepEqual(detectAssistantIntents(question, context), expected, question);
+  }
+});

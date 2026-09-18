@@ -34,7 +34,15 @@ test('browser modules are served as JavaScript and private paths remain unavaila
 });
 
 test('browser entry initializes and navigates all views through the real HTTP API', async (t) => {
-  const app = createApp({ demo: true, llmApiKey: 'test-key' });
+  const app = createApp({
+    demo: true,
+    llmApiKey: 'test-key',
+    llmFetch: async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: '目前有可认领的任务。' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+  });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const originalFetch = globalThis.fetch;
@@ -45,9 +53,16 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     ]),
   );
   const nodes = new Map(
-    ['#app', '#main', '#cards', '#result-count', '#dialog', '#toast', '#assistant-question'].map(
-      (key) => [key, { innerHTML: '', textContent: '' }],
-    ),
+    [
+      '#app',
+      '#main',
+      '#cards',
+      '#result-count',
+      '#dialog',
+      '#toast',
+      '#assistant-question',
+      '.assistant-conversation',
+    ].map((key) => [key, { innerHTML: '', textContent: '', scrollHeight: 100 }]),
   );
   nodes.get('#assistant-question').focus = () => {};
   const listeners = new Map();
@@ -100,6 +115,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   const { navigate } = await import('../web/router.js');
   assert.equal(S.me.role, 'admin');
   assert.match(nodes.get('#app').innerHTML, /data-action="about"/);
+  assert.match(nodes.get('#app').innerHTML, /class="assistant-nav"/);
   nodes.get('#dialog').showModal = () => {
     nodes.get('#dialog').open = true;
   };
@@ -116,8 +132,13 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#dialog').innerHTML, /data-action="assistant-open"/);
   const assistantButton = { dataset: { action: 'assistant-open' }, disabled: false };
   await listeners.get('click')[0]({ target: { closest: () => assistantButton } });
-  assert.match(nodes.get('#dialog').innerHTML, /协作台基础问答/);
+  assert.match(nodes.get('#dialog').innerHTML, /协作台只读助手/);
   assert.match(nodes.get('#dialog').innerHTML, /data-form="assistant"/);
+  const { submitAssistantForm } = await import('../web/actions/assistant-actions.js');
+  await submitAssistantForm({}, { question: '有哪些任务可以认领？' });
+  assert.match(nodes.get('#dialog').innerHTML, /回答依据/);
+  assert.match(nodes.get('#dialog').innerHTML, /实时 · 任务大厅实时空缺/);
+  assert.match(nodes.get('#dialog').innerHTML, /data-action="assistant-navigate"/);
   const inviteButton = { dataset: { action: 'invite' }, disabled: false };
   await listeners.get('click')[0]({ target: { closest: () => inviteButton } });
   assert.match(nodes.get('#dialog').innerHTML, /id="invite-code"/);
@@ -142,6 +163,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   await navigate();
   assert.match(nodes.get('#main').innerHTML, /工作要求/);
   assert.match(nodes.get('#main').innerHTML, /工作记录/);
+  assert.match(nodes.get('#main').innerHTML, /问小宣这个任务/);
   const { renderAuth, renderPending } = await import('../web/views/auth.js');
   S.config.demo = false;
   S.config.setupRequired = false;

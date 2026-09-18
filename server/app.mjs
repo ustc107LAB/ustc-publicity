@@ -45,6 +45,8 @@ export function createApp({
   });
   const privateRoutes = [
     createAssistantRoutes({
+      get,
+      all,
       apiKey: llmApiKey,
       baseUrl: llmBaseUrl,
       model: llmModel,

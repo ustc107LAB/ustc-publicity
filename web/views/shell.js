@@ -11,6 +11,8 @@ const icons = {
     '<path d="m5 12 4 4L19 6"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>',
   team: '<path d="M16 20v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM17 11a3.5 3.5 0 0 0 0-7M21 20v-1a4 4 0 0 0-2.8-3.8"/>',
   account: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  assistant:
+    '<path d="M8 18h8M9 22h6M8 2h8l4 5v6l-4 5H8l-4-5V7l4-5Z"/><circle cx="9" cy="10" r="1"/><circle cx="15" cy="10" r="1"/><path d="M9 14h6"/>',
 };
 
 function icon(name) {
@@ -27,7 +29,7 @@ function shell() {
     ...(isMinister(S.me) ? [['team', 'team', '成员与账号']] : []),
   ];
   $('#app').innerHTML =
-    `<div class="layout"><aside class="sidebar"><div class="brand"><button type="button" class="brand-mark brand-trigger" data-action="about" aria-label="了解宣传部协作台" title="关于宣传部协作台">宣</button><div><div class="brand-name">宣传部协作台</div><div class="muted">把每一份付出留下来</div></div></div><nav class="nav" aria-label="主导航">${nav.map(([id, iconName, name]) => `<button data-action="nav" data-view="${id}" class="${S.view === id ? 'active' : ''}" ${S.view === id ? 'aria-current="page"' : ''} aria-label="${name}${id === 'notifications' && S.notificationUnread ? `，${S.notificationUnread} 条未读` : ''}"><span class="nav-icon">${icon(iconName)}</span><span class="nav-label">${name}</span>${id === 'notifications' && S.notificationUnread ? `<span class="nav-count">${S.notificationUnread}</span>` : ''}</button>`).join('')}</nav><div class="side-bottom"><div class="muted">中国科学技术大学<br>网络空间安全学院学生会</div></div></aside><div><header class="topbar row"><span class="topbar-context">网络空间安全学院 <i></i> 学生会宣传部</span><button class="profile-trigger" data-action="nav" data-view="account" aria-label="打开个人信息" title="个人信息">${avatar(S.me)}</button></header><main id="main" class="content"></main></div></div>`;
+    `<div class="layout"><aside class="sidebar"><div class="brand"><button type="button" class="brand-mark brand-trigger" data-action="about" aria-label="了解宣传部协作台" title="关于宣传部协作台">宣</button><div><div class="brand-name">宣传部协作台</div><div class="muted">把每一份付出留下来</div></div></div><nav class="nav" aria-label="主导航">${nav.map(([id, iconName, name]) => `<button data-action="nav" data-view="${id}" class="${S.view === id ? 'active' : ''}" ${S.view === id ? 'aria-current="page"' : ''} aria-label="${name}${id === 'notifications' && S.notificationUnread ? `，${S.notificationUnread} 条未读` : ''}"><span class="nav-icon">${icon(iconName)}</span><span class="nav-label">${name}</span>${id === 'notifications' && S.notificationUnread ? `<span class="nav-count">${S.notificationUnread}</span>` : ''}</button>`).join('')}${S.config.assistantEnabled ? `<button class="assistant-nav" data-action="assistant-open" aria-label="问问小宣"><span class="nav-icon">${icon('assistant')}</span><span class="nav-label">问问小宣</span></button>` : ''}</nav><div class="side-bottom"><div class="muted">中国科学技术大学<br>网络空间安全学院学生会</div></div></aside><div><header class="topbar row"><span class="topbar-context">网络空间安全学院 <i></i> 学生会宣传部</span><button class="profile-trigger" data-action="nav" data-view="account" aria-label="打开个人信息" title="个人信息">${avatar(S.me)}</button></header><main id="main" class="content"></main></div></div>`;
 }
 
 export { shell };
