@@ -10,6 +10,9 @@ import { collectAssistantContext } from '../assistant-tools.mjs';
 const MAX_HISTORY_MESSAGES = 8;
 const MAX_MESSAGE_CHARS = 1600;
 const REQUESTS_PER_MINUTE = 12;
+const WORKSPACE_TERMS =
+  /协作台|宣传部|任务大厅|我的工作|工作资料|岗位|认领|成果|审核|邀请码|成员与账号|副部长|部长|附件|工时/;
+const GENERAL_REQUEST = /(?:帮我|请).{0,4}(?:写一|写个|写份|写段|润色|改写|翻译|计算|起草|取名)/;
 const CONTEXT_VIEWS = new Set([
   'all',
   'mine',
@@ -93,15 +96,16 @@ export function createAssistantRoutes({
     const pageContext = pageContextFrom(input.context);
     rateLimit(user.id);
 
-    const retrievalQuery = history
-      .filter((message) => message.role === 'user')
-      .slice(-2)
-      .map((message) => message.content)
-      .concat(question)
-      .join(' ');
-    const knowledge = retrieveKnowledge(question);
-    if (!knowledge.length) knowledge.push(...retrieveKnowledge(retrievalQuery));
-    const assistantContext = collectAssistantContext({ get, all }, user, question, pageContext);
+    const explicitGeneralRequest = GENERAL_REQUEST.test(question);
+    const knowledge = explicitGeneralRequest ? [] : retrieveKnowledge(question);
+    const assistantContext = explicitGeneralRequest
+      ? { data: {}, sources: [], actions: [], liveContext: '' }
+      : collectAssistantContext({ get, all }, user, question, pageContext);
+    const mode =
+      !explicitGeneralRequest &&
+      (knowledge.length || assistantContext.sources.length || WORKSPACE_TERMS.test(question))
+        ? 'workspace'
+        : 'general';
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30000);
@@ -121,12 +125,13 @@ export function createAssistantRoutes({
               content: assistantInstructions(user, {
                 knowledge,
                 liveContext: assistantContext.liveContext,
+                mode,
               }),
             },
             ...history,
             { role: 'user', content: question },
           ],
-          temperature: 0.2,
+          temperature: mode === 'general' ? 0.5 : 0.2,
           max_tokens: 700,
           stream: false,
         }),
@@ -154,6 +159,7 @@ export function createAssistantRoutes({
       sources: dedupeSources([...assistantContext.sources, ...knowledgeSources(knowledge)]),
       actions: assistantContext.actions,
       usedLiveData: assistantContext.sources.length > 0,
+      mode,
     };
   };
 }

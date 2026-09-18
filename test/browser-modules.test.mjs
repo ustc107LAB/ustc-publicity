@@ -132,13 +132,15 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#dialog').innerHTML, /data-action="assistant-open"/);
   const assistantButton = { dataset: { action: 'assistant-open' }, disabled: false };
   await listeners.get('click')[0]({ target: { closest: () => assistantButton } });
-  assert.match(nodes.get('#dialog').innerHTML, /协作台只读助手/);
+  assert.match(nodes.get('#dialog').innerHTML, /小宣智能助手/);
   assert.match(nodes.get('#dialog').innerHTML, /data-form="assistant"/);
   const { submitAssistantForm } = await import('../web/actions/assistant-actions.js');
   await submitAssistantForm({}, { question: '有哪些任务可以认领？' });
   assert.match(nodes.get('#dialog').innerHTML, /回答依据/);
   assert.match(nodes.get('#dialog').innerHTML, /实时 · 任务大厅实时空缺/);
   assert.match(nodes.get('#dialog').innerHTML, /data-action="assistant-navigate"/);
+  await submitAssistantForm({}, { question: '为什么天空是蓝色的？' });
+  assert.match(nodes.get('#dialog').innerHTML, /通用回答 · 未使用协作台数据/);
   const inviteButton = { dataset: { action: 'invite' }, disabled: false };
   await listeners.get('click')[0]({ target: { closest: () => inviteButton } });
   assert.match(nodes.get('#dialog').innerHTML, /id="invite-code"/);

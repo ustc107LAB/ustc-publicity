@@ -3,7 +3,8 @@ import { canManageTask, isMinister, isTaskManager } from './permissions.mjs';
 const intentPatterns = Object.freeze({
   my_work:
     /我的.{0,4}(任务|工作|待办|认领)|我有.{0,4}(任务|工作|待办)|待办|被退回|需要修改|重新提交|快到期|即将截止/,
-  notifications: /通知|未读|消息|提醒/,
+  notifications:
+    /(?:我的|有|多少|查看|最近|未读|协作台|站内).{0,6}(?:通知|消息|提醒)|(?:通知|消息|提醒).{0,6}(?:多少|未读|有哪些|查看)/,
   review_queue: /待审核|审核.{0,5}(成果|任务|几个|哪些)|谁.{0,4}(没提交|未提交)|还没提交/,
   available_tasks:
     /可认领|可以认领|能认领|空缺|还有什么任务|哪些任务|任务还缺|缺几人|缺多少人|剩余名额/,
@@ -21,11 +22,16 @@ export function detectAssistantIntents(question, context = {}) {
   for (const [intent, pattern] of Object.entries(intentPatterns)) {
     if (pattern.test(question)) intents.push(intent);
   }
-  if (context.taskId && /(这个|当前|该任务)/.test(question)) {
+  const refersToCurrentTask =
+    context.taskId &&
+    (/(?:这个|当前|该|本).{0,3}(?:任务|岗位)/.test(question) ||
+      /(?:任务|岗位).{0,6}(?:进度|截止|名额|缺|认领|提交|审核)/.test(question) ||
+      /(?:截止|名额|还缺|进度)/.test(question));
+  if (refersToCurrentTask && /(这个|当前|该任务)/.test(question)) {
     const availableIndex = intents.indexOf('available_tasks');
     if (availableIndex >= 0) intents.splice(availableIndex, 1);
   }
-  if (context.taskId) intents.push('current_task');
+  if (refersToCurrentTask) intents.push('current_task');
   return [...new Set(intents)];
 }
 

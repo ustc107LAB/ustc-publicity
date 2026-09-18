@@ -78,6 +78,63 @@ test('小宣基础问答只在后端调用指定模型并携带受限知识', as
     ['KB-CLAIM'],
   );
   assert.equal(answer.body.usedLiveData, false);
+  assert.equal(answer.body.mode, 'workspace');
+});
+
+test('小宣通用问答不读取当前任务或沿用上一轮协作台依据', async (t) => {
+  let prompt = '';
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async (url, options) => {
+      prompt = JSON.parse(options.body).messages[0].content;
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '主要因为大气中的瑞利散射。' } }] }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      );
+    },
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+  const task = f.app.db.prepare('SELECT id,title FROM tasks ORDER BY rowid LIMIT 1').get();
+  const general = await f.call(
+    '/api/assistant/chat',
+    {
+      question: '为什么天空是蓝色的？',
+      history: [
+        { role: 'user', content: '怎么认领岗位？' },
+        { role: 'assistant', content: '请在任务详情中认领。' },
+      ],
+      context: { view: 'task', taskId: task.id },
+    },
+    f.cookie,
+  );
+  assert.equal(general.status, 200);
+  assert.equal(general.body.mode, 'general');
+  assert.equal(general.body.usedLiveData, false);
+  assert.deepEqual(general.body.sources, []);
+  assert.deepEqual(general.body.actions, []);
+  assert.match(prompt, /当前是通用问答模式/);
+  assert.ok(!prompt.includes(task.title));
+  assert.doesNotMatch(prompt, /KB-CLAIM/);
+
+  const writing = await f.call(
+    '/api/assistant/chat',
+    {
+      question: '帮我写一则活动通知',
+      context: { view: 'task', taskId: task.id },
+    },
+    f.cookie,
+  );
+  assert.equal(writing.status, 200);
+  assert.equal(writing.body.mode, 'general');
+  assert.equal(writing.body.usedLiveData, false);
+  assert.doesNotMatch(prompt, /LIVE-NOTIFICATIONS/);
+  assert.ok(!prompt.includes(task.title));
 });
 
 test('小宣按登录成员权限查询实时待办并携带当前任务上下文', async (t) => {
@@ -126,15 +183,24 @@ test('小宣按登录成员权限查询实时待办并携带当前任务上下�
   assert.equal(result.status, 200);
   assert.equal(result.body.usedLiveData, true);
   assert.deepEqual(
-    result.body.sources.slice(0, 2).map((item) => item.id),
-    ['LIVE-MY-WORK', 'LIVE-CURRENT-TASK'],
+    result.body.sources.map((item) => item.id),
+    ['LIVE-MY-WORK'],
   );
   assert.ok(result.body.actions.some((item) => item.href === '#mine'));
-  assert.ok(result.body.actions.some((item) => item.href === '#task/' + slot.task_id));
-  const prompt = upstream.payload.messages[0].content;
-  assert.match(prompt, new RegExp(slot.title));
-  assert.match(prompt, /退回修改/);
-  assert.doesNotMatch(prompt, /林同学/);
+  const workPrompt = upstream.payload.messages[0].content;
+  assert.match(workPrompt, /退回修改/);
+
+  const current = await f.call(
+    '/api/assistant/chat',
+    { question: '这个任务还缺几人？', context: { view: 'task', taskId: slot.task_id } },
+    f.cookie,
+  );
+  assert.equal(current.status, 200);
+  assert.ok(current.body.sources.some((item) => item.id === 'LIVE-CURRENT-TASK'));
+  assert.ok(current.body.actions.some((item) => item.href === '#task/' + slot.task_id));
+  const currentPrompt = upstream.payload.messages[0].content;
+  assert.ok(currentPrompt.includes(slot.title));
+  assert.doesNotMatch(currentPrompt, /林同学/);
 
   const anotherSlot = f.app.db
     .prepare('SELECT name FROM slots WHERE task_id=? AND id!=? ORDER BY rowid LIMIT 1')

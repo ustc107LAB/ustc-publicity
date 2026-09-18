@@ -58,6 +58,8 @@ const intentCases = [
   ['我在当前任务里是什么进度？', { taskId }, ['current_task']],
   ['这个任务还缺几人？', { taskId }, ['current_task']],
   ['这个任务还缺几人？', {}, ['available_tasks']],
+  ['1加1为什么等于2？', { taskId }, []],
+  ['帮我写一则活动通知', {}, []],
 ];
 
 test(`小宣知识检索问题集覆盖 ${knowledgeCases.length} 条规则问法`, () => {
@@ -67,7 +69,7 @@ test(`小宣知识检索问题集覆盖 ${knowledgeCases.length} 条规则问法
   }
 });
 
-test(`小宣实时意图问题集覆盖 ${intentCases.length} 条状态问法`, () => {
+test(`小宣意图问题集覆盖 ${intentCases.length} 条状态与通用问法`, () => {
   for (const [question, context, expected] of intentCases) {
     assert.deepEqual(detectAssistantIntents(question, context), expected, question);
   }
