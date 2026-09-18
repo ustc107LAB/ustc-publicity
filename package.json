@@ -16,5 +16,8 @@
   },
   "devDependencies": {
     "prettier": "3.6.2"
+  },
+  "dependencies": {
+    "officeparser": "8.0.0"
   }
 }

@@ -407,7 +407,7 @@ test('past deadlines stop new claims but allow existing members to submit late',
   assert.equal((await f.request('/api/claims/' + c + '/submit', m, 'POST', work)).status, 200);
 });
 
-test('existing task databases migrate to an active task status without losing rows', () => {
+test('existing task databases migrate task status and assistant history schema without losing rows', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ustc-task-migration-')),
     database = join(dir, 'state.sqlite'),
     old = new DatabaseSync(database);
@@ -481,12 +481,117 @@ test('existing task databases migrate to an active task status without losing ro
       .all()
       .some((column) => column.name === 'avatar_attachment_id'),
   );
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 2);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 5);
   assert(
     migrated
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='task_attachments'")
       .get(),
   );
+  assert(
+    migrated
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='assistant_messages'")
+      .get(),
+  );
+  assert(
+    migrated
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='assistant_conversations'",
+      )
+      .get(),
+  );
+  assert(
+    migrated
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='assistant_provider_settings'",
+      )
+      .get(),
+  );
+  assert(
+    migrated
+      .prepare('PRAGMA table_info(assistant_messages)')
+      .all()
+      .some((column) => column.name === 'conversation_id'),
+  );
+  migrated.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('single assistant history migrates into one named conversation', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ustc-assistant-migration-')),
+    database = join(dir, 'state.sqlite'),
+    old = new DatabaseSync(database);
+  old.exec(`
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, created_at TEXT NOT NULL,
+      student_id TEXT, nickname TEXT NOT NULL DEFAULT '', position TEXT NOT NULL DEFAULT '干事',
+      status TEXT NOT NULL DEFAULT 'approved', access_role TEXT NOT NULL DEFAULT 'staff',
+      avatar_attachment_id TEXT
+    );
+    CREATE TABLE assistant_messages (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL, content TEXT NOT NULL, sources_json TEXT NOT NULL DEFAULT '[]',
+      actions_json TEXT NOT NULL DEFAULT '[]', mode TEXT NOT NULL DEFAULT 'workspace',
+      created_at TEXT NOT NULL
+    );
+    PRAGMA user_version=3;
+  `);
+  old
+    .prepare(
+      `INSERT INTO users
+        (id,name,role,created_at,student_id,nickname,position,status,access_role)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(
+      'member-history',
+      '历史成员',
+      'member',
+      '2026-01-01T00:00:00.000Z',
+      'PB25000000',
+      '历史成员',
+      '干事',
+      'approved',
+      'staff',
+    );
+  old
+    .prepare('INSERT INTO assistant_messages VALUES (?,?,?,?,?,?,?,?)')
+    .run(
+      'message-user',
+      'member-history',
+      'user',
+      '旧对话的第一个问题',
+      '[]',
+      '[]',
+      'workspace',
+      '2026-01-02T00:00:00.000Z',
+    );
+  old
+    .prepare('INSERT INTO assistant_messages VALUES (?,?,?,?,?,?,?,?)')
+    .run(
+      'message-assistant',
+      'member-history',
+      'assistant',
+      '旧对话回答',
+      '[]',
+      '[]',
+      'workspace',
+      '2026-01-02T00:00:01.000Z',
+    );
+  old.close();
+
+  const migrated = openStore(database);
+  const conversation = migrated
+    .prepare('SELECT * FROM assistant_conversations WHERE user_id=?')
+    .get('member-history');
+  assert.equal(conversation.title, '旧对话的第一个问题');
+  assert.equal(
+    migrated
+      .prepare('SELECT COUNT(*) AS n FROM assistant_messages WHERE conversation_id=?')
+      .get(conversation.id).n,
+    2,
+  );
+  assert.equal(migrated.prepare('PRAGMA foreign_key_check').all().length, 0);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 5);
   migrated.close();
   rmSync(dir, { recursive: true, force: true });
 });

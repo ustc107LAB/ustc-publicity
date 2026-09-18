@@ -2,6 +2,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_JSON_UPLOAD_BYTES,
   MAX_MULTIPART_UPLOAD_BYTES,
+  TASK_ATTACHMENT_EXTENSIONS,
 } from '../attachments.mjs';
 import { body, isMultipart, multipart } from '../http-body.mjs';
 import { id, now, record, transaction } from '../store.mjs';
@@ -54,73 +55,77 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
       const store = uploaded
         ? attachmentService.withUploadedAttachments
         : attachmentService.withStoredAttachments;
-      return store(input.attachments ?? input.attachment, user, (attachments) =>
-        transaction(db, () => {
-          const current = get(claimQuery, claimId);
-          if (!current) fail(404, '认领记录不存在');
-          domain.requireActive(domain.taskExists(current.task_id));
-          if (!['active', 'revision'].includes(current.status))
-            fail(409, '当前状态不能提交，请刷新查看');
-          if (!note && !url && !attachments.length)
-            fail(400, '请至少提交文字说明、作品链接或一个附件');
-          const version = get(
-            'SELECT COALESCE(MAX(version),0)+1 AS n FROM submissions WHERE claim_id=?',
-            current.id,
-          ).n;
-          run(
-            'INSERT INTO submissions (id,claim_id,version,note,link,hours,created_at) VALUES (?,?,?,?,?,?,?)',
-            id(),
-            current.id,
-            version,
-            note,
-            url,
-            hours,
-            now(),
-          );
-          const submissionId = get(
-            'SELECT id FROM submissions WHERE claim_id=? AND version=?',
-            current.id,
-            version,
-          ).id;
-          attachmentService.persist(attachments);
-          attachments.forEach((attachment, position) =>
+      return store(
+        input.attachments ?? input.attachment,
+        user,
+        (attachments) =>
+          transaction(db, () => {
+            const current = get(claimQuery, claimId);
+            if (!current) fail(404, '认领记录不存在');
+            domain.requireActive(domain.taskExists(current.task_id));
+            if (!['active', 'revision'].includes(current.status))
+              fail(409, '当前状态不能提交，请刷新查看');
+            if (!note && !url && !attachments.length)
+              fail(400, '请至少提交文字说明、作品链接或一个附件');
+            const version = get(
+              'SELECT COALESCE(MAX(version),0)+1 AS n FROM submissions WHERE claim_id=?',
+              current.id,
+            ).n;
             run(
-              'INSERT INTO submission_attachments VALUES (?,?,?)',
-              submissionId,
-              attachment.id,
-              position,
-            ),
-          );
-          run("UPDATE claims SET status='submitted',updated_at=? WHERE id=?", now(), current.id);
-          record(
-            db,
-            current.task_id,
-            user.id,
-            '提交成果',
-            `${current.slot_name} · 第 ${version} 版`,
-          );
-          // Tell the task owner a new version is waiting, unless they submitted it themselves.
-          const ownerTask = domain.taskExists(current.task_id);
-          if (ownerTask.created_by !== user.id)
-            notify(run, {
-              userId: ownerTask.created_by,
-              taskId: ownerTask.id,
-              type: 'review-pending',
-              title: '有新的成果待审核',
-              content:
-                '《' +
-                ownerTask.title +
-                '》的「' +
-                current.slot_name +
-                '」收到 ' +
-                (user.nickname || user.name) +
-                ' 提交的第 ' +
-                version +
-                ' 版成果，等待验收。',
-              dedupeKey: 'review-pending:' + submissionId,
-            });
-          return { version };
-        }),
+              'INSERT INTO submissions (id,claim_id,version,note,link,hours,created_at) VALUES (?,?,?,?,?,?,?)',
+              id(),
+              current.id,
+              version,
+              note,
+              url,
+              hours,
+              now(),
+            );
+            const submissionId = get(
+              'SELECT id FROM submissions WHERE claim_id=? AND version=?',
+              current.id,
+              version,
+            ).id;
+            attachmentService.persist(attachments);
+            attachments.forEach((attachment, position) =>
+              run(
+                'INSERT INTO submission_attachments VALUES (?,?,?)',
+                submissionId,
+                attachment.id,
+                position,
+              ),
+            );
+            run("UPDATE claims SET status='submitted',updated_at=? WHERE id=?", now(), current.id);
+            record(
+              db,
+              current.task_id,
+              user.id,
+              '提交成果',
+              `${current.slot_name} · 第 ${version} 版`,
+            );
+            // Tell the task owner a new version is waiting, unless they submitted it themselves.
+            const ownerTask = domain.taskExists(current.task_id);
+            if (ownerTask.created_by !== user.id)
+              notify(run, {
+                userId: ownerTask.created_by,
+                taskId: ownerTask.id,
+                type: 'review-pending',
+                title: '有新的成果待审核',
+                content:
+                  '《' +
+                  ownerTask.title +
+                  '》的「' +
+                  current.slot_name +
+                  '」收到 ' +
+                  (user.nickname || user.name) +
+                  ' 提交的第 ' +
+                  version +
+                  ' 版成果，等待验收。',
+                dedupeKey: 'review-pending:' + submissionId,
+              });
+            return { version };
+          }),
+        TASK_ATTACHMENT_EXTENSIONS,
       );
     };
     try {

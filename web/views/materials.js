@@ -8,7 +8,12 @@ const categories = {
 
 function materialCard(material) {
   const attachments = material.attachments || [];
-  return `<article class="card material-card"><div class="row wrap"><span class="tag">${categories[material.category] || '工作资料'}</span><span class="small">更新于 ${fmt(material.updated_at)}</span></div><h2>${esc(material.title)}</h2>${material.description ? `<p class="text">${esc(material.description)}</p>` : ''}<div class="material-resources">${material.link ? `<a href="${esc(material.link)}" target="_blank" rel="noopener noreferrer">打开资料链接 ↗</a>` : ''}${attachments.length ? attachmentList(attachments) : ''}</div><p class="small">由 ${esc(material.creator_nickname || material.creator_name)} · ${esc(material.creator_position || '部长')} 发布</p>${isMinister(S.me) ? `<div class="actions"><button data-action="edit-material" data-id="${material.id}">编辑资料</button><button class="danger" data-action="delete-material" data-id="${material.id}">删除资料</button></div>` : ''}</article>`;
+  const indexed = attachments.filter((attachment) => attachment.index_status === 'ready').length;
+  const failed = attachments.filter((attachment) => attachment.index_status === 'failed').length;
+  const indexNote = attachments.length
+    ? `<p class="small">小宣知识库：${indexed} 个附件可检索${failed ? `，${failed} 个解析失败` : ''}</p>`
+    : '';
+  return `<article class="card material-card"><div class="row wrap"><span class="tag">${categories[material.category] || '工作资料'}</span><span class="small">更新于 ${fmt(material.updated_at)}</span></div><h2>${esc(material.title)}</h2>${material.description ? `<p class="text">${esc(material.description)}</p>` : ''}<div class="material-resources">${material.link ? `<a href="${esc(material.link)}" target="_blank" rel="noopener noreferrer">打开资料链接 ↗</a>` : ''}${attachments.length ? attachmentList(attachments) : ''}</div>${indexNote}<p class="small">由 ${esc(material.creator_nickname || material.creator_name)} · ${esc(material.creator_position || '部长')} 发布</p>${isMinister(S.me) ? `<div class="actions"><button data-action="edit-material" data-id="${material.id}">编辑资料</button><button class="danger" data-action="delete-material" data-id="${material.id}">删除资料</button></div>` : ''}</article>`;
 }
 
 function section(category) {

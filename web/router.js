@@ -8,6 +8,7 @@ import { renderAccount } from './views/account.js';
 import { renderDetail } from './views/detail.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderMaterials } from './views/materials.js';
+import { openAssistantWorkspace } from './actions/assistant-actions.js';
 let routeSequence = 0;
 async function refresh() {
   S.tasks = await api('/api/tasks');
@@ -27,11 +28,16 @@ async function navigate() {
     'account',
     'review',
     'task',
+    'assistant',
   ].includes(view)
     ? view
     : 'all';
   if (!S.me) return;
   try {
+    if (S.view === 'assistant') {
+      await openAssistantWorkspace();
+      return;
+    }
     const notificationData = await api('/api/notifications');
     if (seq !== routeSequence) return;
     S.notifications = notificationData.items;

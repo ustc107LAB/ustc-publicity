@@ -27,6 +27,9 @@ export function createApp({
   llmBaseUrl = 'https://api.llm.ustc.edu.cn/v1',
   llmModel = 'deepseek-flash',
   llmFetch = globalThis.fetch,
+  llmDnsLookup,
+  llmTimeoutMs = 90000,
+  assistantCredentialKey = '',
 } = {}) {
   const db = openStore(database);
   uploadDir ??= join(database === ':memory:' ? process.cwd() : dirname(database), 'uploads');
@@ -45,12 +48,18 @@ export function createApp({
   });
   const privateRoutes = [
     createAssistantRoutes({
+      db,
       get,
       all,
+      run,
       apiKey: llmApiKey,
       baseUrl: llmBaseUrl,
       model: llmModel,
       fetchImpl: llmFetch,
+      ...(llmDnsLookup ? { dnsLookup: llmDnsLookup } : {}),
+      uploadDir,
+      requestTimeoutMs: llmTimeoutMs,
+      credentialKey: assistantCredentialKey,
     }),
     createDownloadRoutes({ get, uploadDir }),
     createBackupRoutes({ ...databaseContext, uploadDir }),
@@ -69,7 +78,7 @@ export function createApp({
       return {
         demo,
         webEnabled: true,
-        assistantEnabled: Boolean(llmApiKey?.trim()),
+        assistantEnabled: Boolean(llmApiKey?.trim() || assistantCredentialKey?.trim()),
         setupRequired: !demo && !get("SELECT id FROM users WHERE role='admin' LIMIT 1"),
       };
     const publicResult = await accounts.publicRoutes(context);

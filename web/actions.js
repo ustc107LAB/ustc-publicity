@@ -133,7 +133,7 @@ async function submitForm(form) {
       await navigate();
       return;
     }
-    if (type === 'assistant') {
+    if (type.startsWith('assistant')) {
       await submitAssistantForm(form, data);
       return;
     }
@@ -153,7 +153,9 @@ async function submitForm(form) {
     notify(outcome.message || '已保存');
     if (type === 'create') location.hash = 'task/' + outcome.result.id;
     else if (type === 'edit' || type === 'assign' || type === 'withdraw-task') {
-      const taskHash = '#task/' + (outcome.result?.id || form.dataset.id);
+      // assign 接口返回的是认领 ID，任务 ID 取当前详情页。
+      const taskId = type === 'assign' ? S.detail?.id : outcome.result?.id || form.dataset.id;
+      const taskHash = '#task/' + taskId;
       if (location.hash === taskHash) await navigate();
       else location.hash = taskHash;
     } else await navigate();

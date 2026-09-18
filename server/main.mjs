@@ -18,6 +18,7 @@ const { server, db } = createApp({
   llmApiKey: process.env.LLM_API_KEY,
   llmBaseUrl: process.env.LLM_BASE_URL,
   llmModel: process.env.LLM_MODEL,
+  assistantCredentialKey: process.env.ASSISTANT_CREDENTIAL_KEY,
 });
 const host = demo ? '127.0.0.1' : process.env.HOST || '127.0.0.1';
 server.listen(Number(process.env.PORT || 8787), host, () =>

@@ -3,17 +3,20 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 const demo = process.argv.includes('--demo');
-if (!demo) {
-  let config = existsSync('.env') ? readFileSync('.env', 'utf8') : '';
-  for (const key of ['SETUP_CODE', 'INVITE_CODE']) {
-    const match = config.match(new RegExp('^' + key + '=(.*)$', 'm'));
-    if (!match || match[1].trim().length < 16) {
-      config = config.replace(new RegExp('^' + key + '=.*(?:\\r?\\n|$)', 'm'), '');
-      config += '\n' + key + '=' + randomBytes(24).toString('base64url') + '\n';
-    }
+let config = existsSync('.env') ? readFileSync('.env', 'utf8') : '';
+const requiredSecrets = demo
+  ? ['ASSISTANT_CREDENTIAL_KEY']
+  : ['SETUP_CODE', 'INVITE_CODE', 'ASSISTANT_CREDENTIAL_KEY'];
+for (const key of requiredSecrets) {
+  const match = config.match(new RegExp('^' + key + '=(.*)$', 'm'));
+  if (!match || match[1].trim().length < 32) {
+    config = config.replace(new RegExp('^' + key + '=.*(?:\\r?\\n|$)', 'm'), '');
+    config += '\n' + key + '=' + randomBytes(32).toString('base64url') + '\n';
   }
-  writeFileSync('.env', config, { mode: 0o600 });
-  process.loadEnvFile('.env');
+}
+writeFileSync('.env', config, { mode: 0o600 });
+process.loadEnvFile('.env');
+if (!demo) {
   const port = process.env.WEB_PORT || '8789';
   writeFileSync(
     '首次使用-本机私密.txt',

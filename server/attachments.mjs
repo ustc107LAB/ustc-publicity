@@ -9,6 +9,16 @@ export const MAX_ATTACHMENT_COUNT = 5;
 // Five 10 MiB files need about 66.7 MiB after Base64 encoding, plus JSON metadata.
 export const MAX_JSON_UPLOAD_BYTES = 70 * MB;
 export const MAX_MULTIPART_UPLOAD_BYTES = MAX_ATTACHMENT_COUNT * MAX_ATTACHMENT_BYTES + MB;
+// 任务与成果附件不含 PPTX/XLSX；工作资料允许全部类型。
+export const TASK_ATTACHMENT_EXTENSIONS = new Set([
+  '.pdf',
+  '.docx',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+]);
 const attachmentRules = {
   '.pdf': {
     mime: 'application/pdf',
@@ -16,6 +26,14 @@ const attachmentRules = {
   },
   '.docx': {
     mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    magic: (buffer) => buffer[0] === 0x50 && buffer[1] === 0x4b,
+  },
+  '.pptx': {
+    mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    magic: (buffer) => buffer[0] === 0x50 && buffer[1] === 0x4b,
+  },
+  '.xlsx': {
+    mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     magic: (buffer) => buffer[0] === 0x50 && buffer[1] === 0x4b,
   },
   '.png': {
@@ -41,12 +59,14 @@ const attachmentRules = {
       buffer.subarray(8, 12).toString('ascii') === 'WEBP',
   },
 };
-function attachmentMetadata({ name: rawName, type: rawType, size, firstBytes }) {
+function attachmentMetadata({ name: rawName, type: rawType, size, firstBytes }, allow) {
   const name = typeof rawName === 'string' ? rawName.trim() : '';
   if (!name || name.length > 180 || /[\\/\0]/.test(name)) fail(400, '附件文件名不合法');
   const extension = extname(name).toLowerCase();
   const rule = attachmentRules[extension];
-  if (!rule) fail(400, '只支持 PDF、DOCX、PNG、JPG/JPEG、GIF、WEBP 附件');
+  if (!rule) fail(400, '只支持 PDF、DOCX、PPTX、XLSX、PNG、JPG/JPEG、GIF、WEBP 附件');
+  if (allow && !allow.has(extension))
+    fail(400, '任务与成果附件只支持 PDF、DOCX、PNG、JPG/JPEG、GIF、WEBP');
   const mime =
     typeof rawType === 'string' && rawType.trim() ? rawType.trim().toLowerCase() : rule.mime;
   if (mime !== rule.mime) fail(400, `${extension.slice(1).toUpperCase()} 附件类型不匹配`);
@@ -56,7 +76,7 @@ function attachmentMetadata({ name: rawName, type: rawType, size, firstBytes }) 
     fail(400, `附件 ${name} 的文件内容与扩展名不匹配`);
   return { originalName: name, mime, extension, size };
 }
-function attachmentInput(value) {
+function attachmentInput(value, allow) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, '附件格式不正确');
   const name = typeof value.name === 'string' ? value.name.trim() : '';
   if (typeof value.data !== 'string' || !value.data) fail(400, `附件 ${name} 内容为空`);
@@ -66,7 +86,10 @@ function attachmentInput(value) {
     fail(400, `附件 ${name} 编码不正确`);
   const buffer = Buffer.from(encoded, 'base64');
   return {
-    ...attachmentMetadata({ name, type: value.type, size: buffer.length, firstBytes: buffer }),
+    ...attachmentMetadata(
+      { name, type: value.type, size: buffer.length, firstBytes: buffer },
+      allow,
+    ),
     buffer,
   };
 }
@@ -101,12 +124,12 @@ async function removeQuietly(paths) {
     } catch {}
   }
 }
-async function writeAttachments(values, user, uploadDir) {
+async function writeAttachments(values, user, uploadDir, allow) {
   const list = attachmentList(values);
   const stored = [];
   try {
     for (const value of list) {
-      const input = attachmentInput(value);
+      const input = attachmentInput(value, allow);
       input.sha256 = createHash('sha256').update(input.buffer).digest('hex');
       const attachment = storedAttachment(input, user);
       await writeFile(join(uploadDir, attachment.storedName), input.buffer, {
@@ -123,7 +146,7 @@ async function writeAttachments(values, user, uploadDir) {
   }
 }
 
-async function promoteUploads(values, user, uploadDir) {
+async function promoteUploads(values, user, uploadDir, allow) {
   const list = attachmentList(values);
   const stored = [];
   try {
@@ -135,7 +158,7 @@ async function promoteUploads(values, user, uploadDir) {
         !/^[a-f0-9]{64}$/.test(value.sha256 || '')
       )
         fail(400, '上传附件格式不正确');
-      const input = attachmentMetadata(value);
+      const input = attachmentMetadata(value, allow);
       input.sha256 = value.sha256;
       const attachment = storedAttachment(input, user);
       await rename(value.tempPath, join(uploadDir, attachment.storedName));
@@ -178,8 +201,8 @@ export function createAttachmentService({ run, uploadDir }) {
       ),
     );
   };
-  const withStoredAttachments = async (values, user, write) => {
-    const attachments = await writeAttachments(values, user, uploadDir);
+  const withStoredAttachments = async (values, user, write, allow) => {
+    const attachments = await writeAttachments(values, user, uploadDir, allow);
     try {
       return write(attachments);
     } catch (error) {
@@ -194,8 +217,8 @@ export function createAttachmentService({ run, uploadDir }) {
         .map((value) => value.tempPath),
     );
   };
-  const withUploadedAttachments = async (values, user, write) => {
-    const attachments = await promoteUploads(values, user, uploadDir);
+  const withUploadedAttachments = async (values, user, write, allow) => {
+    const attachments = await promoteUploads(values, user, uploadDir, allow);
     try {
       return write(attachments);
     } catch (error) {

@@ -23,7 +23,9 @@
 | `server/routes/reports.mjs`                                   | 导出日期校验、工作记录查询及工作簿内容                                 |
 | `server/routes/downloads.mjs`                                 | 任务附件、任务成果、公共工作资料与成员头像的文件响应；`?preview=1` 时对图片和 PDF 返回内联显示 |
 | `server/routes/backups.mjs`                                   | 部长完整备份下载、数据库/附件一致性校验                                |
-| `server/routes/assistant.mjs`                                 | 小宣模型代理、页面上下文、来源响应、输入与频率限制                    |
+| `server/routes/assistant.mjs`                                 | 小宣会话、个人模型配置、流式代理、摘要记忆、用量、反馈与追问          |
+| `server/assistant-credentials.mjs`                            | 使用工作空间密钥加密、解密每名成员的模型凭证                          |
+| `server/assistant-material-index.mjs`                         | 工作资料本地解析、分段、位置元数据及混合检索                          |
 | `server/assistant-knowledge.mjs`、`server/assistant-tools.mjs` | 结构化规则检索、只读实时意图与按当前用户权限过滤的数据工具            |
 | `server/routes/notifications.mjs`、`server/notifications.mjs` | 站内通知查询、已读状态、删除已读通知和去重写入                         |
 | `server/attachments.mjs`                                      | 附件类型、数量、大小校验；文件写入、元数据持久化和失败回收服务         |
@@ -50,7 +52,7 @@
 | `web/actions/task-actions.js`     | 任务发布/复制预填、修改、认领、指派、提交、审核与任务筛选操作                 |
 | `web/actions/material-actions.js` | 工作资料新增、修改、删除与附件表单操作                                        |
 | `web/actions/account-actions.js`  | 个人资料/头像、邀请码复制、注册审核、账号管理、密码、导出和备份操作           |
-| `web/actions/assistant-actions.js` | 小宣问答弹窗、页面上下文、依据与跳转入口、对话历史和错误状态                 |
+| `web/actions/assistant-actions.js` | 小宣全屏会话、个人设置、流式回答、停止/重试、来源、追问、反馈与质量概况      |
 | `web/browser-tools.js`            | 可选浏览器工具接口；不支持时跳过                                              |
 | `web/style.css`                   | 排版、组件与响应式样式                                                        |
 
@@ -62,18 +64,18 @@
 - 邀请码复制：`actions/account-actions.js` 优先调用安全上下文中的 Clipboard API；旧式备用复制必须实际收到 `copy` 事件并写入 `clipboardData` 才能报告成功。邀请码始终显示在可全选的只读输入框中，自动复制失败时保留选区供电脑或手机手动复制。
 - 任务编辑、撤回、指派及提交/审核规则：`actions/task-actions.js`、`routes/task-management.mjs`、`routes/task-claims.mjs`、`tasks/domain.mjs`、`views/detail.js`。部长管理并撤回全部任务，且可取消尚未提交成果的成员认领；副部长仅编辑、指派和审核自己 `created_by` 的任务。任务附件通过 `task_attachments` 关联；“复制任务”由客户端预填并提交来源任务与选中的附件 ID，后端再次校验来源任务管理权限后复用附件记录，不复制文件。移除共享附件时仅在没有其他任务或资源引用后删除元数据和文件。
 - 附件预览与粘贴上传：`routes/downloads.mjs` 的 `previewableMimes` 与 `web/ui.js` 的 `canPreview` 必须同步维护，决定哪些类型可用 `?preview=1` 内联打开；附件列表只渲染预览链接，不生成图片或嵌入标签，确保点击前不请求原文件。`web/actions/shared.js` 的 `attachPastedImages()` 把剪贴板图片合并进表单文件输入，`web/actions.js` 负责在发布/编辑任务和提交成果的对话框中监听 `paste`。
-- 全局工作资料：`routes/materials.mjs`、`views/materials.js`、`actions/material-actions.js`。仅部长可维护；已审核副部长和干事只读并可下载资料附件。
+- 全局工作资料：`routes/materials.mjs`、`views/materials.js`、`actions/material-actions.js`、`assistant-material-index.mjs`。仅部长可维护；已审核副部长和干事只读并可下载资料附件。PDF、DOCX、PPTX、XLSX 在服务器本地解析成带页码/幻灯片/工作表/章节位置的片段；索引失败不阻止资料保存，部长可查看状态并重建。图片与扫描件暂不 OCR，外部链接不自动抓取。
 - Excel 列或日期逻辑：`routes/reports.mjs`；只涉及文件编码才修改 `xlsx.mjs`。
 - 站内通知触发与去重：`routes/task-management.mjs`、`routes/task-claims.mjs`、`routes/task-queries.mjs`、`notifications.mjs`；只允许通知所有者读取/标记已读。删除已读通知不物理删除行，而是写入 `deleted_at`，从而保留 `dedupe_key` 唯一约束，避免已删除的截止提醒在下一次加载任务列表时重新出现；列表、未读计数与新写入都必须排除已删除的行。
 - 完整备份下载：`routes/backups.mjs`；离线恢复：`scripts/restore-backup.mjs`。恢复脚本必须在服务停止后运行，并保留自动生成的回滚目录。
-- 小宣智能助手：`routes/assistant.mjs` 仅在后端读取 `LLM_API_KEY` 并调用兼容 Chat Completions 的模型接口；协作台模式下，`assistant-knowledge.mjs` 将规则拆成带编号、更新时间和页面位置的可审阅条目，并只选取本次问题相关条目；`assistant-tools.mjs` 识别待办、通知、空缺、审核队列和当前任务问题，以登录用户身份执行固定参数化查询。模型不能生成 SQL，也没有写入工具。实时结果按成员、副部长任务负责人和部长的既有权限裁剪，接口同时返回确定性的依据和页面入口。没有协作台意图的问题进入通用问答模式，不查询数据库，并在界面标注“未使用协作台数据”；前端对话只保存在当前页面内，退出登录时清空。
+- 小宣智能助手：`routes/assistant.mjs` 通过 `assistant-credentials.mjs` 解密当前成员的个人 API Key，按其请求地址和模型调用兼容 Chat Completions 的接口；服务器共享配置仅作旧部署备用。保存设置和每次请求前都会检查个人 HTTPS 主机，拒绝解析到本机或私网的地址。每名成员可分别决定是否把工作资料、只读实时数据和历史会话加入请求。协作台模式下，`assistant-knowledge.mjs` 检索结构化规则和命中的资料片段；`assistant-tools.mjs` 识别待办、通知、空缺、审核队列和当前任务问题，以登录用户身份执行固定参数化查询。模型不能生成 SQL，也没有写入工具。实时结果按既有权限裁剪，接口返回确定性来源和页面入口。没有协作台意图的问题进入通用问答模式，不查询数据库。会话和反馈按账号保存；较早消息生成确定性摘要，最近消息原样保留。回答采用流式转发，浏览器可中止请求；失败可重试。普通、简洁、详细三档分别限制为 2000、1200、3200 token，并记录估算用量、执行每日上限。每条成功回答会保存上下文相关的追问建议。
 - 页面样式：对应 `views/` 模块和 `style.css`。
 
 学号唯一、账号审核、权限和名额限制必须由后端保证。访问职务为 `minister`、`vice_minister`、`staff`；历史 `admin` 账号迁移为部长，其余账号保留为干事，部长可在账号管理中任命副部长。个人资料仅能由当前已登录用户修改；头像记录关联 `users.avatar_attachment_id`，下载接口只向已登录成员返回头像文件。任务以“全部岗位验收通过”为结项条件；已结项任务不可改动或撤回，撤回任务也不可恢复写入。任务负责人可删除当前无人认领的岗位；状态为 `withdrawn` 的已取消或已退出认领不占用岗位。撤回时未完成认领统一转为 `withdrawn` 且标记 `cancelled_by_task=1`；部长仅能取消尚未提交成果的认领，标记 `cancelled_by_manager=1`。两者均从在手统计中排除而不丢失历史记录。任务附件最多 5 个，由任务负责人或部长随活动任务新增、移除，撤回后仍保留并向全部已审核成员开放。审核记录关联审核用户，任务详情与 Excel 均显示审核人员；待审核或退回修改中的成果仅提交人、任务负责人和部长可读取，验收通过的版本及其附件向全部已审核成员开放。工作资料分为 `requirement`、`example` 两类，必须至少包含一个链接或附件，且仅部长可写入；其附件向所有已审核成员开放下载。账号删除分为停用和永久清除两阶段：停用会保留工作记录，成员仍有 `active`、`submitted` 或 `revision` 认领时拒绝执行；永久清除仅允许用于已停用的非部长账号，并要求文字确认，随后删除其账号、认领、成果、审核、通知、注册审核和个人操作记录。公共任务、工作资料及仍被引用的附件转交给执行操作的部长；被删除审核所影响的最新成果回到 `submitted`，避免伪造审核归属或破坏共享内容。保留现有数据库和网页接口的兼容迁移；任务状态、撤回标记、任务附件关联及头像字段迁移会保留历史记录。旧用户名登录与持初始化码的旧首次设置仍兼容；旧用户名注册已关闭。新注册必须填写学号及确认密码；填写正确一次性邀请码的注册会自动成为干事，未填写的邀请码申请进入待审核。所有会话签发和鉴权均检查账号状态，不能以客户端传入职务绕过状态检查。
 
 ## 开发与验证
 
-使用 Node.js 24 或以上版本。运行服务与测试无第三方运行依赖；格式工具是固定版本开发依赖。
+使用 Node.js 24 或以上版本。运行时依赖锁定版本的 `officeparser` 在本机解析办公文档；格式工具是固定版本开发依赖。
 
 ```sh
 npm ci

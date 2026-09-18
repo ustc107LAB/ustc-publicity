@@ -8,6 +8,7 @@ import { body, isMultipart, multipart } from '../http-body.mjs';
 import { id, now, record, transaction } from '../store.mjs';
 import { fail, link, str } from '../validation.mjs';
 import { requireMinister } from '../permissions.mjs';
+import { ensureMaterialIndexes, materialIndexStatus } from '../assistant-material-index.mjs';
 
 const materialId = /^[a-f0-9-]{36}$/;
 
@@ -15,16 +16,24 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
   const attachmentService = createAttachmentService({ run, uploadDir });
   const attachmentRowsFor = (id) =>
     all(
-      `SELECT a.* FROM work_material_attachments wma JOIN attachments a ON a.id=wma.attachment_id WHERE wma.work_material_id=? ORDER BY wma.position`,
+      `SELECT a.*,f.status AS index_status,f.error AS index_error,f.indexed_at
+       FROM work_material_attachments wma JOIN attachments a ON a.id=wma.attachment_id
+       LEFT JOIN assistant_material_files f ON f.attachment_id=a.id
+       WHERE wma.work_material_id=? ORDER BY wma.position`,
       id,
     );
   const attachmentsFor = (id) =>
-    attachmentRowsFor(id).map(({ id, original_name, mime, size }) => ({
-      id,
-      original_name,
-      mime,
-      size,
-    }));
+    attachmentRowsFor(id).map(
+      ({ id, original_name, mime, size, index_status, index_error, indexed_at }) => ({
+        id,
+        original_name,
+        mime,
+        size,
+        index_status: index_status || 'pending',
+        index_error: index_error || '',
+        indexed_at: indexed_at || null,
+      }),
+    );
   const materialExists = (id) => {
     const material = get('SELECT * FROM work_materials WHERE id=?', id);
     if (!material) fail(404, '工作资料不存在');
@@ -97,6 +106,11 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
 
   return async function materials({ req, path, method, user }) {
     if (path === '/api/materials' && method === 'GET') return materialList();
+    if (path === '/api/materials/reindex' && method === 'POST') {
+      requireMinister(user);
+      await ensureMaterialIndexes({ db, get, all, run }, uploadDir, null, true);
+      return { files: materialIndexStatus({ all }) };
+    }
     if (path === '/api/materials' && method === 'POST') {
       requireMinister(user);
       const { input, uploaded } = await readMaterialInput(req);
@@ -109,7 +123,7 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
         link: input.link,
         created_by: user.id,
       };
-      return await storeAttachments(uploaded, input.attachments, user, (attachments) =>
+      const result = await storeAttachments(uploaded, input.attachments, user, (attachments) =>
         transaction(db, () => {
           run(
             'INSERT INTO work_materials VALUES (?,?,?,?,?,?,?,?)',
@@ -128,6 +142,8 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
           return { id: material.id };
         }),
       );
+      await ensureMaterialIndexes({ db, get, all, run }, uploadDir, material.id);
+      return result;
     }
 
     const materialMatch = path.match(/^\/api\/materials\/([a-f0-9-]{36})$/);
@@ -189,6 +205,7 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
         }),
       );
       await attachmentService.removeFiles(result.removed);
+      await ensureMaterialIndexes({ db, get, all, run }, uploadDir, material.id);
       return { id: result.id };
     }
     if (method === 'DELETE') {

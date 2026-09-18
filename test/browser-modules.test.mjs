@@ -37,6 +37,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   const app = createApp({
     demo: true,
     llmApiKey: 'test-key',
+    assistantCredentialKey: 'browser-test-credential-key-at-least-32-characters',
     llmFetch: async () =>
       new Response(
         JSON.stringify({ choices: [{ message: { content: '目前有可认领的任务。' } }] }),
@@ -61,10 +62,14 @@ test('browser entry initializes and navigates all views through the real HTTP AP
       '#dialog',
       '#toast',
       '#assistant-question',
-      '.assistant-conversation',
+      '#assistant-stream-output',
+      '.assistant-page-conversation',
+      '.assistant-workspace',
     ].map((key) => [key, { innerHTML: '', textContent: '', scrollHeight: 100 }]),
   );
   nodes.get('#assistant-question').focus = () => {};
+  nodes.get('#toast').classList = { add() {}, remove() {} };
+  nodes.get('.assistant-workspace').classList = { toggle() {} };
   const listeners = new Map();
   globalThis.document = {
     querySelector: (selector) => {
@@ -132,15 +137,47 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#dialog').innerHTML, /data-action="assistant-open"/);
   const assistantButton = { dataset: { action: 'assistant-open' }, disabled: false };
   await listeners.get('click')[0]({ target: { closest: () => assistantButton } });
-  assert.match(nodes.get('#dialog').innerHTML, /小宣智能助手/);
-  assert.match(nodes.get('#dialog').innerHTML, /data-form="assistant"/);
-  const { submitAssistantForm } = await import('../web/actions/assistant-actions.js');
-  await submitAssistantForm({}, { question: '有哪些任务可以认领？' });
-  assert.match(nodes.get('#dialog').innerHTML, /回答依据/);
-  assert.match(nodes.get('#dialog').innerHTML, /实时 · 任务大厅实时空缺/);
-  assert.match(nodes.get('#dialog').innerHTML, /data-action="assistant-navigate"/);
-  await submitAssistantForm({}, { question: '为什么天空是蓝色的？' });
-  assert.match(nodes.get('#dialog').innerHTML, /通用回答 · 未使用协作台数据/);
+  location.hash = '#assistant';
+  await navigate();
+  assert.match(nodes.get('#app').innerHTML, /class="assistant-workspace"/);
+  assert.match(nodes.get('#app').innerHTML, /开启新对话/);
+  assert.match(nodes.get('#app').innerHTML, /data-form="assistant"/);
+  const { handleAssistantAction, resetAssistant, submitAssistantForm } = await import(
+    '../web/actions/assistant-actions.js'
+  );
+  assert.match(nodes.get('#app').innerHTML, /先完成个人模型设置/);
+  await handleAssistantAction('assistant-settings', { dataset: {} });
+  assert.match(nodes.get('#dialog').innerHTML, /API Key/);
+  await submitAssistantForm(
+    { dataset: { form: 'assistant-settings' } },
+    {
+      apiKey: 'test-browser-user-key',
+      baseUrl: 'https://api.llm.ustc.edu.cn/v1',
+      model: 'deepseek-flash',
+    },
+  );
+  assert.match(nodes.get('#app').innerHTML, /个人配置/);
+  const assistantForm = { dataset: { form: 'assistant' } };
+  await submitAssistantForm(assistantForm, { question: '有哪些任务可以认领？' });
+  assert.match(nodes.get('#app').innerHTML, /回答依据/);
+  assert.match(nodes.get('#app').innerHTML, /实时 · 任务大厅实时空缺/);
+  assert.match(nodes.get('#app').innerHTML, /data-action="assistant-navigate"/);
+  assert.match(nodes.get('#app').innerHTML, /data-action="assistant-follow-up"/);
+  await handleAssistantAction('assistant-follow-up', {
+    dataset: { question: '请按优先级告诉我先做哪一项' },
+  });
+  assert.match(nodes.get('#app').innerHTML, /请按优先级告诉我先做哪一项/);
+  await submitAssistantForm(assistantForm, { question: '为什么天空是蓝色的？' });
+  assert.match(nodes.get('#app').innerHTML, /通用回答 · 未使用协作台数据/);
+  resetAssistant();
+  await navigate();
+  assert.match(nodes.get('#app').innerHTML, /目前有可认领的任务/);
+  await handleAssistantAction('assistant-new-conversation', { dataset: {} });
+  assert.match(nodes.get('#app').innerHTML, /还没有消息/);
+  assert.equal(
+    (await (await fetch('/api/assistant/conversations')).json()).conversations.length,
+    2,
+  );
   const inviteButton = { dataset: { action: 'invite' }, disabled: false };
   await listeners.get('click')[0]({ target: { closest: () => inviteButton } });
   assert.match(nodes.get('#dialog').innerHTML, /id="invite-code"/);

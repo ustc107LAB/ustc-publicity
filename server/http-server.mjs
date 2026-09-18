@@ -92,6 +92,7 @@ export function createHttpServer(dispatch) {
         return res.end(req.method === 'HEAD' ? undefined : entry.data);
       }
       const result = await dispatch(req, res);
+      if (result?.__handled) return;
       if (result?.__binary) {
         res.statusCode = 200;
         res.setHeader('Content-Type', result.mime);

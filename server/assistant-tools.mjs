@@ -17,6 +17,77 @@ const claimLabels = Object.freeze({
   approved: '已验收',
 });
 
+const MATERIAL_REQUEST = /工作资料|资料|规范|模板|示例|范例|要求|标准|排版|文案|摄影|海报/;
+const GENERIC_QUERY_TERMS = new Set([
+  '什么',
+  '怎么',
+  '如何',
+  '一下',
+  '可以',
+  '帮我',
+  '这个',
+  '那个',
+  '有关',
+  '相关',
+  '工作',
+  '资料',
+]);
+
+function materialTerms(value) {
+  const normalized = String(value || '')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, ' ');
+  const terms = new Set(normalized.match(/[a-z0-9]{2,}/g) || []);
+  for (const sequence of normalized.match(/[\p{Script=Han}]{2,}/gu) || []) {
+    if (sequence.length <= 12) terms.add(sequence);
+    for (let index = 0; index < sequence.length - 1; index += 1)
+      terms.add(sequence.slice(index, index + 2));
+  }
+  GENERIC_QUERY_TERMS.forEach((term) => terms.delete(term));
+  return [...terms];
+}
+
+function materialScore(material, question) {
+  const terms = materialTerms(question);
+  const title = material.title.toLowerCase();
+  const description = material.description.toLowerCase();
+  const attachments = material.attachment_names.toLowerCase();
+  let score = 0;
+  for (const term of terms) {
+    if (title.includes(term)) score += 8;
+    if (description.includes(term)) score += 3;
+    if (attachments.includes(term)) score += 4;
+  }
+  if (MATERIAL_REQUEST.test(question)) score += 1;
+  return score;
+}
+
+export function retrieveWorkMaterials({ all }, question, limit = 3) {
+  const rows = all(
+    `SELECT m.id,m.category,m.title,m.description,m.link,m.updated_at,
+      COALESCE((SELECT GROUP_CONCAT(a.original_name,'\n')
+        FROM work_material_attachments wma JOIN attachments a ON a.id=wma.attachment_id
+        WHERE wma.work_material_id=m.id),'') AS attachment_names
+     FROM work_materials m ORDER BY m.updated_at DESC,m.id DESC`,
+  );
+  return rows
+    .map((material, index) => ({ material, index, score: materialScore(material, question) }))
+    .filter((item) => item.score > 0)
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .slice(0, limit)
+    .map(({ material }) => ({
+      id: material.id,
+      category: material.category,
+      title: material.title,
+      description: material.description.slice(0, 1800),
+      link: material.link.slice(0, 500),
+      attachments: material.attachment_names
+        ? material.attachment_names.split('\n').slice(0, 5)
+        : [],
+      updatedAt: material.updated_at,
+    }));
+}
+
 export function detectAssistantIntents(question, context = {}) {
   const intents = [];
   for (const [intent, pattern] of Object.entries(intentPatterns)) {

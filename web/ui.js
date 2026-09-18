@@ -49,10 +49,14 @@ export const fmt = (s) =>
     hour12: false,
   }).format(new Date(s));
 export function notify(text) {
-  $('#toast').textContent = text;
-  $('#toast').classList.add('show');
+  const toast = $('#toast');
+  if (!toast) return;
+
+  toast.textContent = text;
+  toast.classList.add('show');
   clearTimeout(notify.timer);
-  notify.timer = setTimeout(() => $('#toast').classList.remove('show'), 3500);
+  notify.timer = setTimeout(() => toast.classList.remove('show'), 3500);
+  notify.timer?.unref?.();
 }
 export function badge(status, late = false) {
   const tone = late

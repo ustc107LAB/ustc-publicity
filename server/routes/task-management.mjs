@@ -2,6 +2,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_JSON_UPLOAD_BYTES,
   MAX_MULTIPART_UPLOAD_BYTES,
+  TASK_ATTACHMENT_EXTENSIONS,
 } from '../attachments.mjs';
 import { body, isMultipart, multipart } from '../http-body.mjs';
 import { id, now, record, transaction } from '../store.mjs';
@@ -112,7 +113,7 @@ export function createTaskManagementRoutes({
   const storeAttachments = (uploaded, values, user, write) =>
     (uploaded
       ? attachmentService.withUploadedAttachments
-      : attachmentService.withStoredAttachments)(values, user, write);
+      : attachmentService.withStoredAttachments)(values, user, write, TASK_ATTACHMENT_EXTENSIONS);
   const attachmentStillUsed = (attachmentId) =>
     get(
       `SELECT 1 WHERE EXISTS(SELECT 1 FROM task_attachments WHERE attachment_id=?) OR EXISTS(SELECT 1 FROM submission_attachments WHERE attachment_id=?) OR EXISTS(SELECT 1 FROM work_material_attachments WHERE attachment_id=?) OR EXISTS(SELECT 1 FROM users WHERE avatar_attachment_id=?)`,
@@ -208,7 +209,10 @@ export function createTaskManagementRoutes({
               slot.id,
             ).n;
             if (slot.capacity < occupied)
-              fail(409, `岗位“${slot.name}”现有 ${occupied} 人，不能减少到更少人数`);
+              fail(
+                409,
+                `岗位“${existingById.get(slot.id).name}”现有 ${occupied} 人，不能减少到更少人数`,
+              );
           }
           const removedSlots = existing.filter((slot) => !suppliedIds.has(slot.id));
           for (const slot of removedSlots) {

@@ -106,6 +106,67 @@ export function openStore(path) {
       position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4),
       PRIMARY KEY(work_material_id,attachment_id), UNIQUE(work_material_id,position)
     );
+    CREATE TABLE IF NOT EXISTS assistant_conversations (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS assistant_messages (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES assistant_conversations(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL,
+      sources_json TEXT NOT NULL DEFAULT '[]', actions_json TEXT NOT NULL DEFAULT '[]',
+      mode TEXT NOT NULL DEFAULT 'workspace' CHECK(mode IN ('workspace','general')),
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS assistant_provider_settings (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      api_key_ciphertext TEXT NOT NULL, base_url TEXT NOT NULL, model TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS assistant_preferences (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed')),
+      custom_instructions TEXT NOT NULL DEFAULT '',
+      share_materials INTEGER NOT NULL DEFAULT 1 CHECK(share_materials IN (0,1)),
+      share_live_data INTEGER NOT NULL DEFAULT 1 CHECK(share_live_data IN (0,1)),
+      share_history INTEGER NOT NULL DEFAULT 1 CHECK(share_history IN (0,1)),
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS assistant_conversation_memory (
+      conversation_id TEXT PRIMARY KEY REFERENCES assistant_conversations(id) ON DELETE CASCADE,
+      summary TEXT NOT NULL, summarized_message_count INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS assistant_feedback (
+      id TEXT PRIMARY KEY, message_id TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      rating TEXT NOT NULL CHECK(rating IN ('up','down')), reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL, UNIQUE(message_id,user_id)
+    );
+    CREATE TABLE IF NOT EXISTS assistant_followups (
+      message_id TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4), question TEXT NOT NULL,
+      PRIMARY KEY(message_id,position)
+    );
+    CREATE TABLE IF NOT EXISTS assistant_usage (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      conversation_id TEXT REFERENCES assistant_conversations(id) ON DELETE SET NULL,
+      model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+      total_tokens INTEGER NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS assistant_material_files (
+      attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
+      material_id TEXT NOT NULL REFERENCES work_materials(id) ON DELETE CASCADE,
+      sha256 TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('ready','unsupported','failed')),
+      error TEXT NOT NULL DEFAULT '', indexed_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS assistant_material_chunks (
+      id TEXT PRIMARY KEY, material_id TEXT NOT NULL REFERENCES work_materials(id) ON DELETE CASCADE,
+      attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+      source_name TEXT NOT NULL, location TEXT NOT NULL, content TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS events (
       id TEXT PRIMARY KEY, task_id TEXT REFERENCES tasks(id), user_id TEXT NOT NULL REFERENCES users(id),
       action TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL
@@ -121,6 +182,10 @@ export function openStore(path) {
     CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,read_at,created_at);
     CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id,position);
     CREATE INDEX IF NOT EXISTS idx_work_material_attachments_material ON work_material_attachments(work_material_id,position);
+    CREATE INDEX IF NOT EXISTS idx_assistant_conversations_user ON assistant_conversations(user_id,updated_at,id);
+    CREATE INDEX IF NOT EXISTS idx_assistant_messages_user ON assistant_messages(user_id,created_at,id);
+    CREATE INDEX IF NOT EXISTS idx_assistant_usage_user ON assistant_usage(user_id,created_at,id);
+    CREATE INDEX IF NOT EXISTS idx_assistant_chunks_material ON assistant_material_chunks(material_id,attachment_id);
   `);
   // Versioned migrations tracked by PRAGMA user_version. Step 1 keeps its column
   // guards so databases created before versioning re-run it harmlessly once;
@@ -253,6 +318,149 @@ export function openStore(path) {
       );
       CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id,position);
       PRAGMA user_version = 2;
+    `);
+  }
+  if (schemaVersion < 3) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS assistant_messages (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL,
+        sources_json TEXT NOT NULL DEFAULT '[]', actions_json TEXT NOT NULL DEFAULT '[]',
+        mode TEXT NOT NULL DEFAULT 'workspace' CHECK(mode IN ('workspace','general')),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_assistant_messages_user
+        ON assistant_messages(user_id,created_at,id);
+      PRAGMA user_version = 3;
+    `);
+  }
+  if (schemaVersion < 4) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS assistant_conversations (
+          id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS assistant_provider_settings (
+          user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          api_key_ciphertext TEXT NOT NULL, base_url TEXT NOT NULL, model TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+      const messageColumns = db
+        .prepare('PRAGMA table_info(assistant_messages)')
+        .all()
+        .map((column) => column.name);
+      if (!messageColumns.includes('conversation_id')) {
+        db.exec(`
+          CREATE TABLE assistant_messages_v4 (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL REFERENCES assistant_conversations(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL,
+            sources_json TEXT NOT NULL DEFAULT '[]', actions_json TEXT NOT NULL DEFAULT '[]',
+            mode TEXT NOT NULL DEFAULT 'workspace' CHECK(mode IN ('workspace','general')),
+            created_at TEXT NOT NULL
+          );
+        `);
+        const owners = db
+          .prepare(
+            `SELECT user_id,MIN(created_at) AS created_at,MAX(created_at) AS updated_at
+             FROM assistant_messages GROUP BY user_id`,
+          )
+          .all();
+        for (const owner of owners) {
+          const conversationId = id();
+          const firstQuestion = db
+            .prepare(
+              `SELECT content FROM assistant_messages
+               WHERE user_id=? AND role='user' ORDER BY created_at,rowid LIMIT 1`,
+            )
+            .get(owner.user_id)?.content;
+          db.prepare('INSERT INTO assistant_conversations VALUES (?,?,?,?,?)').run(
+            conversationId,
+            owner.user_id,
+            String(firstQuestion || '历史对话').slice(0, 40),
+            owner.created_at,
+            owner.updated_at,
+          );
+          db.prepare(
+            `INSERT INTO assistant_messages_v4
+              (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
+             SELECT id,?,user_id,role,content,sources_json,actions_json,mode,created_at
+             FROM assistant_messages WHERE user_id=? ORDER BY created_at,rowid`,
+          ).run(conversationId, owner.user_id);
+        }
+        db.exec(
+          'DROP TABLE assistant_messages; ALTER TABLE assistant_messages_v4 RENAME TO assistant_messages;',
+        );
+      }
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_assistant_conversations_user
+          ON assistant_conversations(user_id,updated_at,id);
+        CREATE INDEX IF NOT EXISTS idx_assistant_messages_user
+          ON assistant_messages(user_id,created_at,id);
+        CREATE INDEX IF NOT EXISTS idx_assistant_messages_conversation
+          ON assistant_messages(conversation_id,created_at,id);
+        PRAGMA user_version = 4;
+      `);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  if (schemaVersion < 5) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS assistant_preferences (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed')),
+        custom_instructions TEXT NOT NULL DEFAULT '',
+        share_materials INTEGER NOT NULL DEFAULT 1 CHECK(share_materials IN (0,1)),
+        share_live_data INTEGER NOT NULL DEFAULT 1 CHECK(share_live_data IN (0,1)),
+        share_history INTEGER NOT NULL DEFAULT 1 CHECK(share_history IN (0,1)),
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS assistant_conversation_memory (
+        conversation_id TEXT PRIMARY KEY REFERENCES assistant_conversations(id) ON DELETE CASCADE,
+        summary TEXT NOT NULL, summarized_message_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS assistant_feedback (
+        id TEXT PRIMARY KEY, message_id TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        rating TEXT NOT NULL CHECK(rating IN ('up','down')), reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL, UNIQUE(message_id,user_id)
+      );
+      CREATE TABLE IF NOT EXISTS assistant_followups (
+        message_id TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4), question TEXT NOT NULL,
+        PRIMARY KEY(message_id,position)
+      );
+      CREATE TABLE IF NOT EXISTS assistant_usage (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        conversation_id TEXT REFERENCES assistant_conversations(id) ON DELETE SET NULL,
+        model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
+        total_tokens INTEGER NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS assistant_material_files (
+        attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
+        material_id TEXT NOT NULL REFERENCES work_materials(id) ON DELETE CASCADE,
+        sha256 TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('ready','unsupported','failed')),
+        error TEXT NOT NULL DEFAULT '', indexed_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS assistant_material_chunks (
+        id TEXT PRIMARY KEY, material_id TEXT NOT NULL REFERENCES work_materials(id) ON DELETE CASCADE,
+        attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+        source_name TEXT NOT NULL, location TEXT NOT NULL, content TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_assistant_usage_user
+        ON assistant_usage(user_id,created_at,id);
+      CREATE INDEX IF NOT EXISTS idx_assistant_chunks_material
+        ON assistant_material_chunks(material_id,attachment_id);
+      PRAGMA user_version = 5;
     `);
   }
   return db;

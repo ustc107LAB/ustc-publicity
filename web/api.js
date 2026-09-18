@@ -24,6 +24,64 @@ export async function api(path, method = 'GET', data) {
   return b;
 }
 
+export async function apiStream(path, data, onEvent, { signal } = {}) {
+  const response = await fetch(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+    signal,
+  });
+  if (!response.ok) {
+    let message = '请求失败';
+    try {
+      message = (await response.json()).error || message;
+    } catch {
+      // A reverse proxy can replace an API error with plain text or HTML.
+    }
+    if (response.status === 401 && S.me) {
+      S.me = null;
+      renderAuth();
+    }
+    throw Error(message);
+  }
+  if (!response.body) throw Error('当前浏览器无法读取流式回答');
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let result;
+
+  function consume(line) {
+    if (!line.trim()) return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      throw Error('回答传输异常，请再次尝试');
+    }
+    if (event.type === 'error') throw Error(event.error || '小宣暂时无法回答');
+    onEvent?.(event);
+    if (event.type === 'done') result = event;
+  }
+
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+    let newline;
+    while ((newline = buffer.indexOf('\n')) >= 0) {
+      consume(buffer.slice(0, newline).replace(/\r$/, ''));
+      buffer = buffer.slice(newline + 1);
+    }
+    if (done) {
+      if (buffer.trim()) consume(buffer.replace(/\r$/, ''));
+      break;
+    }
+  }
+  if (!result) throw Error('回答未完整传输，请再次尝试');
+  return result;
+}
+
 function filenameFrom(contentDisposition, fallback) {
   const encoded = contentDisposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   if (encoded) {
