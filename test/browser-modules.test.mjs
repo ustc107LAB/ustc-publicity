@@ -198,6 +198,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#app').innerHTML, /目前有可认领的任务/);
   await handleAssistantAction('assistant-new-conversation', { dataset: {} });
   assert.match(nodes.get('#app').innerHTML, /还没有消息/);
+  await handleAssistantAction('assistant-new-conversation', { dataset: {} });
   assert.equal(
     (await (await fetch('/api/assistant/conversations')).json()).conversations.length,
     2,

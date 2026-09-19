@@ -238,9 +238,23 @@ export async function handleAssistantAction(action, button) {
     return true;
   }
   if (action === 'assistant-new-conversation') {
+    if (activeConversation && messages.length === 0) {
+      entryContext = { view: 'assistant' };
+      lastError = '';
+      lastFailedQuestion = '';
+      streamingAnswer = '';
+      streamingStatus = '';
+      renderAssistantWorkspace();
+      $('.assistant-workspace')?.classList?.remove?.('show-history');
+      $('#assistant-question')?.focus?.();
+      return true;
+    }
     const result = await api('/api/assistant/conversations', 'POST', {});
     activeConversation = result.conversation;
-    conversations = [result.conversation, ...conversations];
+    conversations = [
+      result.conversation,
+      ...conversations.filter((item) => item.id !== result.conversation.id),
+    ];
     messages = [];
     entryContext = { view: 'assistant' };
     lastError = '';

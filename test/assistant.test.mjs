@@ -393,6 +393,45 @@ test('小宣支持新建、切换和删除多个对话且不同账号不能互�
   );
 });
 
+test('重复新建会复用空白对话且左侧只显示一个历史空白项', async (t) => {
+  const f = await fixture({ llmApiKey: 'test-key' });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+
+  const first = (await f.call('/api/assistant/conversations', {}, f.cookie)).body.conversation;
+  const second = (await f.call('/api/assistant/conversations', {}, f.cookie)).body.conversation;
+  assert.equal(second.id, first.id);
+
+  const duplicateId = randomUUID();
+  const timestamp = new Date(Date.now() - 1000).toISOString();
+  f.app.db
+    .prepare(
+      `INSERT INTO assistant_conversations (id,user_id,title,created_at,updated_at)
+       VALUES (?,?, '新对话',?,?)`,
+    )
+    .run(duplicateId, 'member-b', timestamp, timestamp);
+  assert.equal(
+    f.app.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM assistant_conversations
+         WHERE user_id=? AND title='新对话'`,
+      )
+      .get('member-b').n,
+    2,
+  );
+
+  const list = await f.call('/api/assistant/conversations', undefined, f.cookie);
+  assert.equal(list.status, 200);
+  assert.equal(
+    list.body.conversations.filter(
+      (conversation) => conversation.title === '新对话' && conversation.messageCount === 0,
+    ).length,
+    1,
+  );
+});
+
 test('每个账号可加密保存独立模型配置且接口绝不回传 API Key', async (t) => {
   let upstream;
   const f = await fixture({

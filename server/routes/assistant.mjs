@@ -324,13 +324,35 @@ export function createAssistantRoutes({
   }
 
   function conversationList(userId) {
-    return all(
+    const conversations = all(
       `SELECT c.id,c.title,c.created_at AS createdAt,c.updated_at AS updatedAt,
         (SELECT content FROM assistant_messages m WHERE m.conversation_id=c.id
          ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1) AS preview,
         (SELECT COUNT(*) FROM assistant_messages m WHERE m.conversation_id=c.id) AS messageCount
        FROM assistant_conversations c WHERE c.user_id=?
        ORDER BY c.updated_at DESC,c.rowid DESC`,
+      userId,
+    );
+    let blankConversationSeen = false;
+    return conversations.filter((conversation) => {
+      const disposableBlank = conversation.title === '新对话' && conversation.messageCount === 0;
+      if (!disposableBlank) return true;
+      if (blankConversationSeen) return false;
+      blankConversationSeen = true;
+      return true;
+    });
+  }
+
+  function reusableBlankConversation(userId) {
+    return get(
+      `SELECT c.id,c.user_id AS userId,c.title,
+        c.created_at AS createdAt,c.updated_at AS updatedAt
+       FROM assistant_conversations c
+       WHERE c.user_id=? AND c.title='新对话'
+        AND NOT EXISTS (
+          SELECT 1 FROM assistant_messages m WHERE m.conversation_id=c.id
+        )
+       ORDER BY c.updated_at DESC,c.rowid DESC LIMIT 1`,
       userId,
     );
   }
@@ -743,7 +765,12 @@ export function createAssistantRoutes({
       return { conversations: conversationList(user.id) };
     if (path === '/api/assistant/conversations' && method === 'POST') {
       const input = await body(req, 4 * 1024);
-      return { conversation: createConversation(user.id, input.title) };
+      const requestedTitle = typeof input.title === 'string' ? input.title.trim() : '';
+      return {
+        conversation:
+          (!requestedTitle && reusableBlankConversation(user.id)) ||
+          createConversation(user.id, requestedTitle),
+      };
     }
     const conversationMatch = path.match(/^\/api\/assistant\/conversations\/([a-f0-9-]{36})$/i);
     if (conversationMatch && method === 'GET') {
