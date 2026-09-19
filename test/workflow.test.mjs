@@ -596,6 +596,48 @@ test('single assistant history migrates into one named conversation', () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('version 5 assistant usage adds provider source before creating its index', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ustc-assistant-usage-migration-')),
+    database = join(dir, 'state.sqlite'),
+    old = new DatabaseSync(database);
+  old.exec(`
+    CREATE TABLE assistant_usage (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, conversation_id TEXT,
+      model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL,
+      completion_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
+      status TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    INSERT INTO assistant_usage VALUES
+      ('legacy-usage','legacy-user',NULL,'legacy-model',10,5,15,'completed','2026-01-01T00:00:00.000Z');
+    PRAGMA user_version=5;
+  `);
+  old.close();
+
+  const migrated = openStore(database);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 6);
+  assert(
+    migrated
+      .prepare('PRAGMA table_info(assistant_usage)')
+      .all()
+      .some((column) => column.name === 'provider_source'),
+  );
+  assert.equal(
+    migrated.prepare('SELECT provider_source FROM assistant_usage WHERE id=?').get('legacy-usage')
+      .provider_source,
+    'personal',
+  );
+  assert(
+    migrated
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_assistant_usage_provider'",
+      )
+      .get(),
+  );
+  assert.equal(migrated.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  migrated.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('task managers can delete slots without current claims, including withdrawn claims', async (t) => {
   const f = await fixture(t),
     a = await f.login('minister'),

@@ -187,8 +187,6 @@ export function openStore(path) {
     CREATE INDEX IF NOT EXISTS idx_assistant_conversations_user ON assistant_conversations(user_id,updated_at,id);
     CREATE INDEX IF NOT EXISTS idx_assistant_messages_user ON assistant_messages(user_id,created_at,id);
     CREATE INDEX IF NOT EXISTS idx_assistant_usage_user ON assistant_usage(user_id,created_at,id);
-    CREATE INDEX IF NOT EXISTS idx_assistant_usage_provider
-      ON assistant_usage(provider_source,created_at,id);
     CREATE INDEX IF NOT EXISTS idx_assistant_chunks_material ON assistant_material_chunks(material_id,attachment_id);
   `);
   // Versioned migrations tracked by PRAGMA user_version. Step 1 keeps its column
@@ -474,11 +472,16 @@ export function openStore(path) {
         "ALTER TABLE assistant_usage ADD COLUMN provider_source TEXT NOT NULL DEFAULT 'personal' CHECK(provider_source IN ('personal','shared'))",
       );
     db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_assistant_usage_provider
-        ON assistant_usage(provider_source,created_at,id);
       PRAGMA user_version = 6;
     `);
   }
+  // Keep indexes that depend on migrated columns after every column migration.
+  // Running this unconditionally also repairs a version-6 database if a prior
+  // process stopped after changing the schema but before creating the index.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_assistant_usage_provider
+      ON assistant_usage(provider_source,created_at,id);
+  `);
   return db;
 }
 export function transaction(db, fn) {
