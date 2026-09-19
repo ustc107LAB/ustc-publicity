@@ -11,7 +11,7 @@ export function createTaskRoutes(context) {
     uploadDir: context.uploadDir,
   });
   const routes = [
-    createTaskQueryRoutes({ all: context.all, run: context.run, domain }),
+    createTaskQueryRoutes({ domain, deadlineReminders: context.deadlineReminders }),
     createTaskManagementRoutes({ ...context, domain, attachmentService }),
     createTaskClaimRoutes({
       db: context.db,

@@ -1,12 +1,16 @@
 import { S } from './state.js';
 import { renderAuth } from './views/auth.js';
-export async function api(path, method = 'GET', data) {
+export async function api(path, method = 'GET', data, options = {}) {
+  const { signal, onUploadProgress } = options;
   const formData = typeof FormData !== 'undefined' && data instanceof FormData;
+  if (formData && typeof XMLHttpRequest !== 'undefined' && onUploadProgress)
+    return xhrApi(path, method, data, options);
   const r = await fetch(path, {
     method,
     credentials: 'same-origin',
     headers: formData ? {} : { 'Content-Type': 'application/json' },
     body: data === undefined ? undefined : formData ? data : JSON.stringify(data),
+    signal,
   });
   let b;
   try {
@@ -22,6 +26,43 @@ export async function api(path, method = 'GET', data) {
     throw Error(b.error || '请求失败');
   }
   return b;
+}
+
+function xhrApi(path, method, data, { signal, onUploadProgress }) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, path);
+    xhr.withCredentials = true;
+    xhr.responseType = 'text';
+    xhr.upload.addEventListener('progress', (event) => {
+      if (event.lengthComputable) onUploadProgress?.(event.loaded, event.total);
+    });
+    xhr.addEventListener('load', () => {
+      let payload;
+      try {
+        payload = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        reject(Error('服务返回异常，请重试'));
+        return;
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        if (xhr.status === 401 && S.me) {
+          S.me = null;
+          renderAuth();
+        }
+        reject(Error(payload.error || '请求失败'));
+        return;
+      }
+      resolve(payload);
+    });
+    xhr.addEventListener('error', () => reject(Error('网络连接异常，请重试')));
+    xhr.addEventListener('abort', () => reject(new DOMException('请求已取消', 'AbortError')));
+    if (signal) {
+      if (signal.aborted) return reject(new DOMException('请求已取消', 'AbortError'));
+      signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    }
+    xhr.send(data);
+  });
 }
 
 export async function apiStream(path, data, onEvent, { signal } = {}) {

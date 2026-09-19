@@ -8,7 +8,22 @@ export function modal(title, content, wide = false) {
 }
 
 export const formEnd = (text = '保存') =>
-  `<div class="form-error" role="alert"></div><div class="actions"><button class="primary" type="submit">${text}</button><button type="button" class="ghost" data-action="close">取消</button></div>`;
+  `<div class="upload-progress" hidden><progress max="100" value="0"></progress><span>正在上传 0%</span></div><div class="form-error" role="alert"></div><div class="actions"><button class="primary" type="submit">${text}</button><button type="button" class="ghost" data-action="close">取消</button></div>`;
+
+export function uploadOptions(form) {
+  return {
+    onUploadProgress(loaded, total) {
+      const container = form.querySelector('.upload-progress');
+      const progress = container?.querySelector('progress');
+      const label = container?.querySelector('span');
+      if (!container || !progress || !label || !total) return;
+      const percent = Math.min(100, Math.round((loaded / total) * 100));
+      container.hidden = false;
+      progress.value = percent;
+      label.textContent = percent >= 100 ? '上传完成，正在保存…' : `正在上传 ${percent}%`;
+    },
+  };
+}
 
 export function formDataWithFiles(data, files) {
   if (files.length > 5) throw Error('一次最多上传 5 个附件');

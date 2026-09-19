@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fail } from '../validation.mjs';
 import { isMinister } from '../permissions.mjs';
@@ -19,14 +19,15 @@ export function createDownloadRoutes({ get, uploadDir }) {
         avatarMatch[1],
       );
       if (!attachment) fail(404, '头像不存在');
-      let data;
+      const file = join(uploadDir, attachment.stored_name);
       try {
-        data = await readFile(join(uploadDir, attachment.stored_name));
+        await stat(file);
       } catch {
         fail(410, '头像文件已丢失');
       }
       return {
-        __binary: data,
+        __file: file,
+        size: attachment.size,
         mime: attachment.mime,
         filename: attachment.original_name,
         inline: true,
@@ -51,16 +52,22 @@ export function createDownloadRoutes({ get, uploadDir }) {
           user.id,
         );
       if (!permitted) fail(403, '无权查看此附件');
-      let data;
+      const file = join(uploadDir, attachment.stored_name);
       try {
-        data = await readFile(join(uploadDir, attachment.stored_name));
+        await stat(file);
       } catch {
         fail(410, '附件文件已丢失');
       }
       const safeName = attachment.original_name.replace(/[\r\n"\\]/g, '_');
       const preview =
         requestUrl?.searchParams.get('preview') === '1' && previewableMimes.has(attachment.mime);
-      return { __binary: data, mime: attachment.mime, filename: safeName, inline: preview };
+      return {
+        __file: file,
+        size: attachment.size,
+        mime: attachment.mime,
+        filename: safeName,
+        inline: preview,
+      };
     }
   };
 }

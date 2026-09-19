@@ -1,5 +1,7 @@
 import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 import { fail } from './validation.mjs';
 import { assets } from './web-assets.mjs';
 
@@ -33,8 +35,12 @@ async function loadAsset(file) {
   return entry;
 }
 
-export function createHttpServer(dispatch) {
+export function createHttpServer(
+  dispatch,
+  { observability, requestTimeoutMs = 10 * 60 * 1000 } = {},
+) {
   const server = createServer(async (req, res) => {
+    const requestId = observability?.begin(req, res);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -103,14 +109,48 @@ export function createHttpServer(dispatch) {
         );
         return res.end(result.__binary);
       }
+      if (result?.__file) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', result.mime);
+        res.setHeader('Content-Length', result.size);
+        res.setHeader(
+          'Content-Disposition',
+          `${result.inline ? 'inline' : 'attachment'}; filename="${result.filename.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(result.filename)}`,
+        );
+        try {
+          await pipeline(createReadStream(result.__file), res);
+        } finally {
+          await result.__cleanup?.();
+        }
+        return;
+      }
       res.end(JSON.stringify(result));
     } catch (e) {
+      if (res.headersSent) {
+        console.error(
+          JSON.stringify({
+            type: 'stream_error',
+            requestId,
+            error: e?.message || String(e),
+          }),
+        );
+        return res.destroy();
+      }
       res.statusCode = e.status || 500;
       res.end(JSON.stringify({ error: e.status ? e.message : '服务暂不可用，请重试' }));
-      if (!e.status) console.error('Internal request error:', e);
+      if (!e.status)
+        console.error(
+          JSON.stringify({
+            type: 'request_error',
+            requestId,
+            error: e?.message || String(e),
+            stack: e?.stack,
+          }),
+        );
     }
   });
-  server.requestTimeout = 120000;
+  server.requestTimeout = Math.max(120000, Number(requestTimeoutMs) || 10 * 60 * 1000);
+  server.headersTimeout = 30000;
 
   return server;
 }

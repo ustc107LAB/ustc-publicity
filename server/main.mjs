@@ -8,7 +8,11 @@ const database = resolve(
   demo ? './data/demo.sqlite' : process.env.DATABASE_PATH || './data/production.sqlite',
 );
 mkdirSync(dirname(database), { recursive: true });
-const { server, db } = createApp({
+const {
+  server,
+  db,
+  close: closeApp,
+} = createApp({
   database,
   demo,
   inviteCode: process.env.INVITE_CODE,
@@ -19,6 +23,16 @@ const { server, db } = createApp({
   llmBaseUrl: process.env.LLM_BASE_URL,
   llmModel: process.env.LLM_MODEL,
   assistantCredentialKey: process.env.ASSISTANT_CREDENTIAL_KEY,
+  assistantAllowedHosts: String(process.env.ASSISTANT_ALLOWED_HOSTS || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean),
+  requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS || 10 * 60 * 1000),
+  reminderIntervalMs: Number(process.env.REMINDER_INTERVAL_MS || 15 * 60 * 1000),
+  automaticBackupDir: process.env.AUTO_BACKUP_DIR,
+  automaticBackupIntervalHours: Number(process.env.AUTO_BACKUP_INTERVAL_HOURS || 0),
+  automaticBackupRetention: Number(process.env.AUTO_BACKUP_RETENTION || 14),
+  logRequests: process.env.LOG_REQUESTS === 'true',
 });
 const host = demo ? '127.0.0.1' : process.env.HOST || '127.0.0.1';
 server.listen(Number(process.env.PORT || 8787), host, () =>
@@ -27,6 +41,7 @@ server.listen(Number(process.env.PORT || 8787), host, () =>
   ),
 );
 function close() {
+  closeApp();
   server.close(() => {
     db.close();
     process.exit(0);

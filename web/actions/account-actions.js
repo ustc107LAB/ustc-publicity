@@ -1,7 +1,7 @@
 import { S } from '../state.js';
 import { esc, fmt } from '../ui.js';
 import { api, download } from '../api.js';
-import { formEnd, modal } from './shared.js';
+import { formEnd, modal, uploadOptions } from './shared.js';
 
 function selectInvite(control, text) {
   if (!control) return;
@@ -136,7 +136,12 @@ export async function submitAccountForm(type, form, data) {
       payload.append('nickname', data.nickname);
       payload.append('avatar', avatar, avatar.name);
     }
-    const result = await api('/api/profile', 'PUT', payload);
+    const result = await api(
+      '/api/profile',
+      'PUT',
+      payload,
+      payload instanceof FormData ? uploadOptions(form) : undefined,
+    );
     S.me = result.user;
     return { result, message: '个人资料已更新' };
   }

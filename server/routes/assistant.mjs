@@ -1,6 +1,5 @@
-import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
-import { decryptAssistantApiKey, encryptAssistantApiKey } from '../assistant-credentials.mjs';
+import { encryptAssistantApiKey } from '../assistant-credentials.mjs';
 import {
   assistantInstructions,
   knowledgeSources,
@@ -11,25 +10,31 @@ import {
   collectAssistantContext,
   runAssistantToolCalls,
 } from '../assistant-tools.mjs';
+import { materialIndexStatus, retrieveIndexedMaterials } from '../assistant-material-index.mjs';
 import {
-  ensureMaterialIndexes,
-  materialIndexStatus,
-  retrieveIndexedMaterials,
-} from '../assistant-material-index.mjs';
+  assertPublicProvider,
+  completionText,
+  createProviderResolver,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  estimatedTokens,
+  providerEndpoint,
+  streamingCompletion,
+  usageFrom,
+} from '../assistant-provider.mjs';
+import {
+  createAssistantConversationStore,
+  MAX_STORED_MESSAGES,
+} from '../assistant-conversations.mjs';
+import { createAssistantGuardrails } from '../assistant-guardrails.mjs';
 import { body } from '../http-body.mjs';
 import { id, now, transaction } from '../store.mjs';
 import { fail, str } from '../validation.mjs';
 import { isMinister } from '../permissions.mjs';
 
 const MAX_HISTORY_MESSAGES = 12;
-const MAX_STORED_MESSAGES = 100;
-const MAX_CONVERSATIONS = 50;
 const MAX_MESSAGE_CHARS = 1600;
 const MAX_COMPLETION_TOKENS = 2000;
-const DEFAULT_REQUEST_TIMEOUT_MS = 90000;
 const SHARED_DAILY_TOKEN_LIMIT = 1000000;
-const REQUESTS_PER_MINUTE = 12;
-const MAX_INFLIGHT_PER_USER = 2;
 const UUID = /^[a-f0-9-]{36}$/i;
 const WORKSPACE_TERMS =
   /协作台|宣传部|任务大厅|我的工作|工作资料|岗位|认领|成果|审核|邀请码|成员与账号|副部长|部长|附件|工时/;
@@ -63,131 +68,6 @@ function historyFrom(value) {
   });
 }
 
-function jsonArray(value) {
-  try {
-    const parsed = JSON.parse(value || '[]');
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function conversationId(value) {
-  const result = str(value, '对话编号', 64);
-  if (!UUID.test(result)) fail(400, '对话编号格式无效');
-  return result;
-}
-
-function storedMessages(all, userId, selectedConversationId, limit = MAX_STORED_MESSAGES) {
-  return all(
-    `SELECT id,role,content,sources_json,actions_json,mode,created_at,
-      (SELECT rating FROM assistant_feedback f WHERE f.message_id=assistant_messages.id AND f.user_id=?) AS feedback_rating,
-      (SELECT reason FROM assistant_feedback f WHERE f.message_id=assistant_messages.id AND f.user_id=?) AS feedback_reason
-     FROM assistant_messages WHERE user_id=? AND conversation_id=?
-     ORDER BY created_at DESC,rowid DESC LIMIT ?`,
-    userId,
-    userId,
-    userId,
-    selectedConversationId,
-    limit,
-  )
-    .reverse()
-    .map((message) => ({
-      id: message.id,
-      role: message.role,
-      content: message.content,
-      sources: jsonArray(message.sources_json),
-      actions: jsonArray(message.actions_json),
-      followups: all(
-        'SELECT question FROM assistant_followups WHERE message_id=? ORDER BY position',
-        message.id,
-      ).map((item) => item.question),
-      feedback: message.feedback_rating
-        ? { rating: message.feedback_rating, reason: message.feedback_reason || '' }
-        : null,
-      mode: message.mode,
-      createdAt: message.created_at,
-    }));
-}
-
-function completionText(payload) {
-  const content = payload?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || !content.trim()) fail(502, '小宣暂时没有生成有效回答');
-  return content.trim();
-}
-
-function completionDelta(payload) {
-  const content = payload?.choices?.[0]?.delta?.content;
-  return typeof content === 'string' ? content : '';
-}
-
-function usageFrom(payload) {
-  const usage = payload?.usage;
-  if (!usage) return null;
-  const prompt = Number(usage.prompt_tokens);
-  const completion = Number(usage.completion_tokens);
-  if (!Number.isFinite(prompt) || !Number.isFinite(completion)) return null;
-  return { prompt, completion };
-}
-
-async function streamingCompletion(response, onDelta) {
-  if (!String(response.headers.get('content-type') || '').includes('text/event-stream')) {
-    const payload = await response.json();
-    const answer = completionText(payload);
-    onDelta(answer);
-    return { answer, usage: usageFrom(payload) };
-  }
-  if (!response.body) fail(502, '模型服务没有返回可读取的内容');
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let answer = '';
-  let usage = null;
-  let finished = false;
-
-  function consume(line) {
-    if (!line.startsWith('data:')) return;
-    const data = line.slice(5).trim();
-    if (!data) return;
-    if (data === '[DONE]') {
-      finished = true;
-      return;
-    }
-    let payload;
-    try {
-      payload = JSON.parse(data);
-    } catch {
-      throw Error('模型流式返回格式无效');
-    }
-    if (payload?.error) throw Error('模型流式生成失败');
-    const reported = usageFrom(payload);
-    if (reported) usage = reported;
-    const delta = completionDelta(payload);
-    if (delta) {
-      answer += delta;
-      onDelta(delta);
-    }
-  }
-
-  while (!finished) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-    let newline;
-    while ((newline = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, newline).replace(/\r$/, '');
-      buffer = buffer.slice(newline + 1);
-      consume(line);
-      if (finished) break;
-    }
-    if (done) {
-      if (buffer.trim()) consume(buffer.replace(/\r$/, ''));
-      break;
-    }
-  }
-  if (!answer.trim()) fail(502, '小宣暂时没有生成有效回答');
-  return { answer: answer.trim(), usage };
-}
-
 function writeAssistantEvent(res, event) {
   if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event) + '\n');
 }
@@ -206,72 +86,6 @@ function dedupeSources(sources) {
   return sources.filter(
     (item, index, list) => list.findIndex((candidate) => candidate.id === item.id) === index,
   );
-}
-
-function privateHostname(hostname) {
-  const value = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (value === 'localhost' || value.endsWith('.localhost') || value.endsWith('.local'))
-    return true;
-  if (isIP(value) === 4) {
-    const [a, b] = value.split('.').map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    );
-  }
-  if (isIP(value) === 6)
-    return value === '::1' || value === '::' || /^f[cd]/.test(value) || /^fe[89ab]/.test(value);
-  return false;
-}
-
-function privateAddress(address) {
-  const value = String(address || '')
-    .toLowerCase()
-    .replace(/^::ffff:/, '');
-  return privateHostname(value);
-}
-
-function providerEndpoint(value, allowLocal = false) {
-  let endpoint;
-  try {
-    const base = new URL(String(value || '').replace(/\/+$/, '') + '/');
-    if (base.protocol !== 'https:' && !(allowLocal && base.protocol === 'http:'))
-      throw Error('insecure endpoint');
-    if (base.username || base.password || base.search || base.hash) throw Error('invalid endpoint');
-    if (!allowLocal && privateHostname(base.hostname)) throw Error('private endpoint');
-    endpoint = new URL('chat/completions', base);
-  } catch {
-    fail(400, '请求地址必须是可公开访问的 HTTPS API 根地址');
-  }
-  return endpoint;
-}
-
-async function assertPublicProvider(endpoint, dnsLookup) {
-  if (privateHostname(endpoint.hostname)) fail(400, '请求地址不能指向本机或内网');
-  let addresses;
-  try {
-    addresses = await dnsLookup(endpoint.hostname, { all: true, verbatim: true });
-  } catch {
-    fail(400, '请求地址的域名无法解析');
-  }
-  if (!addresses?.length || addresses.some((entry) => privateAddress(entry.address)))
-    fail(400, '请求地址解析到了本机或内网，已拒绝连接');
-}
-
-function estimatedTokens(messages, answer = '') {
-  const promptChars = messages.reduce(
-    (total, message) => total + String(message.content || '').length,
-    0,
-  );
-  return {
-    prompt: Math.max(1, Math.ceil(promptChars / 2.5)),
-    completion: Math.max(1, Math.ceil(String(answer).length / 2.5)),
-  };
 }
 
 function suggestedFollowups(question, mode, materials, intents = []) {
@@ -304,128 +118,38 @@ export function createAssistantRoutes({
   model = 'deepseek-flash',
   fetchImpl = globalThis.fetch,
   dnsLookup = lookup,
-  uploadDir,
+  allowedProviderHosts = [],
+  materialIndexJobs,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   credentialKey = '',
 } = {}) {
-  const limits = new Map();
-  // A server-side provider is the fallback for members who have not saved a
-  // personal key. Personal keys always take priority and have no workspace cap.
-  const sharedProviderEnabled = Boolean(apiKey?.trim());
-
-  function conversationFor(userId, value) {
-    const selected = get(
-      'SELECT * FROM assistant_conversations WHERE id=? AND user_id=?',
-      conversationId(value),
-      userId,
-    );
-    if (!selected) fail(404, '对话不存在或不属于当前账号');
-    return selected;
-  }
-
-  function conversationList(userId) {
-    const conversations = all(
-      `SELECT c.id,c.title,c.created_at AS createdAt,c.updated_at AS updatedAt,
-        (SELECT content FROM assistant_messages m WHERE m.conversation_id=c.id
-         ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1) AS preview,
-        (SELECT COUNT(*) FROM assistant_messages m WHERE m.conversation_id=c.id) AS messageCount
-       FROM assistant_conversations c WHERE c.user_id=?
-       ORDER BY c.updated_at DESC,c.rowid DESC`,
-      userId,
-    );
-    let blankConversationSeen = false;
-    return conversations.filter((conversation) => {
-      const disposableBlank = conversation.title === '新对话' && conversation.messageCount === 0;
-      if (!disposableBlank) return true;
-      if (blankConversationSeen) return false;
-      blankConversationSeen = true;
-      return true;
+  const conversations = createAssistantConversationStore({ get, all, run });
+  const {
+    storedMessages,
+    conversationFor,
+    conversationList,
+    reusableBlankConversation,
+    createConversation,
+    latestConversation,
+    preferencesFor,
+    personalUsageFor,
+    conversationContext,
+  } = conversations;
+  const sharedUsageForToday = () => conversations.sharedUsageForToday(SHARED_DAILY_TOKEN_LIMIT);
+  const { providerFor, sharedProviderEnabled } = createProviderResolver({
+    get,
+    apiKey,
+    baseUrl,
+    model,
+    credentialKey,
+  });
+  const { rateLimit, acquireInflight, releaseInflight, reserveSharedBudget, releaseSharedBudget } =
+    createAssistantGuardrails({
+      sharedUsageForToday,
+      toolDefinitions: ASSISTANT_TOOL_DEFINITIONS,
+      dailyTokenLimit: SHARED_DAILY_TOKEN_LIMIT,
     });
-  }
-
-  function reusableBlankConversation(userId) {
-    return get(
-      `SELECT c.id,c.user_id AS userId,c.title,
-        c.created_at AS createdAt,c.updated_at AS updatedAt
-       FROM assistant_conversations c
-       WHERE c.user_id=? AND c.title='新对话'
-        AND NOT EXISTS (
-          SELECT 1 FROM assistant_messages m WHERE m.conversation_id=c.id
-        )
-       ORDER BY c.updated_at DESC,c.rowid DESC LIMIT 1`,
-      userId,
-    );
-  }
-
-  function createConversation(userId, title = '新对话') {
-    if (
-      get('SELECT COUNT(*) AS n FROM assistant_conversations WHERE user_id=?', userId).n >=
-      MAX_CONVERSATIONS
-    )
-      fail(409, `每个账号最多保留 ${MAX_CONVERSATIONS} 个对话，请先删除不需要的对话`);
-    const createdAt = now();
-    const conversation = {
-      id: id(),
-      userId,
-      title:
-        String(title || '新对话')
-          .trim()
-          .slice(0, 40) || '新对话',
-      createdAt,
-      updatedAt: createdAt,
-    };
-    run(
-      'INSERT INTO assistant_conversations (id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)',
-      conversation.id,
-      conversation.userId,
-      conversation.title,
-      conversation.createdAt,
-      conversation.updatedAt,
-    );
-    return conversation;
-  }
-
-  function latestConversation(userId) {
-    return get(
-      'SELECT * FROM assistant_conversations WHERE user_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 1',
-      userId,
-    );
-  }
-
-  function preferencesFor(userId) {
-    const saved = get('SELECT * FROM assistant_preferences WHERE user_id=?', userId);
-    return {
-      answerStyle: saved?.answer_style || 'balanced',
-      customInstructions: saved?.custom_instructions || '',
-      shareMaterials: saved ? Boolean(saved.share_materials) : true,
-      shareLiveData: saved ? Boolean(saved.share_live_data) : true,
-      shareHistory: saved ? Boolean(saved.share_history) : true,
-    };
-  }
-
-  function personalUsageFor(userId) {
-    const usage = get(
-      `SELECT COALESCE(SUM(prompt_tokens),0) AS promptTokens,
-        COALESCE(SUM(completion_tokens),0) AS completionTokens,
-        COALESCE(SUM(total_tokens),0) AS totalTokens,COUNT(*) AS requests
-       FROM assistant_usage WHERE user_id=?
-        AND provider_source='personal'
-        AND date(created_at,'+8 hours')=date('now','+8 hours') AND status='completed'`,
-      userId,
-    );
-    return { ...usage, scope: 'personal', dailyTokenLimit: null };
-  }
-
-  function sharedUsageForToday() {
-    const usage = get(
-      `SELECT COALESCE(SUM(prompt_tokens),0) AS promptTokens,
-        COALESCE(SUM(completion_tokens),0) AS completionTokens,
-        COALESCE(SUM(total_tokens),0) AS totalTokens,COUNT(*) AS requests
-       FROM assistant_usage WHERE provider_source='shared'
-        AND date(created_at,'+8 hours')=date('now','+8 hours') AND status='completed'`,
-    );
-    return { ...usage, scope: 'shared', dailyTokenLimit: SHARED_DAILY_TOKEN_LIMIT };
-  }
+  materialIndexJobs?.schedule();
 
   function publicSettings(user) {
     const personal = get('SELECT * FROM assistant_provider_settings WHERE user_id=?', user.id);
@@ -449,140 +173,6 @@ export function createAssistantRoutes({
     };
   }
 
-  function conversationContext(userId, selectedConversationId, allowHistory) {
-    if (!allowHistory) return { history: [], summary: '' };
-    const allMessages = storedMessages(all, userId, selectedConversationId, MAX_STORED_MESSAGES);
-    if (allMessages.length <= MAX_HISTORY_MESSAGES)
-      return {
-        history: allMessages.map(({ role, content }) => ({ role, content })),
-        summary: '',
-      };
-    const recent = allMessages.slice(-MAX_HISTORY_MESSAGES);
-    const older = allMessages.slice(0, -MAX_HISTORY_MESSAGES);
-    const summary = older
-      .slice(-30)
-      .map(
-        (message) =>
-          `${message.role === 'user' ? '用户' : '小宣'}：${message.content.slice(0, 500)}`,
-      )
-      .join('\n')
-      .slice(-6000);
-    run(
-      `INSERT INTO assistant_conversation_memory
-        (conversation_id,summary,summarized_message_count,updated_at) VALUES (?,?,?,?)
-       ON CONFLICT(conversation_id) DO UPDATE SET summary=excluded.summary,
-        summarized_message_count=excluded.summarized_message_count,updated_at=excluded.updated_at`,
-      selectedConversationId,
-      summary,
-      older.length,
-      now(),
-    );
-    return {
-      history: recent.map(({ role, content }) => ({ role, content })),
-      summary,
-    };
-  }
-
-  function providerFor(userId) {
-    const personal = get('SELECT * FROM assistant_provider_settings WHERE user_id=?', userId);
-    if (personal) {
-      let personalApiKey;
-      try {
-        personalApiKey = decryptAssistantApiKey(personal.api_key_ciphertext, credentialKey);
-      } catch {
-        fail(503, '个人 API Key 无法解密，请在模型设置中重新保存');
-      }
-      return {
-        apiKey: personalApiKey,
-        endpoint: providerEndpoint(personal.base_url),
-        model: personal.model,
-        personal: true,
-        source: 'personal',
-      };
-    }
-    if (!sharedProviderEnabled) fail(503, '请先在小宣的模型设置中填写 API Key、请求地址和模型名称');
-    return {
-      apiKey: apiKey.trim(),
-      endpoint: providerEndpoint(baseUrl, true),
-      model,
-      personal: false,
-      source: 'shared',
-    };
-  }
-
-  function rateLimit(userId) {
-    const time = Date.now();
-    for (const [key, bucket] of limits) if (bucket.resetAt <= time) limits.delete(key);
-    const bucket = limits.get(userId) || { count: 0, resetAt: time + 60000 };
-    if (bucket.count >= REQUESTS_PER_MINUTE) fail(429, '提问过于频繁，请稍后再问小宣');
-    bucket.count += 1;
-    limits.set(userId, bucket);
-  }
-
-  const inflight = new Map();
-  let sharedReservedTokens = 0;
-  function acquireInflight(userId) {
-    const count = inflight.get(userId) || 0;
-    if (count >= MAX_INFLIGHT_PER_USER)
-      fail(429, '小宣还在回答你的上一个问题，请等回答结束后再提问');
-    inflight.set(userId, count + 1);
-  }
-  function releaseInflight(userId) {
-    const count = (inflight.get(userId) || 1) - 1;
-    if (count <= 0) inflight.delete(userId);
-    else inflight.set(userId, count);
-  }
-
-  function reserveSharedBudget(messages, completionLimit, mayUseTools) {
-    const used = Number(sharedUsageForToday().totalTokens || 0);
-    const promptCharacters = messages.reduce(
-      (total, message) => total + String(message.content || '').length,
-      0,
-    );
-    // Character count is deliberately conservative for Chinese text. Tool
-    // queries reserve extra room for their result context and second round.
-    const requested = Math.max(
-      4096,
-      promptCharacters * 2 +
-        completionLimit +
-        (mayUseTools
-          ? 60000 +
-            Math.min(512, completionLimit) +
-            JSON.stringify(ASSISTANT_TOOL_DEFINITIONS).length
-          : 0),
-    );
-    if (used + sharedReservedTokens + requested > SHARED_DAILY_TOKEN_LIMIT)
-      fail(429, '共享模型今天已达到 100 万 token 额度，请填写个人 API Key 后继续使用');
-    sharedReservedTokens += requested;
-    return requested;
-  }
-
-  function releaseSharedBudget(amount) {
-    sharedReservedTokens = Math.max(0, sharedReservedTokens - Number(amount || 0));
-  }
-
-  // Index builds parse office files and are CPU-heavy; keep them off the chat
-  // request path. Material mutations still build synchronously for freshness.
-  let indexBuild = null;
-  let indexBuildAgain = false;
-  function scheduleMaterialIndexes() {
-    if (!uploadDir) return;
-    if (indexBuild) {
-      indexBuildAgain = true;
-      return;
-    }
-    indexBuild = ensureMaterialIndexes({ db, get, all, run }, uploadDir)
-      .catch((error) => console.error('Material index build failed:', error?.message || error))
-      .finally(() => {
-        indexBuild = null;
-        if (indexBuildAgain) {
-          indexBuildAgain = false;
-          scheduleMaterialIndexes();
-        }
-      });
-  }
-  scheduleMaterialIndexes();
-
   function enabled(value, fallback) {
     if (value === undefined) return fallback;
     return value === true || value === 1 || value === '1' || value === 'true' || value === 'on';
@@ -604,7 +194,7 @@ export function createAssistantRoutes({
       const nextModel = savingPersonalProvider ? str(input.model, '模型名称', 120) : model;
       if (savingPersonalProvider) {
         const endpoint = providerEndpoint(nextBaseUrl);
-        await assertPublicProvider(endpoint, dnsLookup);
+        await assertPublicProvider(endpoint, dnsLookup, allowedProviderHosts);
       }
       let encrypted = current?.api_key_ciphertext;
       if (suppliedApiKey) {
@@ -661,7 +251,8 @@ export function createAssistantRoutes({
     }
     if (path === '/api/assistant/settings/test' && method === 'POST') {
       const provider = providerFor(user.id);
-      if (provider.personal) await assertPublicProvider(provider.endpoint, dnsLookup);
+      if (provider.personal)
+        await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
       const started = Date.now();
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
@@ -777,7 +368,7 @@ export function createAssistantRoutes({
       const conversation = conversationFor(user.id, conversationMatch[1]);
       return {
         conversation,
-        messages: storedMessages(all, user.id, conversation.id),
+        messages: storedMessages(user.id, conversation.id),
       };
     }
     if (conversationMatch && method === 'DELETE') {
@@ -791,7 +382,7 @@ export function createAssistantRoutes({
       const conversation = latestConversation(user.id);
       return {
         conversationId: conversation?.id || null,
-        messages: conversation ? storedMessages(all, user.id, conversation.id) : [],
+        messages: conversation ? storedMessages(user.id, conversation.id) : [],
       };
     }
     if (path === '/api/assistant/history' && method === 'DELETE') {
@@ -817,12 +408,12 @@ export function createAssistantRoutes({
     );
     const pageContext = pageContextFrom(input.context);
     const provider = providerFor(user.id);
-    if (provider.personal) await assertPublicProvider(provider.endpoint, dnsLookup);
+    if (provider.personal)
+      await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
     rateLimit(user.id);
     acquireInflight(user.id);
     let sharedReservation = 0;
     try {
-      if (preferences.shareMaterials) scheduleMaterialIndexes();
       const candidateMaterials = preferences.shareMaterials
         ? retrieveIndexedMaterials({ all }, question)
         : [];

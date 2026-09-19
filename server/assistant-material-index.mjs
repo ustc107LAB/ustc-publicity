@@ -1,5 +1,5 @@
 import { extname, join } from 'node:path';
-import { parseOffice } from 'officeparser';
+import { Worker } from 'node:worker_threads';
 import { id, now, transaction } from './store.mjs';
 
 const PARSABLE = new Set(['.pdf', '.docx', '.pptx', '.xlsx']);
@@ -94,19 +94,49 @@ function weightedKeywordScore(normalized, queryTerms, idf) {
   return score;
 }
 
-function locationFor(metadata = {}) {
-  if (metadata.pageNumber) return `第 ${metadata.pageNumber} 页`;
-  if (metadata.slideNumber) return `第 ${metadata.slideNumber} 页幻灯片`;
-  if (metadata.sheetName) return `工作表“${metadata.sheetName}”`;
-  if (metadata.closestHeading) return `“${metadata.closestHeading}”章节`;
-  return '正文';
-}
-
 function statusError(error) {
   const code = String(error?.code || error?.name || 'PARSE_FAILED');
   if (/PASSWORD/i.test(code)) return '文件受密码保护，暂时无法建立索引';
   if (/abort|timeout/i.test(code)) return '文件解析超时';
   return '无法解析该文件的文字内容';
+}
+
+function parseInWorker(path, extension) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./assistant-material-worker.mjs', import.meta.url), {
+      workerData: { path, extension },
+    });
+    const timeout = setTimeout(() => {
+      worker.terminate();
+      const error = new Error('文件解析超时');
+      error.code = 'PARSE_TIMEOUT';
+      reject(error);
+    }, 35000);
+    const finish = (callback) => (value) => {
+      clearTimeout(timeout);
+      worker.terminate();
+      callback(value);
+    };
+    worker.once(
+      'message',
+      finish((message) => {
+        if (message?.ok) resolve(message.chunks || []);
+        else {
+          const error = new Error(message?.error?.message || '文件解析失败');
+          error.name = message?.error?.name || 'PARSE_FAILED';
+          error.code = message?.error?.code || '';
+          reject(error);
+        }
+      }),
+    );
+    worker.once('error', finish(reject));
+    worker.once(
+      'exit',
+      finish((code) => {
+        if (code) reject(Error('文件解析工作线程异常退出'));
+      }),
+    );
+  });
 }
 
 async function indexFile(database, uploadDir, file, force = false) {
@@ -139,38 +169,9 @@ async function indexFile(database, uploadDir, file, force = false) {
   }
 
   try {
-    const ast = await parseOffice(join(uploadDir, file.stored_name), {
-      fileType: extension.slice(1),
-      abortSignal: AbortSignal.timeout(30000),
-      ignoreComments: true,
-      ignoreHeadersAndFooters: false,
-      ignoreSlideMasters: true,
-      extractAttachments: false,
-    });
-    const generated = await ast.to('chunks', {
-      chunksConfig: {
-        strategy: 'document-structure',
-        splitBy:
-          extension === '.pdf'
-            ? 'page'
-            : extension === '.pptx'
-              ? 'slide'
-              : extension === '.xlsx'
-                ? 'sheet'
-                : 'heading',
-        maxChunkSize: 1200,
-        tableSplitStrategy: 'row',
-        includeMetadata: true,
-      },
-    });
+    const generated = await parseInWorker(join(uploadDir, file.stored_name), extension);
     let characters = 0;
-    const chunks = (Array.isArray(generated.value) ? generated.value : [])
-      .map((chunk) => ({
-        content: String(chunk.text || '')
-          .replace(/\s+/g, ' ')
-          .trim(),
-        location: locationFor(chunk.metadata),
-      }))
+    const chunks = generated
       .filter((chunk) => chunk.content)
       .filter((chunk) => {
         characters += chunk.content.length;
@@ -271,10 +272,26 @@ export function retrieveIndexedMaterials(database, question, limit = 6) {
         WHERE wma.work_material_id=m.id),'') AS attachment_names
      FROM work_materials m ORDER BY m.updated_at DESC,m.id DESC`,
   );
-  const chunks = database.all(
-    `SELECT c.*,m.title,m.category,m.description,m.link,m.updated_at
-     FROM assistant_material_chunks c JOIN work_materials m ON m.id=c.material_id`,
-  );
+  const ftsTerms = queryTerms
+    .filter((term) => [...term].length >= 3)
+    .slice(0, 12)
+    .map((term) => `"${term.replace(/"/g, '""')}"`)
+    .join(' OR ');
+  const chunks = ftsTerms
+    ? database.all(
+        `SELECT c.rowid,c.*,m.title,m.category,m.description,m.link,m.updated_at
+         FROM assistant_material_chunks_fts f
+         JOIN assistant_material_chunks c ON c.rowid=f.rowid
+         JOIN work_materials m ON m.id=c.material_id
+         WHERE assistant_material_chunks_fts MATCH ?
+         ORDER BY bm25(assistant_material_chunks_fts) LIMIT 120`,
+        ftsTerms,
+      )
+    : database.all(
+        `SELECT c.rowid,c.*,m.title,m.category,m.description,m.link,m.updated_at
+         FROM assistant_material_chunks c JOIN work_materials m ON m.id=c.material_id
+         ORDER BY c.rowid DESC LIMIT 120`,
+      );
   const chunkTexts = chunks.map((chunk) =>
     `${chunk.source_name} ${chunk.location} ${chunk.content}`.toLowerCase(),
   );

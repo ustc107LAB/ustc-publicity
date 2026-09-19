@@ -12,6 +12,7 @@ import {
   resetAssistant,
   submitAssistantForm,
 } from './actions/assistant-actions.js';
+import { startNotificationPolling, stopNotificationPolling } from './notification-polling.js';
 
 function showAbout() {
   const name = esc(S.me?.nickname || S.me?.name || '创作者');
@@ -34,6 +35,7 @@ async function click(action, button) {
     S.me = result.user;
     location.hash = 'all';
     await navigate();
+    startNotificationPolling();
     return;
   }
   if (action === 'about') {
@@ -94,6 +96,7 @@ async function click(action, button) {
     S.notifications = [];
     S.notificationUnread = 0;
     resetAssistant();
+    stopNotificationPolling();
     location.hash = '';
     renderAuth();
     return;
@@ -131,6 +134,7 @@ async function submitForm(form) {
       S.config.setupRequired = false;
       location.hash = 'all';
       await navigate();
+      startNotificationPolling();
       return;
     }
     if (type.startsWith('assistant')) {

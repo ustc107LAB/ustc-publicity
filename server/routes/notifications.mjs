@@ -3,6 +3,13 @@ import { now } from '../store.mjs';
 
 export function createNotificationRoutes({ get, all, run }) {
   return async function notifications({ path, method, user }) {
+    if (path === '/api/notifications/summary' && method === 'GET')
+      return {
+        unread: get(
+          'SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read_at IS NULL AND deleted_at IS NULL',
+          user.id,
+        ).n,
+      };
     if (path === '/api/notifications' && method === 'GET') {
       const items = all(
         'SELECT id,task_id AS taskId,type,title,content,read_at AS readAt,created_at AS createdAt FROM notifications WHERE user_id=? AND deleted_at IS NULL ORDER BY read_at IS NULL DESC,created_at DESC LIMIT 100',

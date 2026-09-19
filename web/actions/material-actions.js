@@ -1,7 +1,7 @@
 import { S } from '../state.js';
 import { esc } from '../ui.js';
 import { api } from '../api.js';
-import { formDataWithFiles, formEnd, modal } from './shared.js';
+import { formDataWithFiles, formEnd, modal, uploadOptions } from './shared.js';
 
 function materialForm(material = {}) {
   const attachments = material.attachments || [];
@@ -45,8 +45,18 @@ export async function submitMaterialForm(type, form, data) {
     if (removed.length) data.removeAttachments = removed;
     if (fileInput?.files?.length) data = formDataWithFiles(data, [...fileInput.files]);
     const result = form.dataset.id
-      ? await api('/api/materials/' + encodeURIComponent(form.dataset.id), 'PUT', data)
-      : await api('/api/materials', 'POST', data);
+      ? await api(
+          '/api/materials/' + encodeURIComponent(form.dataset.id),
+          'PUT',
+          data,
+          data instanceof FormData ? uploadOptions(form) : undefined,
+        )
+      : await api(
+          '/api/materials',
+          'POST',
+          data,
+          data instanceof FormData ? uploadOptions(form) : undefined,
+        );
     return { result, message: '工作资料已保存' };
   }
   if (type === 'material-delete') {

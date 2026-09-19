@@ -1,4 +1,5 @@
-import { mkdirSync } from 'node:fs';
+import { constants, mkdirSync } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createStatements, openStore, seedDemo } from './store.mjs';
 import { fail } from './validation.mjs';
@@ -13,6 +14,10 @@ import { createBackupRoutes } from './routes/backups.mjs';
 import { createNotificationRoutes } from './routes/notifications.mjs';
 import { createWorkMaterialRoutes } from './routes/materials.mjs';
 import { createAssistantRoutes } from './routes/assistant.mjs';
+import { createObservability } from './observability.mjs';
+import { createBackupService, startBackupScheduler } from './backup-service.mjs';
+import { createDeadlineReminderService } from './deadline-reminders.mjs';
+import { createMaterialIndexJobs } from './assistant-material-jobs.mjs';
 
 // Composition root: initialize per-instance resources and wire feature routes.
 export function createApp({
@@ -30,12 +35,33 @@ export function createApp({
   llmDnsLookup,
   llmTimeoutMs = 90000,
   assistantCredentialKey = '',
+  assistantAllowedHosts = [],
+  requestTimeoutMs = 10 * 60 * 1000,
+  reminderIntervalMs = 15 * 60 * 1000,
+  automaticBackupDir = '',
+  automaticBackupIntervalHours = 0,
+  automaticBackupRetention = 14,
+  logRequests = false,
 } = {}) {
   const db = openStore(database);
   uploadDir ??= join(database === ':memory:' ? process.cwd() : dirname(database), 'uploads');
   mkdirSync(uploadDir, { recursive: true });
   if (demo) seedDemo(db);
   const { get, all, run } = createStatements(db);
+  const observability = createObservability({ logRequests });
+  const deadlineReminders = createDeadlineReminderService({
+    all,
+    run,
+    intervalMs: reminderIntervalMs,
+  });
+  const backupService = createBackupService({ db, all, uploadDir });
+  const materialIndexJobs = createMaterialIndexJobs({ db, get, all, run }, uploadDir);
+  const backupScheduler = startBackupScheduler({
+    service: backupService,
+    directory: automaticBackupDir,
+    intervalHours: automaticBackupIntervalHours,
+    retention: automaticBackupRetention,
+  });
   const databaseContext = { db, get, all, run, requireMinister };
   const accounts = createAccountRoutes({
     ...databaseContext,
@@ -57,23 +83,38 @@ export function createApp({
       model: llmModel,
       fetchImpl: llmFetch,
       ...(llmDnsLookup ? { dnsLookup: llmDnsLookup } : {}),
-      uploadDir,
+      allowedProviderHosts: assistantAllowedHosts,
+      materialIndexJobs,
       requestTimeoutMs: llmTimeoutMs,
       credentialKey: assistantCredentialKey,
     }),
     createDownloadRoutes({ get, uploadDir }),
-    createBackupRoutes({ ...databaseContext, uploadDir }),
+    createBackupRoutes({ requireMinister, backupService }),
     createNotificationRoutes(databaseContext),
     accounts.privateRoutes,
-    createWorkMaterialRoutes({ ...databaseContext, uploadDir }),
-    createTaskRoutes({ ...databaseContext, uploadDir }),
+    createWorkMaterialRoutes({ ...databaseContext, uploadDir, materialIndexJobs }),
+    createTaskRoutes({ ...databaseContext, uploadDir, deadlineReminders }),
     createStatisticsRoutes({ all, requireMinister }),
     createReportRoutes({ all, requireMinister }),
   ];
   async function dispatch(req, res) {
     const requestUrl = new URL(req.url, 'http://localhost');
     const context = { req, res, requestUrl, path: requestUrl.pathname, method: req.method };
-    if (context.path === '/health' && context.method === 'GET') return { ok: true, demo };
+    if (context.path === '/health' && context.method === 'GET') {
+      try {
+        get('SELECT 1 AS ok');
+        await access(uploadDir, constants.R_OK | constants.W_OK);
+      } catch {
+        fail(503, '服务未就绪');
+      }
+      return {
+        ok: true,
+        demo,
+        database: 'ok',
+        uploads: 'ok',
+        uptimeSeconds: observability.snapshot().uptimeSeconds,
+      };
+    }
     if (context.path === '/api/config' && context.method === 'GET')
       return {
         demo,
@@ -84,6 +125,10 @@ export function createApp({
     const publicResult = await accounts.publicRoutes(context);
     if (publicResult !== undefined) return publicResult;
     context.user = accounts.auth(req);
+    if (context.path === '/api/admin/metrics' && context.method === 'GET') {
+      requireMinister(context.user);
+      return observability.snapshot();
+    }
     // A route returns undefined only when it does not match the request.
     for (const route of privateRoutes) {
       const result = await route(context);
@@ -91,5 +136,12 @@ export function createApp({
     }
     fail(404, '接口不存在');
   }
-  return { server: createHttpServer(dispatch), db };
+  return {
+    server: createHttpServer(dispatch, { observability, requestTimeoutMs }),
+    db,
+    close() {
+      deadlineReminders.close();
+      backupScheduler.close();
+    },
+  };
 }

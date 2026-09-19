@@ -475,12 +475,39 @@ export function openStore(path) {
       PRAGMA user_version = 6;
     `);
   }
+  if (schemaVersion < 7) {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS assistant_material_chunks_fts USING fts5(
+        content,source_name,location,
+        content='assistant_material_chunks',content_rowid='rowid',tokenize='trigram'
+      );
+      CREATE TRIGGER IF NOT EXISTS assistant_material_chunks_ai AFTER INSERT ON assistant_material_chunks BEGIN
+        INSERT INTO assistant_material_chunks_fts(rowid,content,source_name,location)
+        VALUES (new.rowid,new.content,new.source_name,new.location);
+      END;
+      CREATE TRIGGER IF NOT EXISTS assistant_material_chunks_ad AFTER DELETE ON assistant_material_chunks BEGIN
+        INSERT INTO assistant_material_chunks_fts(assistant_material_chunks_fts,rowid,content,source_name,location)
+        VALUES ('delete',old.rowid,old.content,old.source_name,old.location);
+      END;
+      CREATE TRIGGER IF NOT EXISTS assistant_material_chunks_au AFTER UPDATE ON assistant_material_chunks BEGIN
+        INSERT INTO assistant_material_chunks_fts(assistant_material_chunks_fts,rowid,content,source_name,location)
+        VALUES ('delete',old.rowid,old.content,old.source_name,old.location);
+        INSERT INTO assistant_material_chunks_fts(rowid,content,source_name,location)
+        VALUES (new.rowid,new.content,new.source_name,new.location);
+      END;
+      INSERT INTO assistant_material_chunks_fts(assistant_material_chunks_fts) VALUES ('rebuild');
+      PRAGMA user_version = 7;
+    `);
+  }
   // Keep indexes that depend on migrated columns after every column migration.
   // Running this unconditionally also repairs a version-6 database if a prior
   // process stopped after changing the schema but before creating the index.
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_assistant_usage_provider
       ON assistant_usage(provider_source,created_at,id);
+    CREATE INDEX IF NOT EXISTS idx_claims_user_status ON claims(user_id,status);
+    CREATE INDEX IF NOT EXISTS idx_tasks_status_deadline ON tasks(status,deadline);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_dedupe ON notifications(user_id,dedupe_key);
   `);
   return db;
 }

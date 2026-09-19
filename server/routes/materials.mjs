@@ -8,11 +8,11 @@ import { body, isMultipart, multipart } from '../http-body.mjs';
 import { id, now, record, transaction } from '../store.mjs';
 import { fail, link, str } from '../validation.mjs';
 import { requireMinister } from '../permissions.mjs';
-import { ensureMaterialIndexes, materialIndexStatus } from '../assistant-material-index.mjs';
+import { materialIndexStatus } from '../assistant-material-index.mjs';
 
 const materialId = /^[a-f0-9-]{36}$/;
 
-export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
+export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materialIndexJobs }) {
   const attachmentService = createAttachmentService({ run, uploadDir });
   const attachmentRowsFor = (id) =>
     all(
@@ -78,10 +78,31 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
       );
     });
   };
-  const materialList = () =>
-    all(
+  const materialList = () => {
+    const attachments = all(
+      `SELECT wma.work_material_id,a.*,f.status AS index_status,f.error AS index_error,f.indexed_at
+       FROM work_material_attachments wma JOIN attachments a ON a.id=wma.attachment_id
+       LEFT JOIN assistant_material_files f ON f.attachment_id=a.id
+       ORDER BY wma.work_material_id,wma.position`,
+    );
+    const byMaterial = new Map();
+    for (const attachment of attachments) {
+      const values = byMaterial.get(attachment.work_material_id) || [];
+      values.push({
+        id: attachment.id,
+        original_name: attachment.original_name,
+        mime: attachment.mime,
+        size: attachment.size,
+        index_status: attachment.index_status || 'pending',
+        index_error: attachment.index_error || '',
+        indexed_at: attachment.indexed_at || null,
+      });
+      byMaterial.set(attachment.work_material_id, values);
+    }
+    return all(
       `SELECT m.*,u.name AS creator_name,u.nickname AS creator_nickname,u.position AS creator_position FROM work_materials m JOIN users u ON u.id=m.created_by ORDER BY CASE m.category WHEN 'requirement' THEN 0 ELSE 1 END,m.updated_at DESC,m.id DESC`,
-    ).map((material) => ({ ...material, attachments: attachmentsFor(material.id) }));
+    ).map((material) => ({ ...material, attachments: byMaterial.get(material.id) || [] }));
+  };
   const readMaterialInput = async (req) => {
     if (!isMultipart(req)) return { input: materialInput(await body(req, MAX_JSON_UPLOAD_BYTES)) };
     const parsed = await multipart(req, {
@@ -108,7 +129,7 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
     if (path === '/api/materials' && method === 'GET') return materialList();
     if (path === '/api/materials/reindex' && method === 'POST') {
       requireMinister(user);
-      await ensureMaterialIndexes({ db, get, all, run }, uploadDir, null, true);
+      await materialIndexJobs.run(null, true);
       return { files: materialIndexStatus({ all }) };
     }
     if (path === '/api/materials' && method === 'POST') {
@@ -142,7 +163,7 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
           return { id: material.id };
         }),
       );
-      await ensureMaterialIndexes({ db, get, all, run }, uploadDir, material.id);
+      await materialIndexJobs.run(material.id);
       return result;
     }
 
@@ -205,7 +226,7 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir }) {
         }),
       );
       await attachmentService.removeFiles(result.removed);
-      await ensureMaterialIndexes({ db, get, all, run }, uploadDir, material.id);
+      await materialIndexJobs.run(material.id);
       return { id: result.id };
     }
     if (method === 'DELETE') {

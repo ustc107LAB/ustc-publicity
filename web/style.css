@@ -2799,3 +2799,63 @@ progress::-moz-progress-bar {
     animation: none !important;
   }
 }
+.upload-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.upload-progress[hidden] {
+  display: none;
+}
+
+.upload-progress progress {
+  width: 100%;
+}
+
+.focus-board {
+  display: grid;
+  grid-template-columns: minmax(10rem, 0.35fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+  margin-bottom: 1.25rem;
+  padding: 1.1rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+
+.focus-board h2 {
+  margin: 0.2rem 0 0;
+}
+
+.focus-items {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.focus-items button {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  text-align: left;
+}
+
+.focus-items strong {
+  color: var(--accent);
+  font-size: 0.8rem;
+}
+
+@media (max-width: 700px) {
+  .focus-board {
+    grid-template-columns: 1fr;
+  }
+
+  .focus-items button {
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+}

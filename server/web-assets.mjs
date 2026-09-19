@@ -15,6 +15,7 @@ export const assets = Object.freeze({
   '/actions/account-actions.js': 'actions/account-actions.js',
   '/actions/assistant-actions.js': 'actions/assistant-actions.js',
   '/browser-tools.js': 'browser-tools.js',
+  '/notification-polling.js': 'notification-polling.js',
   '/views/auth.js': 'views/auth.js',
   '/views/shell.js': 'views/shell.js',
   '/views/tasks.js': 'views/tasks.js',

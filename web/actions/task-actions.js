@@ -2,7 +2,7 @@ import { S } from '../state.js';
 import { $, esc, notify, attachmentList } from '../ui.js';
 import { api } from '../api.js';
 import { renderCards, renderList } from '../views/tasks.js';
-import { formDataWithFiles, formEnd, modal } from './shared.js';
+import { formDataWithFiles, formEnd, modal, uploadOptions } from './shared.js';
 
 const messages = {
   create: '任务已发布',
@@ -201,8 +201,18 @@ export async function submitTaskForm(type, form, data) {
     }
     const result =
       type === 'create'
-        ? await api('/api/tasks', 'POST', data)
-        : await api('/api/tasks/' + encodeURIComponent(form.dataset.id), 'PUT', data);
+        ? await api(
+            '/api/tasks',
+            'POST',
+            data,
+            data instanceof FormData ? uploadOptions(form) : undefined,
+          )
+        : await api(
+            '/api/tasks/' + encodeURIComponent(form.dataset.id),
+            'PUT',
+            data,
+            data instanceof FormData ? uploadOptions(form) : undefined,
+          );
     return { result, message: messages[type] };
   }
   if (type === 'claim') {
@@ -226,7 +236,12 @@ export async function submitTaskForm(type, form, data) {
     }
     if (type === 'review') data.submissionId = form.dataset.submission;
     const action = type === 'cancel-claim' ? 'cancel' : type;
-    const result = await api('/api/claims/' + form.dataset.id + '/' + action, 'POST', data);
+    const result = await api(
+      '/api/claims/' + form.dataset.id + '/' + action,
+      'POST',
+      data,
+      data instanceof FormData ? uploadOptions(form) : undefined,
+    );
     return { result, message: messages[type] || '已保存' };
   }
   return null;
