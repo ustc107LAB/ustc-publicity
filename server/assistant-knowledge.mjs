@@ -179,6 +179,7 @@ export function assistantInstructions(
     mode = 'workspace',
     preferences = {},
     conversationSummary = '',
+    toolsAvailable = false,
   } = {},
 ) {
   const role = user.position || (user.access_role === 'minister' ? '部长' : '干事');
@@ -250,6 +251,7 @@ ${conversationSummary || '当前对话尚不需要摘要。'}
 
 后端只读实时数据：
 ${liveContext || '本次问题未触发实时数据查询。'}
+${toolsAvailable ? '如果回答需要当前账号的实时数据（我的待办、可认领任务、待审核成果、未读通知、当前任务进度），请先调用对应的查询工具获取准确数字，不要凭空猜测；工具查询结果会在下一轮提供。' : ''}
 
 回答格式：简单问题可以使用1至3个短段落；复杂问题可使用更多段落或清晰编号，不要为了简短而省略关键条件、原因、步骤或注意事项。使用纯文本，不使用Markdown标题、粗体标记或表格。回答依据和页面入口会由界面单独展示，不要自行编造来源编号或链接。`;
 }

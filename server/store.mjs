@@ -153,7 +153,9 @@ export function openStore(path) {
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       conversation_id TEXT REFERENCES assistant_conversations(id) ON DELETE SET NULL,
       model TEXT NOT NULL, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL,
-      total_tokens INTEGER NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
+      total_tokens INTEGER NOT NULL, status TEXT NOT NULL,
+      provider_source TEXT NOT NULL DEFAULT 'personal' CHECK(provider_source IN ('personal','shared')),
+      created_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS assistant_material_files (
       attachment_id TEXT PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
@@ -185,6 +187,8 @@ export function openStore(path) {
     CREATE INDEX IF NOT EXISTS idx_assistant_conversations_user ON assistant_conversations(user_id,updated_at,id);
     CREATE INDEX IF NOT EXISTS idx_assistant_messages_user ON assistant_messages(user_id,created_at,id);
     CREATE INDEX IF NOT EXISTS idx_assistant_usage_user ON assistant_usage(user_id,created_at,id);
+    CREATE INDEX IF NOT EXISTS idx_assistant_usage_provider
+      ON assistant_usage(provider_source,created_at,id);
     CREATE INDEX IF NOT EXISTS idx_assistant_chunks_material ON assistant_material_chunks(material_id,attachment_id);
   `);
   // Versioned migrations tracked by PRAGMA user_version. Step 1 keeps its column
@@ -461,6 +465,18 @@ export function openStore(path) {
       CREATE INDEX IF NOT EXISTS idx_assistant_chunks_material
         ON assistant_material_chunks(material_id,attachment_id);
       PRAGMA user_version = 5;
+    `);
+  }
+  if (schemaVersion < 6) {
+    const usageColumns = db.prepare('PRAGMA table_info(assistant_usage)').all();
+    if (!usageColumns.some((column) => column.name === 'provider_source'))
+      db.exec(
+        "ALTER TABLE assistant_usage ADD COLUMN provider_source TEXT NOT NULL DEFAULT 'personal' CHECK(provider_source IN ('personal','shared'))",
+      );
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_assistant_usage_provider
+        ON assistant_usage(provider_source,created_at,id);
+      PRAGMA user_version = 6;
     `);
   }
   return db;

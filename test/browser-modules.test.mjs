@@ -36,13 +36,37 @@ test('browser modules are served as JavaScript and private paths remain unavaila
 test('browser entry initializes and navigates all views through the real HTTP API', async (t) => {
   const app = createApp({
     demo: true,
-    llmApiKey: 'test-key',
+    llmApiKey: '',
     assistantCredentialKey: 'browser-test-credential-key-at-least-32-characters',
-    llmFetch: async () =>
-      new Response(
+    llmFetch: async (url, options) => {
+      const payload = JSON.parse(options.body);
+      const question = payload.messages?.at(-1)?.content || '';
+      if (payload.tools && question.includes('认领'))
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call_1',
+                      type: 'function',
+                      function: { name: 'query_available_tasks', arguments: '{}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      return new Response(
         JSON.stringify({ choices: [{ message: { content: '目前有可认领的任务。' } }] }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
+      );
+    },
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;

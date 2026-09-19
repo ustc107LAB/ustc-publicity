@@ -1,5 +1,55 @@
 import { canManageTask, isMinister, isTaskManager } from './permissions.mjs';
 
+const TOOL_TASK_ID = /^[a-f0-9-]{36}$/i;
+
+export const ASSISTANT_TOOL_DEFINITIONS = Object.freeze([
+  {
+    type: 'function',
+    function: {
+      name: 'query_my_work',
+      description: '查询当前登录成员自己的在手任务、待办、被退回修改和最近验收的工作',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'query_notifications',
+      description: '查询当前成员的未读站内通知数量和最近几条未读通知',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'query_available_tasks',
+      description: '查询任务大厅中当前成员仍可认领的任务、岗位和剩余名额',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'query_review_queue',
+      description: '查询待审核成果和尚未提交的成员；数据已按当前账号职务过滤',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'query_current_task',
+      description: '查询指定任务（通常是用户正在浏览的任务）的实时进度、名额和当前成员的认领状态',
+      parameters: {
+        type: 'object',
+        properties: { taskId: { type: 'string', description: '任务编号（UUID）' } },
+        required: ['taskId'],
+        additionalProperties: false,
+      },
+    },
+  },
+]);
+
 const intentPatterns = Object.freeze({
   my_work:
     /我的.{0,4}(任务|工作|待办|认领)|我有.{0,4}(任务|工作|待办)|待办|被退回|需要修改|重新提交|快到期|即将截止/,
@@ -319,6 +369,117 @@ export function collectAssistantContext(database, user, question, pageContext = 
     }
   }
 
+  return {
+    intents,
+    data,
+    sources,
+    actions: actions.filter(
+      (item, index, list) => list.findIndex((candidate) => candidate.href === item.href) === index,
+    ),
+    liveContext: Object.keys(data).length
+      ? `查询时间：${generatedAt}\n${JSON.stringify(data)}`
+      : '',
+  };
+}
+
+// Executes one model-issued tool call against permission-scoped live data.
+// Returns { key, intent, data, source, action } or null when the call is unknown
+// or references an unreadable task.
+export function executeAssistantToolCall(database, user, name, args, pageContext = {}) {
+  const generatedAt = new Date().toISOString();
+  switch (name) {
+    case 'query_my_work':
+      return {
+        key: 'myWork',
+        intent: 'my_work',
+        data: myWork(database, user),
+        source: source('LIVE-MY-WORK', '我的工作实时数据', '#mine', generatedAt),
+        action: action('OPEN-MY-WORK', '查看我的工作', '#mine'),
+      };
+    case 'query_notifications':
+      return {
+        key: 'notifications',
+        intent: 'notifications',
+        data: notifications(database, user),
+        source: source('LIVE-NOTIFICATIONS', '我的通知实时数据', '#notifications', generatedAt),
+        action: action('OPEN-NOTIFICATIONS', '查看通知', '#notifications'),
+      };
+    case 'query_available_tasks':
+      return {
+        key: 'availableTasks',
+        intent: 'available_tasks',
+        data: availableTasks(database, user),
+        source: source('LIVE-TASK-HALL', '任务大厅实时空缺', '#all', generatedAt),
+        action: action('OPEN-TASK-HALL', '查看任务大厅', '#all'),
+      };
+    case 'query_review_queue': {
+      const manager = isTaskManager(user);
+      return {
+        key: 'reviewQueue',
+        intent: 'review_queue',
+        data: manager
+          ? reviewQueue(database, user)
+          : { authorized: false, myWork: myWork(database, user) },
+        source: source(
+          'LIVE-REVIEW-QUEUE',
+          manager ? '有权管理的待审核成果' : '我的成果状态',
+          manager ? '#review' : '#mine',
+          generatedAt,
+        ),
+        action: action(
+          'OPEN-REVIEW-QUEUE',
+          manager ? '查看成果审核' : '查看我的工作',
+          manager ? '#review' : '#mine',
+        ),
+      };
+    }
+    case 'query_current_task': {
+      const requested = typeof args?.taskId === 'string' ? args.taskId : '';
+      const taskId = TOOL_TASK_ID.test(requested) ? requested : pageContext.taskId;
+      if (!taskId) return null;
+      const task = taskContext(database, user, taskId);
+      if (!task) return null;
+      const href = '#task/' + task.id;
+      return {
+        key: 'currentTask',
+        intent: 'current_task',
+        data: task,
+        source: source('LIVE-CURRENT-TASK', `当前任务：${task.title}`, href, generatedAt),
+        action: action('OPEN-CURRENT-TASK', '查看当前任务', href),
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+// Runs the tool calls of one model response and merges results into the same
+// shape collectAssistantContext returns, so the final prompt is identical to
+// the regex-routed path.
+export function runAssistantToolCalls(database, user, toolCalls, pageContext = {}) {
+  const generatedAt = new Date().toISOString();
+  const data = {};
+  const sources = [];
+  const actions = [];
+  const intents = [];
+  const seen = new Set();
+  for (const call of toolCalls.slice(0, 5)) {
+    const name = call?.function?.name;
+    if (!name || seen.has(name + JSON.stringify(call?.function?.arguments || ''))) continue;
+    seen.add(name + JSON.stringify(call?.function?.arguments || ''));
+    let args = {};
+    try {
+      args = JSON.parse(call.function.arguments || '{}');
+    } catch {
+      continue;
+    }
+    const result = executeAssistantToolCall(database, user, name, args, pageContext);
+    if (!result) continue;
+    data[result.key] = result.data;
+    sources.push(result.source);
+    actions.push(result.action);
+    intents.push(result.intent);
+  }
   return {
     intents,
     data,

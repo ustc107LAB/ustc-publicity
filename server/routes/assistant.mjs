@@ -6,7 +6,11 @@ import {
   knowledgeSources,
   retrieveKnowledge,
 } from '../assistant-knowledge.mjs';
-import { collectAssistantContext } from '../assistant-tools.mjs';
+import {
+  ASSISTANT_TOOL_DEFINITIONS,
+  collectAssistantContext,
+  runAssistantToolCalls,
+} from '../assistant-tools.mjs';
 import {
   ensureMaterialIndexes,
   materialIndexStatus,
@@ -23,12 +27,15 @@ const MAX_CONVERSATIONS = 50;
 const MAX_MESSAGE_CHARS = 1600;
 const MAX_COMPLETION_TOKENS = 2000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 90000;
-const DEFAULT_DAILY_TOKEN_LIMIT = 50000;
+const SHARED_DAILY_TOKEN_LIMIT = 1000000;
 const REQUESTS_PER_MINUTE = 12;
+const MAX_INFLIGHT_PER_USER = 2;
 const UUID = /^[a-f0-9-]{36}$/i;
 const WORKSPACE_TERMS =
   /协作台|宣传部|任务大厅|我的工作|工作资料|岗位|认领|成果|审核|邀请码|成员与账号|副部长|部长|附件|工时/;
 const GENERAL_REQUEST = /(?:帮我|请).{0,4}(?:写一|写个|写份|写段|润色|改写|翻译|计算|起草|取名)/;
+const LIVE_TOOL_HINT =
+  /当前|现在|今天|还有|多少|哪些|有没有|未读|待办|待审核|可认领|缺|进度|截止|通知|消息|提醒/;
 const ANSWER_STYLES = new Set(['concise', 'balanced', 'detailed']);
 const CONTEXT_VIEWS = new Set([
   'all',
@@ -114,17 +121,28 @@ function completionDelta(payload) {
   return typeof content === 'string' ? content : '';
 }
 
+function usageFrom(payload) {
+  const usage = payload?.usage;
+  if (!usage) return null;
+  const prompt = Number(usage.prompt_tokens);
+  const completion = Number(usage.completion_tokens);
+  if (!Number.isFinite(prompt) || !Number.isFinite(completion)) return null;
+  return { prompt, completion };
+}
+
 async function streamingCompletion(response, onDelta) {
   if (!String(response.headers.get('content-type') || '').includes('text/event-stream')) {
-    const answer = completionText(await response.json());
+    const payload = await response.json();
+    const answer = completionText(payload);
     onDelta(answer);
-    return answer;
+    return { answer, usage: usageFrom(payload) };
   }
   if (!response.body) fail(502, '模型服务没有返回可读取的内容');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let answer = '';
+  let usage = null;
   let finished = false;
 
   function consume(line) {
@@ -142,6 +160,8 @@ async function streamingCompletion(response, onDelta) {
       throw Error('模型流式返回格式无效');
     }
     if (payload?.error) throw Error('模型流式生成失败');
+    const reported = usageFrom(payload);
+    if (reported) usage = reported;
     const delta = completionDelta(payload);
     if (delta) {
       answer += delta;
@@ -165,7 +185,7 @@ async function streamingCompletion(response, onDelta) {
     }
   }
   if (!answer.trim()) fail(502, '小宣暂时没有生成有效回答');
-  return answer.trim();
+  return { answer: answer.trim(), usage };
 }
 
 function writeAssistantEvent(res, event) {
@@ -289,10 +309,9 @@ export function createAssistantRoutes({
   credentialKey = '',
 } = {}) {
   const limits = new Map();
-  // Direct createApp users without a credential-encryption key retain the old
-  // shared provider behavior. Normal web startup always generates a key and
-  // therefore requires every member to save a personal provider configuration.
-  const sharedProviderEnabled = Boolean(apiKey?.trim() && !credentialKey?.trim());
+  // A server-side provider is the fallback for members who have not saved a
+  // personal key. Personal keys always take priority and have no workspace cap.
+  const sharedProviderEnabled = Boolean(apiKey?.trim());
 
   function conversationFor(userId, value) {
     const selected = get(
@@ -362,37 +381,48 @@ export function createAssistantRoutes({
     };
   }
 
-  function dailyTokenLimit() {
-    const value = Number(
-      get("SELECT value FROM workspace_settings WHERE setting_key='assistant_daily_token_limit'")
-        ?.value,
-    );
-    return Number.isInteger(value) && value >= 1000 ? value : DEFAULT_DAILY_TOKEN_LIMIT;
-  }
-
-  function usageFor(userId) {
+  function personalUsageFor(userId) {
     const usage = get(
       `SELECT COALESCE(SUM(prompt_tokens),0) AS promptTokens,
         COALESCE(SUM(completion_tokens),0) AS completionTokens,
         COALESCE(SUM(total_tokens),0) AS totalTokens,COUNT(*) AS requests
        FROM assistant_usage WHERE user_id=?
+        AND provider_source='personal'
         AND date(created_at,'+8 hours')=date('now','+8 hours') AND status='completed'`,
       userId,
     );
-    return { ...usage, dailyTokenLimit: dailyTokenLimit() };
+    return { ...usage, scope: 'personal', dailyTokenLimit: null };
+  }
+
+  function sharedUsageForToday() {
+    const usage = get(
+      `SELECT COALESCE(SUM(prompt_tokens),0) AS promptTokens,
+        COALESCE(SUM(completion_tokens),0) AS completionTokens,
+        COALESCE(SUM(total_tokens),0) AS totalTokens,COUNT(*) AS requests
+       FROM assistant_usage WHERE provider_source='shared'
+        AND date(created_at,'+8 hours')=date('now','+8 hours') AND status='completed'`,
+    );
+    return { ...usage, scope: 'shared', dailyTokenLimit: SHARED_DAILY_TOKEN_LIMIT };
   }
 
   function publicSettings(user) {
     const personal = get('SELECT * FROM assistant_provider_settings WHERE user_id=?', user.id);
+    const source = personal ? 'personal' : sharedProviderEnabled ? 'server' : 'none';
     return {
       hasPersonalConfig: Boolean(personal),
       hasApiKey: Boolean(personal?.api_key_ciphertext),
+      hasSharedConfig: sharedProviderEnabled,
       baseUrl: personal?.base_url || baseUrl || 'https://api.llm.ustc.edu.cn/v1',
       model: personal?.model || model || 'deepseek-flash',
-      source: personal ? 'personal' : sharedProviderEnabled ? 'server' : 'none',
+      source,
       updatedAt: personal?.updated_at || null,
       preferences: preferencesFor(user.id),
-      usage: usageFor(user.id),
+      usage:
+        source === 'personal'
+          ? personalUsageFor(user.id)
+          : source === 'server'
+            ? sharedUsageForToday()
+            : { totalTokens: 0, requests: 0, scope: 'none', dailyTokenLimit: null },
       canManageUsage: isMinister(user),
     };
   }
@@ -445,6 +475,7 @@ export function createAssistantRoutes({
         endpoint: providerEndpoint(personal.base_url),
         model: personal.model,
         personal: true,
+        source: 'personal',
       };
     }
     if (!sharedProviderEnabled) fail(503, '请先在小宣的模型设置中填写 API Key、请求地址和模型名称');
@@ -453,6 +484,7 @@ export function createAssistantRoutes({
       endpoint: providerEndpoint(baseUrl, true),
       model,
       personal: false,
+      source: 'shared',
     };
   }
 
@@ -465,6 +497,70 @@ export function createAssistantRoutes({
     limits.set(userId, bucket);
   }
 
+  const inflight = new Map();
+  let sharedReservedTokens = 0;
+  function acquireInflight(userId) {
+    const count = inflight.get(userId) || 0;
+    if (count >= MAX_INFLIGHT_PER_USER)
+      fail(429, '小宣还在回答你的上一个问题，请等回答结束后再提问');
+    inflight.set(userId, count + 1);
+  }
+  function releaseInflight(userId) {
+    const count = (inflight.get(userId) || 1) - 1;
+    if (count <= 0) inflight.delete(userId);
+    else inflight.set(userId, count);
+  }
+
+  function reserveSharedBudget(messages, completionLimit, mayUseTools) {
+    const used = Number(sharedUsageForToday().totalTokens || 0);
+    const promptCharacters = messages.reduce(
+      (total, message) => total + String(message.content || '').length,
+      0,
+    );
+    // Character count is deliberately conservative for Chinese text. Tool
+    // queries reserve extra room for their result context and second round.
+    const requested = Math.max(
+      4096,
+      promptCharacters * 2 +
+        completionLimit +
+        (mayUseTools
+          ? 60000 +
+            Math.min(512, completionLimit) +
+            JSON.stringify(ASSISTANT_TOOL_DEFINITIONS).length
+          : 0),
+    );
+    if (used + sharedReservedTokens + requested > SHARED_DAILY_TOKEN_LIMIT)
+      fail(429, '共享模型今天已达到 100 万 token 额度，请填写个人 API Key 后继续使用');
+    sharedReservedTokens += requested;
+    return requested;
+  }
+
+  function releaseSharedBudget(amount) {
+    sharedReservedTokens = Math.max(0, sharedReservedTokens - Number(amount || 0));
+  }
+
+  // Index builds parse office files and are CPU-heavy; keep them off the chat
+  // request path. Material mutations still build synchronously for freshness.
+  let indexBuild = null;
+  let indexBuildAgain = false;
+  function scheduleMaterialIndexes() {
+    if (!uploadDir) return;
+    if (indexBuild) {
+      indexBuildAgain = true;
+      return;
+    }
+    indexBuild = ensureMaterialIndexes({ db, get, all, run }, uploadDir)
+      .catch((error) => console.error('Material index build failed:', error?.message || error))
+      .finally(() => {
+        indexBuild = null;
+        if (indexBuildAgain) {
+          indexBuildAgain = false;
+          scheduleMaterialIndexes();
+        }
+      });
+  }
+  scheduleMaterialIndexes();
+
   function enabled(value, fallback) {
     if (value === undefined) return fallback;
     return value === true || value === 1 || value === '1' || value === 'true' || value === 'on';
@@ -476,14 +572,18 @@ export function createAssistantRoutes({
       const input = await body(req, 8 * 1024);
       const current = get('SELECT * FROM assistant_provider_settings WHERE user_id=?', user.id);
       const currentPreferences = preferencesFor(user.id);
-      const nextBaseUrl = str(input.baseUrl, '请求地址', 500);
-      const nextModel = str(input.model, '模型名称', 120);
-      const endpoint = providerEndpoint(nextBaseUrl);
-      await assertPublicProvider(endpoint, dnsLookup);
       const suppliedApiKey =
         typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : '';
       if (suppliedApiKey && suppliedApiKey.length > 1000) fail(400, 'API Key 不能超过 1000 个字符');
-      if (!suppliedApiKey && !current) fail(400, '首次配置时请填写 API Key');
+      const savingPersonalProvider = Boolean(current || suppliedApiKey);
+      if (!savingPersonalProvider && !sharedProviderEnabled)
+        fail(400, '当前没有可用的共享模型，请填写 API Key');
+      const nextBaseUrl = savingPersonalProvider ? str(input.baseUrl, '请求地址', 500) : baseUrl;
+      const nextModel = savingPersonalProvider ? str(input.model, '模型名称', 120) : model;
+      if (savingPersonalProvider) {
+        const endpoint = providerEndpoint(nextBaseUrl);
+        await assertPublicProvider(endpoint, dnsLookup);
+      }
       let encrypted = current?.api_key_ciphertext;
       if (suppliedApiKey) {
         try {
@@ -502,18 +602,19 @@ export function createAssistantRoutes({
         true,
       );
       transaction(db, () => {
-        run(
-          `INSERT INTO assistant_provider_settings
-            (user_id,api_key_ciphertext,base_url,model,updated_at) VALUES (?,?,?,?,?)
-           ON CONFLICT(user_id) DO UPDATE SET
-            api_key_ciphertext=excluded.api_key_ciphertext,base_url=excluded.base_url,
-            model=excluded.model,updated_at=excluded.updated_at`,
-          user.id,
-          encrypted,
-          nextBaseUrl.replace(/\/+$/, ''),
-          nextModel,
-          updatedAt,
-        );
+        if (savingPersonalProvider)
+          run(
+            `INSERT INTO assistant_provider_settings
+              (user_id,api_key_ciphertext,base_url,model,updated_at) VALUES (?,?,?,?,?)
+             ON CONFLICT(user_id) DO UPDATE SET
+              api_key_ciphertext=excluded.api_key_ciphertext,base_url=excluded.base_url,
+              model=excluded.model,updated_at=excluded.updated_at`,
+            user.id,
+            encrypted,
+            nextBaseUrl.replace(/\/+$/, ''),
+            nextModel,
+            updatedAt,
+          );
         run(
           `INSERT INTO assistant_preferences
             (user_id,answer_style,custom_instructions,share_materials,share_live_data,share_history,updated_at)
@@ -529,16 +630,6 @@ export function createAssistantRoutes({
           enabled(input.shareHistory, currentPreferences.shareHistory) ? 1 : 0,
           updatedAt,
         );
-        if (input.dailyTokenLimit !== undefined && isMinister(user)) {
-          const limit = Number(input.dailyTokenLimit);
-          if (!Number.isInteger(limit) || limit < 1000 || limit > 2000000)
-            fail(400, '每日 token 上限须在 1000–2000000 之间');
-          run(
-            `INSERT INTO workspace_settings (setting_key,value) VALUES ('assistant_daily_token_limit',?)
-             ON CONFLICT(setting_key) DO UPDATE SET value=excluded.value`,
-            String(limit),
-          );
-        }
       });
       return publicSettings(user);
     }
@@ -597,6 +688,7 @@ export function createAssistantRoutes({
     if (path === '/api/assistant/quality' && method === 'GET') {
       if (!isMinister(user)) fail(403, '仅部长可查看小宣质量概况');
       return {
+        shared: sharedUsageForToday(),
         feedback: get(
           `SELECT COUNT(*) AS total,
             COALESCE(SUM(CASE WHEN rating='up' THEN 1 ELSE 0 END),0) AS positive,
@@ -700,258 +792,360 @@ export function createAssistantRoutes({
     const provider = providerFor(user.id);
     if (provider.personal) await assertPublicProvider(provider.endpoint, dnsLookup);
     rateLimit(user.id);
-    const currentUsage = usageFor(user.id);
-    if (currentUsage.totalTokens >= currentUsage.dailyTokenLimit)
-      fail(
-        429,
-        `今天已达到 ${currentUsage.dailyTokenLimit} token 使用上限，请明天再试或联系部长调整`,
-      );
-
-    if (preferences.shareMaterials && uploadDir)
-      await ensureMaterialIndexes({ db, get, all, run }, uploadDir);
-    const candidateMaterials = preferences.shareMaterials
-      ? retrieveIndexedMaterials({ all }, question)
-      : [];
-    const explicitGeneralRequest =
-      GENERAL_REQUEST.test(question) &&
-      !WORKSPACE_TERMS.test(question) &&
-      candidateMaterials.length === 0;
-    const materials = explicitGeneralRequest ? [] : candidateMaterials;
-    const knowledge = explicitGeneralRequest ? [] : retrieveKnowledge(question);
-    const assistantContext =
-      explicitGeneralRequest || !preferences.shareLiveData
-        ? { data: {}, sources: [], actions: [], liveContext: '' }
-        : collectAssistantContext({ get, all }, user, question, pageContext);
-    const mode =
-      !explicitGeneralRequest &&
-      (knowledge.length ||
-        materials.length ||
-        assistantContext.sources.length ||
-        WORKSPACE_TERMS.test(question))
-        ? 'workspace'
-        : 'general';
-
-    const materialSources = materials.flatMap((material) =>
-      material.excerpts?.length
-        ? material.excerpts.map((excerpt) => ({
-            id: `MATERIAL-CHUNK-${excerpt.id}`,
-            title: `${excerpt.sourceName} · ${excerpt.location}`,
-            kind: 'material',
-            updatedAt: material.updatedAt,
-            href: `/api/attachments/${excerpt.attachmentId}?preview=1`,
-          }))
-        : [
-            {
-              id: `MATERIAL-${material.id}`,
-              title: material.title,
-              kind: 'material',
-              updatedAt: material.updatedAt,
-              href: '#materials',
-            },
-          ],
-    );
-    const sources = dedupeSources([
-      ...assistantContext.sources,
-      ...materialSources,
-      ...knowledgeSources(knowledge),
-    ]);
-    const actions = materials.length
-      ? [
-          ...assistantContext.actions,
-          { id: 'OPEN-MATERIALS', label: '查看工作资料', href: '#materials' },
-        ]
-      : assistantContext.actions;
-
-    const modelMessages = [
-      {
-        role: 'system',
-        content: assistantInstructions(user, {
-          knowledge,
-          materials,
-          liveContext: assistantContext.liveContext,
-          mode,
-          preferences,
-          conversationSummary: summary,
-        }),
-      },
-      ...history,
-      { role: 'user', content: question },
-    ];
-    const completionLimit =
-      preferences.answerStyle === 'detailed'
-        ? 3200
-        : preferences.answerStyle === 'concise'
-          ? 1200
-          : MAX_COMPLETION_TOKENS;
-
-    const controller = new AbortController();
-    const effectiveTimeout =
-      Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
-        ? requestTimeoutMs
-        : DEFAULT_REQUEST_TIMEOUT_MS;
-    const timeout = setTimeout(() => controller.abort(), effectiveTimeout);
-    let clientDisconnected = false;
-    let streamStarted = false;
-    const abortForDisconnect = () => {
-      if (!res.writableEnded) {
-        clientDisconnected = true;
-        controller.abort();
-      }
-    };
-    if (streaming) res.once('close', abortForDisconnect);
-    let response;
-    let answer;
+    acquireInflight(user.id);
+    let sharedReservation = 0;
     try {
-      response = await fetchImpl(provider.endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${provider.apiKey}`,
-          'Content-Type': 'application/json',
+      if (preferences.shareMaterials) scheduleMaterialIndexes();
+      const candidateMaterials = preferences.shareMaterials
+        ? retrieveIndexedMaterials({ all }, question)
+        : [];
+      const explicitGeneralRequest =
+        GENERAL_REQUEST.test(question) &&
+        !WORKSPACE_TERMS.test(question) &&
+        candidateMaterials.length === 0;
+      const materials = explicitGeneralRequest ? [] : candidateMaterials;
+      const knowledge = explicitGeneralRequest ? [] : retrieveKnowledge(question);
+      const emptyContext = { intents: [], data: {}, sources: [], actions: [], liveContext: '' };
+      let mode =
+        !explicitGeneralRequest &&
+        (knowledge.length || materials.length || WORKSPACE_TERMS.test(question))
+          ? 'workspace'
+          : 'general';
+      let assistantContext =
+        preferences.shareLiveData && !explicitGeneralRequest
+          ? collectAssistantContext({ get, all }, user, question, pageContext)
+          : emptyContext;
+      if (assistantContext.sources.length) mode = 'workspace';
+      // Known intents use deterministic, permission-filtered queries immediately.
+      // Tools are reserved for ambiguous live-data questions that still need routing.
+      const allowTools =
+        !explicitGeneralRequest &&
+        preferences.shareLiveData &&
+        mode === 'workspace' &&
+        assistantContext.sources.length === 0 &&
+        LIVE_TOOL_HINT.test(question);
+      const completionLimit =
+        preferences.answerStyle === 'detailed'
+          ? 3200
+          : preferences.answerStyle === 'concise'
+            ? 1200
+            : MAX_COMPLETION_TOKENS;
+      const buildMessages = (liveContext, toolsAvailable) => [
+        {
+          role: 'system',
+          content: assistantInstructions(user, {
+            knowledge,
+            materials,
+            liveContext,
+            mode,
+            preferences,
+            conversationSummary: summary,
+            toolsAvailable,
+          }),
         },
-        body: JSON.stringify({
-          model: provider.model,
-          messages: modelMessages,
-          temperature: mode === 'general' ? 0.5 : 0.2,
-          max_tokens: completionLimit,
-          stream: streaming,
-        }),
-        signal: controller.signal,
-      });
-      if (!response.ok) {
-        console.error('Assistant provider returned status:', response.status);
-        fail(502, `模型服务返回错误（${response.status}），请检查 API Key、请求地址和模型名称`);
-      }
-      if (streaming) {
+        ...history,
+        { role: 'user', content: question },
+      ];
+      if (!provider.personal)
+        sharedReservation = reserveSharedBudget(
+          buildMessages(assistantContext.liveContext, allowTools),
+          completionLimit,
+          allowTools,
+        );
+
+      const controller = new AbortController();
+      const effectiveTimeout =
+        Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
+          ? requestTimeoutMs
+          : DEFAULT_REQUEST_TIMEOUT_MS;
+      const timeout = setTimeout(() => controller.abort(), effectiveTimeout);
+      let clientDisconnected = false;
+      let streamStarted = false;
+      const abortForDisconnect = () => {
+        if (!res.writableEnded) {
+          clientDisconnected = true;
+          controller.abort();
+        }
+      };
+      if (streaming) res.once('close', abortForDisconnect);
+      let answer;
+      const usageTotal = { prompt: 0, completion: 0 };
+      const recordUsage = (usage, messages, answerText = '') => {
+        const value = usage || estimatedTokens(messages, answerText);
+        usageTotal.prompt += value.prompt;
+        usageTotal.completion += value.completion;
+      };
+      const beginStream = () => {
+        if (streamStarted || res.destroyed || res.writableEnded) return;
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store, no-transform');
         res.setHeader('X-Accel-Buffering', 'no');
+        res.socket?.setNoDelay?.(true);
         res.flushHeaders?.();
         streamStarted = true;
-        answer = await streamingCompletion(response, (content) =>
-          writeAssistantEvent(res, { type: 'delta', content }),
-        );
-      } else {
-        let payload;
-        try {
-          payload = await response.json();
-        } catch {
-          fail(502, '模型服务返回了无法识别的内容');
+      };
+      const writeStatus = (message) => {
+        if (!streaming) return;
+        beginStream();
+        writeAssistantEvent(res, { type: 'status', message });
+      };
+      const callProvider = async (payload, attempt = 0) => {
+        const response = await fetchImpl(provider.endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${provider.apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        // One retry for transient provider errors. Even streaming requests are safe
+        // to retry here because response bytes have not been forwarded to the client.
+        if (!response.ok && (response.status === 429 || response.status >= 500) && attempt < 1) {
+          try {
+            await response.body?.cancel?.();
+          } catch {
+            // Some test doubles and providers expose no cancellable response body.
+          }
+          await new Promise((resolve) => setTimeout(resolve, 800));
+          return callProvider(payload, attempt + 1);
         }
-        answer = completionText(payload);
-      }
-    } catch (error) {
-      const message = controller.signal.aborted
-        ? `小宣思考超过 ${Math.ceil(effectiveTimeout / 1000)} 秒，请再次尝试`
-        : error?.status
-          ? error.message
-          : '暂时无法连接当前模型，请检查个人模型设置后重试';
-      if (streamStarted) {
-        if (!clientDisconnected) {
-          writeAssistantEvent(res, { type: 'error', error: message });
-          res.end();
+        return response;
+      };
+      try {
+        writeStatus('正在理解问题…');
+        let finalMessages;
+        if (allowTools) {
+          writeStatus('正在查询协作台实时数据…');
+          const toolRoundMessages = buildMessages('', true);
+          const toolResponse = await callProvider({
+            model: provider.model,
+            messages: toolRoundMessages,
+            temperature: mode === 'general' ? 0.5 : 0.2,
+            max_tokens: Math.min(512, completionLimit),
+            stream: false,
+            tools: ASSISTANT_TOOL_DEFINITIONS,
+          });
+          let toolPayload = null;
+          if (toolResponse.ok) {
+            try {
+              toolPayload = await toolResponse.json();
+            } catch {
+              toolPayload = null;
+            }
+          }
+          const toolCalls = Array.isArray(toolPayload?.choices?.[0]?.message?.tool_calls)
+            ? toolPayload.choices[0].message.tool_calls
+            : [];
+          const planningAnswer =
+            typeof toolPayload?.choices?.[0]?.message?.content === 'string'
+              ? toolPayload.choices[0].message.content.trim()
+              : '';
+          if (toolPayload) recordUsage(usageFrom(toolPayload), toolRoundMessages, planningAnswer);
+          if (toolCalls.length) {
+            assistantContext = runAssistantToolCalls({ get, all }, user, toolCalls, pageContext);
+            if (assistantContext.sources.length) mode = 'workspace';
+            writeStatus('已取得实时数据，正在整理…');
+            finalMessages = buildMessages(assistantContext.liveContext, false);
+          } else {
+            // Never trust a plain planning-round answer for a live-data question.
+            // If tools are unsupported or ignored, answer in a separate grounded round.
+            finalMessages = buildMessages(assistantContext.liveContext, false);
+          }
+        } else {
+          finalMessages = buildMessages(assistantContext.liveContext, false);
         }
-        return { __handled: true };
+
+        if (answer === undefined) {
+          writeStatus(
+            materials.length
+              ? '正在结合工作资料生成回答…'
+              : assistantContext.sources.length
+                ? '正在结合实时数据生成回答…'
+                : '正在生成回答…',
+          );
+          const payload = {
+            model: provider.model,
+            messages: finalMessages,
+            temperature: mode === 'general' ? 0.5 : 0.2,
+            max_tokens: completionLimit,
+            stream: streaming,
+            ...(streaming ? { stream_options: { include_usage: true } } : {}),
+          };
+          let response = await callProvider(payload);
+          if (!response.ok && response.status === 400 && payload.stream_options) {
+            delete payload.stream_options;
+            response = await callProvider(payload);
+          }
+          if (!response.ok) {
+            console.error('Assistant provider returned status:', response.status);
+            fail(502, `模型服务返回错误（${response.status}），请检查 API Key、请求地址和模型名称`);
+          }
+          if (streaming) {
+            const completed = await streamingCompletion(response, (content) =>
+              writeAssistantEvent(res, { type: 'delta', content }),
+            );
+            answer = completed.answer;
+            recordUsage(completed.usage, finalMessages, answer);
+          } else {
+            let payloadJson;
+            try {
+              payloadJson = await response.json();
+            } catch {
+              fail(502, '模型服务返回了无法识别的内容');
+            }
+            answer = completionText(payloadJson);
+            recordUsage(usageFrom(payloadJson), finalMessages, answer);
+          }
+        }
+      } catch (error) {
+        const message = controller.signal.aborted
+          ? `小宣思考超过 ${Math.ceil(effectiveTimeout / 1000)} 秒，请再次尝试`
+          : error?.status
+            ? error.message
+            : '暂时无法连接当前模型，请检查个人模型设置后重试';
+        if (streamStarted) {
+          if (!clientDisconnected) {
+            writeAssistantEvent(res, { type: 'error', error: message });
+            res.end();
+          }
+          return { __handled: true };
+        }
+        if (controller.signal.aborted) fail(504, message);
+        if (error?.status) throw error;
+        console.error('Assistant provider request failed:', error?.message || error);
+        fail(502, message);
+      } finally {
+        clearTimeout(timeout);
+        if (streaming) res.off('close', abortForDisconnect);
       }
-      if (controller.signal.aborted) fail(504, message);
-      if (error?.status) throw error;
-      console.error('Assistant provider request failed:', error?.message || error);
-      fail(502, message);
-    } finally {
-      clearTimeout(timeout);
-      if (streaming) res.off('close', abortForDisconnect);
-    }
-    const createdAt = now();
-    const title = conversation.title === '新对话' ? question.slice(0, 40) : conversation.title;
-    const userMessageId = id();
-    const assistantMessageId = id();
-    const followups = suggestedFollowups(question, mode, materials, assistantContext.intents);
-    const tokenEstimate = estimatedTokens(modelMessages, answer);
-    transaction(db, () => {
-      run(
-        `INSERT INTO assistant_messages
-          (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
-        userMessageId,
-        conversation.id,
-        user.id,
-        'user',
-        question,
-        '[]',
-        '[]',
-        mode,
-        createdAt,
+      const materialSources = materials.flatMap((material) =>
+        material.excerpts?.length
+          ? material.excerpts.map((excerpt) => ({
+              id: `MATERIAL-CHUNK-${excerpt.id}`,
+              title: `${excerpt.sourceName} · ${excerpt.location}`,
+              kind: 'material',
+              updatedAt: material.updatedAt,
+              href: `/api/attachments/${excerpt.attachmentId}?preview=1`,
+            }))
+          : [
+              {
+                id: `MATERIAL-${material.id}`,
+                title: material.title,
+                kind: 'material',
+                updatedAt: material.updatedAt,
+                href: '#materials',
+              },
+            ],
       );
-      run(
-        `INSERT INTO assistant_messages
-          (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
-        assistantMessageId,
-        conversation.id,
-        user.id,
-        'assistant',
-        answer,
-        JSON.stringify(sources),
-        JSON.stringify(actions),
-        mode,
-        createdAt,
-      );
-      followups.forEach((followup, position) =>
+      const sources = dedupeSources([
+        ...assistantContext.sources,
+        ...materialSources,
+        ...knowledgeSources(knowledge),
+      ]);
+      const actions = materials.length
+        ? [
+            ...assistantContext.actions,
+            { id: 'OPEN-MATERIALS', label: '查看工作资料', href: '#materials' },
+          ]
+        : assistantContext.actions;
+      const createdAt = now();
+      const title = conversation.title === '新对话' ? question.slice(0, 40) : conversation.title;
+      const userMessageId = id();
+      const assistantMessageId = id();
+      const followups = suggestedFollowups(question, mode, materials, assistantContext.intents);
+      const tokenEstimate = usageTotal;
+      transaction(db, () => {
         run(
-          'INSERT INTO assistant_followups (message_id,position,question) VALUES (?,?,?)',
-          assistantMessageId,
-          position,
-          followup,
-        ),
-      );
-      run(
-        `INSERT INTO assistant_usage
-          (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,created_at)
+          `INSERT INTO assistant_messages
+          (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
          VALUES (?,?,?,?,?,?,?,?,?)`,
-        id(),
-        user.id,
-        conversation.id,
-        provider.model,
-        tokenEstimate.prompt,
-        tokenEstimate.completion,
-        tokenEstimate.prompt + tokenEstimate.completion,
-        'completed',
-        createdAt,
-      );
-      run(
-        'UPDATE assistant_conversations SET title=?,updated_at=? WHERE id=? AND user_id=?',
-        title,
-        createdAt,
-        conversation.id,
-        user.id,
-      );
-      run(
-        `DELETE FROM assistant_messages WHERE conversation_id=? AND rowid NOT IN
+          userMessageId,
+          conversation.id,
+          user.id,
+          'user',
+          question,
+          '[]',
+          '[]',
+          mode,
+          createdAt,
+        );
+        run(
+          `INSERT INTO assistant_messages
+          (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+          assistantMessageId,
+          conversation.id,
+          user.id,
+          'assistant',
+          answer,
+          JSON.stringify(sources),
+          JSON.stringify(actions),
+          mode,
+          createdAt,
+        );
+        followups.forEach((followup, position) =>
+          run(
+            'INSERT INTO assistant_followups (message_id,position,question) VALUES (?,?,?)',
+            assistantMessageId,
+            position,
+            followup,
+          ),
+        );
+        run(
+          `INSERT INTO assistant_usage
+          (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          id(),
+          user.id,
+          conversation.id,
+          provider.model,
+          tokenEstimate.prompt,
+          tokenEstimate.completion,
+          tokenEstimate.prompt + tokenEstimate.completion,
+          'completed',
+          provider.source,
+          createdAt,
+        );
+        run(
+          'UPDATE assistant_conversations SET title=?,updated_at=? WHERE id=? AND user_id=?',
+          title,
+          createdAt,
+          conversation.id,
+          user.id,
+        );
+        run(
+          `DELETE FROM assistant_messages WHERE conversation_id=? AND rowid NOT IN
           (SELECT rowid FROM assistant_messages WHERE conversation_id=?
            ORDER BY created_at DESC,rowid DESC LIMIT ?)`,
-        conversation.id,
-        conversation.id,
-        MAX_STORED_MESSAGES,
-      );
-    });
-    const result = {
-      answer,
-      messageId: assistantMessageId,
-      sources,
-      actions,
-      followups,
-      conversationId: conversation.id,
-      conversationTitle: title,
-      usedLiveData: assistantContext.sources.length > 0,
-      usedMaterials: materials.length > 0,
-      mode,
-      usage: usageFor(user.id),
-    };
-    if (streaming) {
-      writeAssistantEvent(res, { type: 'done', ...result });
-      res.end();
-      return { __handled: true };
+          conversation.id,
+          conversation.id,
+          MAX_STORED_MESSAGES,
+        );
+      });
+      const result = {
+        answer,
+        messageId: assistantMessageId,
+        sources,
+        actions,
+        followups,
+        conversationId: conversation.id,
+        conversationTitle: title,
+        usedLiveData: assistantContext.sources.length > 0,
+        usedMaterials: materials.length > 0,
+        mode,
+        usage: provider.personal ? personalUsageFor(user.id) : sharedUsageForToday(),
+      };
+      if (streaming) {
+        writeAssistantEvent(res, { type: 'done', ...result });
+        res.end();
+        return { __handled: true };
+      }
+      return result;
+    } finally {
+      releaseSharedBudget(sharedReservation);
+      releaseInflight(user.id);
     }
-    return result;
   };
 }

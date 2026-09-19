@@ -26,6 +26,36 @@ async function fixture(options = {}) {
   return { app, base, call, cookie: login.cookie };
 }
 
+function toolCallResponse(name, args = {}) {
+  return new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_1',
+                type: 'function',
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+}
+
+function contentResponse(content) {
+  return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 test('小宣基础问答只在后端调用指定模型并携带受限知识', async (t) => {
   let upstream;
   const f = await fixture({
@@ -97,10 +127,17 @@ test('小宣基础问答只在后端调用指定模型并携带受限知识', as
 
 test('小宣流式返回增量内容并在完成后保存完整对话', async (t) => {
   let upstream;
+  let calls = 0;
   const f = await fixture({
     llmApiKey: 'test-key',
     llmFetch: async (url, options) => {
+      calls += 1;
       upstream = JSON.parse(options.body);
+      if (calls === 1)
+        return new Response(JSON.stringify({ error: { message: 'temporary unavailable' } }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
       return new Response(
         [
           'data: {"choices":[{"delta":{"content":"第一段"}}]}',
@@ -132,6 +169,11 @@ test('小宣流式返回增量内容并在完成后保存完整对话', async (t
     .map((line) => JSON.parse(line));
   assert.equal(upstream.stream, true);
   assert.equal(upstream.max_tokens, 2000);
+  assert.equal(calls, 2);
+  assert.deepEqual(
+    events.filter((event) => event.type === 'status').map((event) => event.message),
+    ['正在理解问题…', '正在生成回答…'],
+  );
   assert.deepEqual(
     events.filter((event) => event.type === 'delta').map((event) => event.content),
     ['第一段', '，第二段。'],
@@ -140,6 +182,66 @@ test('小宣流式返回增量内容并在完成后保存完整对话', async (t
   assert.equal(events.at(-1).answer, '第一段，第二段。');
   const history = await f.call('/api/assistant/history', undefined, f.cookie);
   assert.equal(history.body.messages.at(-1).content, '第一段，第二段。');
+});
+
+test('小宣在模型首段正文到达前先打开流式通道并返回阶段状态', async (t) => {
+  let releaseProvider;
+  let providerStarted;
+  const started = new Promise((resolve) => {
+    providerStarted = resolve;
+  });
+  const providerResponse = new Promise((resolve) => {
+    releaseProvider = resolve;
+  });
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async () => {
+      providerStarted();
+      return providerResponse;
+    },
+  });
+  t.after(async () => {
+    releaseProvider?.(contentResponse('清理测试请求。'));
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+
+  const responsePromise = fetch(f.base + '/api/assistant/chat', {
+    method: 'POST',
+    headers: { Cookie: f.cookie, Origin: f.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question: '解释一下流式输出', stream: true }),
+  });
+  await started;
+  let responseTimeout;
+  const response = await Promise.race([
+    responsePromise,
+    new Promise((resolve, reject) => {
+      responseTimeout = setTimeout(() => reject(Error('流式响应未在模型正文前建立')), 1000);
+    }),
+  ]);
+  clearTimeout(responseTimeout);
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const first = await reader.read();
+  const firstText = decoder.decode(first.value || new Uint8Array(), { stream: !first.done });
+  assert.match(firstText, /"type":"status"/);
+  assert.match(firstText, /正在理解问题/);
+
+  releaseProvider(
+    new Response(
+      ['data: {"choices":[{"delta":{"content":"流式回答。"}}]}', '', 'data: [DONE]', ''].join('\n'),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+    ),
+  );
+  let remaining = '';
+  while (true) {
+    const chunk = await reader.read();
+    remaining += decoder.decode(chunk.value || new Uint8Array(), { stream: !chunk.done });
+    if (chunk.done) break;
+  }
+  assert.match(firstText + remaining, /"type":"delta","content":"流式回答。"/);
+  assert.match(firstText + remaining, /"type":"done"/);
 });
 
 test('小宣在模型长时间无响应时终止请求并返回可重试提示', async (t) => {
@@ -358,6 +460,81 @@ test('每个账号可加密保存独立模型配置且接口绝不回传 API Key
   assert.equal(removed.body.source, 'none');
 });
 
+test('没有个人 Key 时使用共享模型，个人 Key 不受共享额度限制', async (t) => {
+  const authorizations = [];
+  const f = await fixture({
+    llmApiKey: 'shared-test-key',
+    assistantCredentialKey: 'fallback-credential-key-that-is-at-least-32-characters',
+    llmDnsLookup: async () => [{ address: '203.0.113.10', family: 4 }],
+    llmFetch: async (url, options) => {
+      authorizations.push(options.headers.Authorization);
+      return contentResponse('模型回答。');
+    },
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+
+  const initial = await f.call('/api/assistant/settings', undefined, f.cookie);
+  assert.equal(initial.body.source, 'server');
+  assert.equal(initial.body.hasSharedConfig, true);
+  assert.equal(initial.body.usage.scope, 'shared');
+  assert.equal(initial.body.usage.dailyTokenLimit, 1000000);
+  assert.equal(
+    (await f.call('/api/assistant/chat', { question: '测试共享模型' }, f.cookie)).status,
+    200,
+  );
+  assert.equal(authorizations.at(-1), 'Bearer shared-test-key');
+
+  const conversation = f.app.db
+    .prepare('SELECT id FROM assistant_conversations WHERE user_id=? ORDER BY rowid LIMIT 1')
+    .get('member-b');
+  f.app.db
+    .prepare(
+      `INSERT INTO assistant_usage
+        (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(
+      randomUUID(),
+      'member-b',
+      conversation.id,
+      'shared-model',
+      500000,
+      500000,
+      1000000,
+      'completed',
+      'shared',
+      new Date().toISOString(),
+    );
+
+  const saved = await f.call(
+    '/api/assistant/settings',
+    {
+      apiKey: 'personal-test-key',
+      baseUrl: 'https://models.example.test/v1',
+      model: 'personal-model',
+    },
+    f.cookie,
+    'PUT',
+  );
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.source, 'personal');
+  assert.equal(saved.body.usage.dailyTokenLimit, null);
+  const personal = await f.call('/api/assistant/chat', { question: '测试个人模型' }, f.cookie);
+  assert.equal(personal.status, 200);
+  assert.equal(personal.body.usage.scope, 'personal');
+  assert.equal(personal.body.usage.dailyTokenLimit, null);
+  assert.equal(authorizations.at(-1), 'Bearer personal-test-key');
+
+  const removed = await f.call('/api/assistant/settings', {}, f.cookie, 'DELETE');
+  assert.equal(removed.body.source, 'server');
+  const limited = await f.call('/api/assistant/chat', { question: '再次使用共享模型' }, f.cookie);
+  assert.equal(limited.status, 429);
+  assert.match(limited.body.error, /100 万 token/);
+});
+
 test('个人回答偏好和数据授权会限制上下文、调整长度并记录用量与反馈', async (t) => {
   let upstream;
   const f = await fixture({
@@ -465,7 +642,7 @@ test('个人模型地址在保存时检查 DNS 且连通测试区分凭据错误
   assert.match(tested.body.error, /API Key/);
 });
 
-test('较早消息形成对话摘要且每日 token 上限会阻止继续调用', async (t) => {
+test('较早消息形成对话摘要且共享模型每日 100 万 token 上限会阻止继续调用', async (t) => {
   let prompt = '';
   let calls = 0;
   const f = await fixture({
@@ -519,21 +696,20 @@ test('较早消息形成对话摘要且每日 token 上限会阻止继续调用'
 
   f.app.db
     .prepare(
-      `INSERT INTO workspace_settings (setting_key,value) VALUES ('assistant_daily_token_limit','1000')
-       ON CONFLICT(setting_key) DO UPDATE SET value=excluded.value`,
+      `INSERT INTO assistant_usage
+        (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
     )
-    .run();
-  f.app.db
-    .prepare(`INSERT INTO assistant_usage VALUES (?,?,?,?,?,?,?,?,?)`)
     .run(
       randomUUID(),
       'member-b',
       conversation.id,
       'model',
-      500,
-      500,
-      1000,
+      500000,
+      500000,
+      1000000,
       'completed',
+      'shared',
       timestamp,
     );
   const limited = await f.call(
@@ -675,21 +851,26 @@ test('小宣通用问答不读取当前任务或沿用上一轮协作台依据',
 
 test('小宣按登录成员权限查询实时待办并携带当前任务上下文', async (t) => {
   let upstream;
+  let slot;
   const f = await fixture({
     llmApiKey: 'test-key',
     llmFetch: async (url, options) => {
       upstream = { url: String(url), payload: JSON.parse(options.body) };
-      return new Response(
-        JSON.stringify({ choices: [{ message: { content: '你有一项退回修改的待办。' } }] }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
+      if (upstream.payload.tools) {
+        const question = upstream.payload.messages.at(-1).content;
+        if (question.includes('待办')) return toolCallResponse('query_my_work');
+        if (question.includes('还缺几人'))
+          return toolCallResponse('query_current_task', { taskId: slot.task_id });
+        return toolCallResponse('query_available_tasks');
+      }
+      return contentResponse('你有一项退回修改的待办。');
     },
   });
   t.after(async () => {
     await new Promise((resolve) => f.app.server.close(resolve));
     f.app.db.close();
   });
-  const slot = f.app.db
+  slot = f.app.db
     .prepare(
       `SELECT s.id,s.task_id,s.name,t.title FROM slots s JOIN tasks t ON t.id=s.task_id ORDER BY t.rowid,s.rowid LIMIT 1`,
     )
@@ -758,11 +939,10 @@ test('小宣实时审核查询沿用副部长任务边界且部长可读取全�
   const f = await fixture({
     llmApiKey: 'test-key',
     llmFetch: async (url, options) => {
-      prompt = JSON.parse(options.body).messages[0].content;
-      return new Response(JSON.stringify({ choices: [{ message: { content: '已完成查询。' } }] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      const payload = JSON.parse(options.body);
+      prompt = payload.messages[0].content;
+      if (payload.tools) return toolCallResponse('query_review_queue');
+      return contentResponse('已完成查询。');
     },
   });
   t.after(async () => {
@@ -801,6 +981,161 @@ test('小宣实时审核查询沿用副部长任务边界且部长可读取全�
   assert.equal(ministerResult.status, 200);
   assert.ok(prompt.includes(slot.title));
   assert.ok(prompt.includes('陈同学'));
+});
+
+test('小宣工具调用查询实时数据并按模型返回的真实用量记账', async (t) => {
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async (url, options) => {
+      const payload = JSON.parse(options.body);
+      if (payload.tools) {
+        const response = JSON.parse(await toolCallResponse('query_my_work').text());
+        response.usage = { prompt_tokens: 111, completion_tokens: 22, total_tokens: 133 };
+        return new Response(JSON.stringify(response), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const response = JSON.parse(await contentResponse('你目前没有待办。').text());
+      response.usage = { prompt_tokens: 333, completion_tokens: 44, total_tokens: 377 };
+      return new Response(JSON.stringify(response), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+
+  const result = await f.call(
+    '/api/assistant/chat',
+    { question: '当前协作台上我应该优先处理什么？' },
+    f.cookie,
+  );
+  assert.equal(result.status, 200);
+  assert.equal(result.body.answer, '你目前没有待办。');
+  assert.equal(result.body.usedLiveData, true);
+  assert.ok(result.body.sources.some((item) => item.id === 'LIVE-MY-WORK'));
+  assert.equal(result.body.usage.promptTokens, 444);
+  assert.equal(result.body.usage.completionTokens, 66);
+  assert.equal(result.body.usage.totalTokens, 510);
+});
+
+test('已知实时意图优先走内置权限查询而不依赖模型工具能力', async (t) => {
+  let calls = 0;
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async (url, options) => {
+      calls += 1;
+      const payload = JSON.parse(options.body);
+      if (payload.tools)
+        return new Response(JSON.stringify({ error: { message: 'tools not supported' } }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      return contentResponse('根据实时数据回答。');
+    },
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+
+  const result = await f.call('/api/assistant/chat', { question: '我有哪些待办？' }, f.cookie);
+  assert.equal(result.status, 200);
+  assert.equal(calls, 1);
+  assert.equal(result.body.usedLiveData, true);
+  assert.ok(result.body.sources.some((item) => item.id === 'LIVE-MY-WORK'));
+});
+
+test('模型不支持工具时仍用独立回答轮完成模糊实时问题', async (t) => {
+  let calls = 0;
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async (url, options) => {
+      calls += 1;
+      const payload = JSON.parse(options.body);
+      if (payload.tools)
+        return new Response(JSON.stringify({ error: { message: 'tools not supported' } }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      return contentResponse('当前没有检索到可引用的实时事项。');
+    },
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+
+  const result = await f.call(
+    '/api/assistant/chat',
+    { question: '当前协作台上我应该优先处理什么？' },
+    f.cookie,
+  );
+  assert.equal(result.status, 200);
+  assert.equal(calls, 2);
+  assert.equal(result.body.answer, '当前没有检索到可引用的实时事项。');
+  assert.equal(result.body.usedLiveData, false);
+});
+
+test('模型忽略工具时不会把未经查询的规划轮内容直接作为答案', async (t) => {
+  let calls = 0;
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async (url, options) => {
+      calls += 1;
+      const payload = JSON.parse(options.body);
+      return contentResponse(payload.tools ? '未经查询的猜测。' : '最终核验回答。');
+    },
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+
+  const result = await f.call(
+    '/api/assistant/chat',
+    { question: '当前协作台上我应该优先处理什么？' },
+    f.cookie,
+  );
+  assert.equal(result.status, 200);
+  assert.equal(calls, 2);
+  assert.equal(result.body.answer, '最终核验回答。');
+});
+
+test('小宣限制同一账号同时进行的提问数', async (t) => {
+  const resolvers = [];
+  let blocked = true;
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: () =>
+      blocked
+        ? new Promise((resolve) => {
+            resolvers.push(() => resolve(contentResponse('好的。')));
+          })
+        : Promise.resolve(contentResponse('好的。')),
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+
+  const first = f.call('/api/assistant/chat', { question: '问题一' }, f.cookie);
+  const second = f.call('/api/assistant/chat', { question: '问题二' }, f.cookie);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(resolvers.length, 2);
+  const third = await f.call('/api/assistant/chat', { question: '问题三' }, f.cookie);
+  assert.equal(third.status, 429);
+  assert.match(third.body.error, /还在回答/);
+  blocked = false;
+  resolvers.forEach((resolve) => resolve());
+  assert.equal((await first).status, 200);
+  assert.equal((await second).status, 200);
+  const after = await f.call('/api/assistant/chat', { question: '问题四' }, f.cookie);
+  assert.equal(after.status, 200);
 });
 
 test('小宣问答校验历史消息且未配置密钥时安全停用', async (t) => {

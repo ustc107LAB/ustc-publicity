@@ -5,6 +5,7 @@ import { id, now, transaction } from './store.mjs';
 const PARSABLE = new Set(['.pdf', '.docx', '.pptx', '.xlsx']);
 const MAX_CHUNKS_PER_FILE = 300;
 const MAX_INDEXED_CHARS = 250000;
+const CHUNK_OVERLAP_CHARS = 120;
 const VECTOR_SIZE = 192;
 const GENERIC_TERMS = new Set([
   '什么',
@@ -69,6 +70,28 @@ function cosine(left, right) {
 function keywordScore(content, queryTerms) {
   const normalized = content.toLowerCase();
   return queryTerms.reduce((score, term) => score + (normalized.includes(term) ? 1 : 0), 0);
+}
+
+// BM25-style IDF over the current chunk corpus; rare terms weigh more.
+function termIdf(normalizedChunks, queryTerms) {
+  const total = Math.max(1, normalizedChunks.length);
+  const weights = new Map();
+  for (const term of queryTerms) {
+    let matches = 0;
+    for (const text of normalizedChunks) if (text.includes(term)) matches += 1;
+    weights.set(term, Math.log(1 + (total - matches + 0.5) / (matches + 0.5)));
+  }
+  return weights;
+}
+
+function weightedKeywordScore(normalized, queryTerms, idf) {
+  let score = 0;
+  for (const term of queryTerms) {
+    if (!normalized.includes(term)) continue;
+    const occurrences = normalized.split(term).length - 1;
+    score += (idf.get(term) ?? 1) * (occurrences / (occurrences + 1.2));
+  }
+  return score;
 }
 
 function locationFor(metadata = {}) {
@@ -153,7 +176,17 @@ async function indexFile(database, uploadDir, file, force = false) {
         characters += chunk.content.length;
         return characters <= MAX_INDEXED_CHARS;
       })
-      .slice(0, MAX_CHUNKS_PER_FILE);
+      .slice(0, MAX_CHUNKS_PER_FILE)
+      // Carry the tail of the previous chunk forward so sentences split across
+      // chunk boundaries remain retrievable.
+      .map((chunk, index, list) =>
+        index === 0
+          ? chunk
+          : {
+              ...chunk,
+              content: `${list[index - 1].content.slice(-CHUNK_OVERLAP_CHARS)} ${chunk.content}`,
+            },
+      );
     if (!chunks.length) throw Error('NO_TEXT');
     transaction(database.db, () => {
       database.run(
@@ -242,12 +275,13 @@ export function retrieveIndexedMaterials(database, question, limit = 6) {
     `SELECT c.*,m.title,m.category,m.description,m.link,m.updated_at
      FROM assistant_material_chunks c JOIN work_materials m ON m.id=c.material_id`,
   );
+  const chunkTexts = chunks.map((chunk) =>
+    `${chunk.source_name} ${chunk.location} ${chunk.content}`.toLowerCase(),
+  );
+  const idf = termIdf(chunkTexts, queryTerms);
   const candidates = [];
-  for (const chunk of chunks) {
-    const lexical = keywordScore(
-      `${chunk.source_name} ${chunk.location} ${chunk.content}`,
-      queryTerms,
-    );
+  for (const [index, chunk] of chunks.entries()) {
+    const lexical = weightedKeywordScore(chunkTexts[index], queryTerms, idf);
     const semantic = cosine(queryVector, vector(chunk.content));
     const title = keywordScore(chunk.title, queryTerms);
     const score = lexical * 5 + title * 8 + semantic * 12;
