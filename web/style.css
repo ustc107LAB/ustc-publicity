@@ -1785,6 +1785,24 @@ select:focus {
   box-shadow: var(--shadow-lift);
   transform: translateY(-4px);
 }
+.task-card-available {
+  position: relative;
+  overflow: hidden;
+  border-color: #91cbb1;
+  background: linear-gradient(180deg, #f1faf6 0, #fff 38%);
+  box-shadow: 0 10px 28px rgba(36, 118, 83, 0.13);
+}
+.task-card-available::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 4px;
+  background: linear-gradient(90deg, #247653, #70bc94);
+}
+.task-card-available:hover {
+  border-color: #53a47f;
+  box-shadow: 0 16px 36px rgba(36, 118, 83, 0.19);
+}
 .task-card-top,
 .task-bottom {
   display: flex;
@@ -1822,6 +1840,25 @@ select:focus {
 }
 .task-tags {
   min-height: 27px;
+}
+.availability-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #c9e7d8;
+  border-radius: 9px;
+  background: #eaf7f1;
+  color: #216a4b;
+  font-size: 13px;
+}
+.availability-callout span {
+  font-weight: 700;
+}
+.availability-callout strong {
+  color: #15583d;
+  font-variant-numeric: tabular-nums;
 }
 .tag {
   border: 1px solid #e7ebf1;
@@ -1874,6 +1911,10 @@ progress::-moz-progress-bar {
   background: #eef4ff;
   color: #1f58b9;
   font-weight: 700;
+}
+.task-bottom .available-action {
+  background: #247653;
+  color: #fff;
 }
 .task-heading {
   margin-bottom: 30px;

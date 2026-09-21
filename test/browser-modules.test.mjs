@@ -209,7 +209,8 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#dialog').innerHTML, /readonly/);
   assert.match(nodes.get('#dialog').innerHTML, /data-action="select-invite"/);
   assert.match(nodes.get('#dialog').innerHTML, /若浏览器限制自动复制/);
-  assert.match(nodes.get('#cards').innerHTML, /查看任务/);
+  assert.match(nodes.get('#cards').innerHTML, /data-action="task"/);
+  assert.match(nodes.get('#cards').innerHTML, /查看并认领/);
   for (const [route, text] of [
     ['#team', '待审核注册'],
     ['#account', '个人信息'],
@@ -249,6 +250,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
       id: 'mine-task',
       title: '我的工时',
       description: '展示最近一次提交的累计工时。',
+      created_at: '2026-01-01T08:00:00.000Z',
       deadline: new Date(Date.now() + 86400000).toISOString(),
       status: '进行中',
       taskStatus: 'active',
@@ -280,6 +282,17 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     },
     {
       ...S.tasks[0],
+      id: 'new-task',
+      title: '最新发布任务',
+      created_at: '2026-02-01T08:00:00.000Z',
+      status: '进行中',
+      taskStatus: 'active',
+      filled: 1,
+      mine: [],
+      slots: [{ name: '摄影', filled: 1, capacity: 1 }],
+    },
+    {
+      ...S.tasks[0],
       id: 'withdrawn-task',
       title: '已撤回任务',
       status: '已撤回',
@@ -292,7 +305,14 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   renderList();
   assert.match(nodes.get('#main').innerHTML, /待认领任务<\/div><div class="value">1<\/div>/);
   assert.doesNotMatch(nodes.get('#cards').innerHTML, /已撤回任务/);
-  assert.equal(nodes.get('#result-count').textContent, '1 个任务');
+  assert.match(nodes.get('#cards').innerHTML, /task-card task-card-available/);
+  assert.match(nodes.get('#cards').innerHTML, /可立即认领/);
+  assert.match(nodes.get('#cards').innerHTML, /还剩 1 个名额/);
+  assert.ok(
+    nodes.get('#cards').innerHTML.indexOf('最新发布任务') <
+      nodes.get('#cards').innerHTML.indexOf('可认领任务'),
+  );
+  assert.equal(nodes.get('#result-count').textContent, '2 个任务');
 
   const { renderTeam } = await import('../web/views/team.js');
   S.me = { id: 'minister', role: 'admin', accessRole: 'minister' };

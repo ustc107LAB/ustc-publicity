@@ -10,9 +10,17 @@ function deadlineHint(task) {
 }
 
 function taskCard(t) {
-  const progress = t.capacity ? Math.round((t.filled / t.capacity) * 100) : 0;
-  return `<article class="card task-card"><div class="task-card-top">${badge(t.status)}<span class="card-deadline ${t.overdue ? 'late-text' : ''}"><i></i>${deadlineHint(t)}</span></div><div class="task-card-copy"><h3>${esc(t.title)}</h3><p class="card-description">${esc(t.description)}</p></div><div class="tags task-tags">${t.slots.map((s) => `<span class="tag">${esc(s.name)} <b>${s.filled}/${s.capacity}</b></span>`).join('')}</div><div class="task-progress"><div class="row progress-label"><span>岗位认领进度</span><strong>${progress}%</strong></div><progress value="${t.filled}" max="${t.capacity}" aria-label="已认领 ${t.filled} 共 ${t.capacity} 人次"></progress><span class="small">已认领 ${t.filled} / ${t.capacity} 人次</span></div>${S.view === 'mine' ? `<div class="mine-summary"><span>我的进度：${t.mine.map((c) => labels[c.status]).join(' / ')}</span><span>已填报工作时长：<strong>${t.mineHours || 0} 小时</strong></span></div>` : ''}<footer class="task-bottom"><span class="deadline ${t.overdue ? 'late-text' : ''}">${fmt(t.deadline)} 截止</span><button data-action="task" data-id="${t.id}">查看任务详情</button></footer></article>`;
+  const progress = t.capacity ? Math.round((t.filled / t.capacity) * 100) : 0,
+    available = t.status === '待认领',
+    vacancies = Math.max(0, t.capacity - t.filled);
+  return `<article class="card task-card${available ? ' task-card-available' : ''}"><div class="task-card-top">${badge(t.status)}<span class="card-deadline ${t.overdue ? 'late-text' : ''}"><i></i>${deadlineHint(t)}</span></div><div class="task-card-copy"><h3>${esc(t.title)}</h3><p class="card-description">${esc(t.description)}</p></div>${available ? `<div class="availability-callout"><span>可立即认领</span><strong>还剩 ${vacancies} 个名额</strong></div>` : ''}<div class="tags task-tags">${t.slots.map((s) => `<span class="tag">${esc(s.name)} <b>${s.filled}/${s.capacity}</b></span>`).join('')}</div><div class="task-progress"><div class="row progress-label"><span>岗位认领进度</span><strong>${progress}%</strong></div><progress value="${t.filled}" max="${t.capacity}" aria-label="已认领 ${t.filled} 共 ${t.capacity} 人次"></progress><span class="small">已认领 ${t.filled} / ${t.capacity} 人次</span></div>${S.view === 'mine' ? `<div class="mine-summary"><span>我的进度：${t.mine.map((c) => labels[c.status]).join(' / ')}</span><span>已填报工作时长：<strong>${t.mineHours || 0} 小时</strong></span></div>` : ''}<footer class="task-bottom"><span class="deadline ${t.overdue ? 'late-text' : ''}">${fmt(t.deadline)} 截止</span><button class="${available ? 'available-action' : ''}" data-action="task" data-id="${t.id}">${available ? '查看并认领' : '查看任务详情'}</button></footer></article>`;
 }
+
+function createdTime(task) {
+  const value = Date.parse(task.created_at || '');
+  return Number.isFinite(value) ? value : 0;
+}
+
 function renderCards() {
   const tasks = S.tasks
     .filter(
@@ -27,7 +35,11 @@ function renderCards() {
             .toLowerCase()
             .includes(S.query.toLowerCase())),
     )
-    .sort((left, right) => Date.parse(left.deadline) - Date.parse(right.deadline));
+    .sort(
+      (left, right) =>
+        createdTime(right) - createdTime(left) ||
+        Date.parse(left.deadline) - Date.parse(right.deadline),
+    );
   $('#cards').innerHTML = tasks.length
     ? tasks.map(taskCard).join('')
     : '<div class="empty">暂无符合条件的任务<br>可以调整筛选条件，或稍后再来看看。</div>';

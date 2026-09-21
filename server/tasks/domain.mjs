@@ -104,7 +104,7 @@ export function createTaskDomain({ db, get, all, run }) {
     };
   };
   const taskSummaries = (user) => {
-    const tasks = all('SELECT * FROM tasks ORDER BY deadline,created_at DESC');
+    const tasks = all('SELECT * FROM tasks ORDER BY created_at DESC,rowid DESC');
     if (!tasks.length) return [];
     // Fetch slots and claims for every task at once; grouping in memory replaces
     // two queries per task with two queries per request.
