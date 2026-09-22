@@ -1,0 +1,101 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from './validation.mjs';
+
+// Only relays responses for an authenticated user's active request. No provider URL or key
+// is accepted here, and this transport never opens an outbound model connection.
+export function createBrowserRelay() {
+  const pending = new Map();
+  function request({ userId, payload, signal, emit }) {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+      const requestId = randomUUID();
+      let streamController;
+      const stream = new ReadableStream({
+        start(controller) {
+          streamController = controller;
+        },
+      });
+      const cleanup = () => {
+        pending.delete(requestId);
+        signal.removeEventListener('abort', abort);
+      };
+      const stop = (error) => {
+        cleanup();
+        streamController.error(error);
+        reject(error);
+      };
+      const abort = () => stop(new DOMException('Aborted', 'AbortError'));
+      pending.set(requestId, {
+        userId,
+        sequence: 0,
+        bytes: 0,
+        started: false,
+        resolve,
+        stream,
+        streamController,
+        cleanup,
+        stop,
+      });
+      signal.addEventListener('abort', abort, { once: true });
+      try {
+        emit({ type: 'browser-provider-request', requestId, payload });
+      } catch (error) {
+        stop(error);
+      }
+    });
+  }
+  function receive(userId, requestId, input) {
+    const item = pending.get(requestId);
+    if (!item || item.userId !== userId) fail(404, '本机请求已结束或不存在');
+    if (input.sequence !== item.sequence) fail(409, '本机响应顺序有误');
+    if (input.failed === true) {
+      item.stop(
+        Object.assign(
+          Error('本机直连失败，请确认校园网连接及模型接口的浏览器跨域设置；不会改用服务器请求'),
+          { status: 502 },
+        ),
+      );
+      return { ok: true };
+    }
+    if (!item.started) {
+      if (
+        !Number.isInteger(input.status) ||
+        input.status < 200 ||
+        input.status > 599 ||
+        [204, 205, 304].includes(input.status)
+      )
+        fail(400, '模型响应状态无效');
+      if (!['application/json', 'text/event-stream', 'text/plain'].includes(input.contentType))
+        fail(400, '模型响应类型无效');
+    } else if (input.status !== undefined || input.contentType !== undefined)
+      fail(400, '不能重复发送响应头');
+    if (
+      input.chunk !== undefined &&
+      (typeof input.chunk !== 'string' || input.chunk.length > 16384)
+    )
+      fail(413, '模型响应片段过大');
+    const chunk = Buffer.from(input.chunk || '', 'utf8');
+    item.bytes += chunk.length;
+    if (item.bytes > 2 * 1024 * 1024 || (item.streamController.desiredSize ?? 0) < -256) {
+      item.stop(Object.assign(Error('本机模型响应超过大小限制'), { status: 413 }));
+      fail(413, '本机模型响应超过大小限制');
+    }
+    item.sequence++;
+    if (!item.started) {
+      item.started = true;
+      item.resolve(
+        new Response(item.stream, {
+          status: input.status,
+          headers: { 'Content-Type': input.contentType },
+        }),
+      );
+    }
+    if (chunk.length) item.streamController.enqueue(chunk);
+    if (input.done === true) {
+      item.streamController.close();
+      item.cleanup();
+    }
+    return { ok: true };
+  }
+  return { request, receive };
+}

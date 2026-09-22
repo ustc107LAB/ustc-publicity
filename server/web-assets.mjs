@@ -10,6 +10,7 @@ export const assets = Object.freeze({
   '/views/reviews.js': 'views/reviews.js',
   '/ui.js': 'ui.js',
   '/api.js': 'api.js',
+  '/browser-model.js': 'browser-model.js',
   '/router.js': 'router.js',
   '/actions.js': 'actions.js',
   '/actions/shared.js': 'actions/shared.js',

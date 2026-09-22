@@ -13,7 +13,8 @@
     "members": "node --env-file-if-exists=.env server/manage.mjs",
     "format": "prettier --write \"server/**/*.mjs\" \"scripts/**/*.mjs\" \"web/**/*.{js,css,html}\" \"test/**/*.mjs\"",
     "format:check": "prettier --check \"server/**/*.mjs\" \"scripts/**/*.mjs\" \"web/**/*.{js,css,html}\" \"test/**/*.mjs\"",
-    "test:browser": "node scripts/verify-browser-ux.mjs"
+    "test:browser": "node scripts/verify-browser-ux.mjs",
+    "test:browser-model": "node scripts/verify-browser-model.mjs"
   },
   "devDependencies": {
     "prettier": "3.6.2"

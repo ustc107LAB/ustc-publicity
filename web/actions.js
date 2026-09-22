@@ -1,4 +1,5 @@
 import { S } from './state.js';
+import { clearBrowserModel } from './browser-model.js';
 import { $, esc, notify } from './ui.js';
 import { api } from './api.js';
 import { navigate, taskHash, notificationPath, rememberList } from './router.js';
@@ -53,7 +54,10 @@ async function finishLogin(user) {
   const resume = S.resume,
     recover = resume?.userId === user.id;
   const previousUser = S.me?.id || resume?.userId;
-  if (previousUser && previousUser !== user.id) clearUserDrafts(previousUser);
+  if (previousUser && previousUser !== user.id) {
+    clearUserDrafts(previousUser);
+    clearBrowserModel(previousUser);
+  }
   S.me = user;
   resetAssistant();
   S.config.setupRequired = false;
@@ -253,6 +257,7 @@ async function click(action, button) {
   if (action === 'logout') {
     await api('/api/logout', 'POST', {});
     clearUserDrafts(S.me.id);
+    clearBrowserModel(S.me.id);
     S.resume = null;
     S.listStates = {};
     S.filter = '全部';

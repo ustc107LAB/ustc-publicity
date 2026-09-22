@@ -37,7 +37,7 @@ async function loadAsset(file) {
 
 export function createHttpServer(
   dispatch,
-  { observability, requestTimeoutMs = 10 * 60 * 1000 } = {},
+  { observability, requestTimeoutMs = 10 * 60 * 1000, connectOrigins = [] } = {},
 ) {
   const server = createServer(async (req, res) => {
     const requestId = observability?.begin(req, res);
@@ -47,7 +47,7 @@ export function createHttpServer(
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'",
+      `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ${connectOrigins.join(' ')}; base-uri 'none'; frame-ancestors 'self'; form-action 'self'`,
     );
     // The web client uses same-origin cookies; no CORS grant is issued.
     try {

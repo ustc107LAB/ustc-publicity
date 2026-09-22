@@ -27,6 +27,12 @@ const {
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean),
+  assistantBrowserOrigins: String(
+    process.env.ASSISTANT_BROWSER_ORIGINS ?? 'https://api.llm.ustc.edu.cn',
+  )
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean),
   requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS || 10 * 60 * 1000),
   reminderIntervalMs: Number(process.env.REMINDER_INTERVAL_MS || 15 * 60 * 1000),
   automaticBackupDir: process.env.AUTO_BACKUP_DIR,

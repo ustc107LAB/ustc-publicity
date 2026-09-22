@@ -36,6 +36,7 @@ export function createApp({
   llmTimeoutMs = 90000,
   assistantCredentialKey = '',
   assistantAllowedHosts = [],
+  assistantBrowserOrigins = ['https://api.llm.ustc.edu.cn'],
   requestTimeoutMs = 10 * 60 * 1000,
   reminderIntervalMs = 15 * 60 * 1000,
   automaticBackupDir = '',
@@ -43,6 +44,23 @@ export function createApp({
   automaticBackupRetention = 14,
   logRequests = false,
 } = {}) {
+  const browserOrigins = [
+    ...new Set(
+      assistantBrowserOrigins.map((value) => {
+        const url = new URL(value);
+        if (
+          url.protocol !== 'https:' ||
+          url.username ||
+          url.password ||
+          url.search ||
+          url.hash ||
+          url.pathname !== '/'
+        )
+          throw Error('ASSISTANT_BROWSER_ORIGINS must contain HTTPS origins without paths');
+        return url.origin;
+      }),
+    ),
+  ];
   const db = openStore(database);
   uploadDir ??= join(database === ':memory:' ? process.cwd() : dirname(database), 'uploads');
   mkdirSync(uploadDir, { recursive: true });
@@ -87,6 +105,7 @@ export function createApp({
       materialIndexJobs,
       requestTimeoutMs: llmTimeoutMs,
       credentialKey: assistantCredentialKey,
+      browserOrigins,
     }),
     createDownloadRoutes({ get, uploadDir }),
     createBackupRoutes({ requireMinister, backupService }),
@@ -137,7 +156,11 @@ export function createApp({
     fail(404, '接口不存在');
   }
   return {
-    server: createHttpServer(dispatch, { observability, requestTimeoutMs }),
+    server: createHttpServer(dispatch, {
+      observability,
+      requestTimeoutMs,
+      connectOrigins: browserOrigins,
+    }),
     db,
     close() {
       deadlineReminders.close();

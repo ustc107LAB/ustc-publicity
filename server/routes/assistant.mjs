@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises';
+import { createBrowserRelay } from '../assistant-browser-relay.mjs';
 import { encryptAssistantApiKey } from '../assistant-credentials.mjs';
 import {
   assistantInstructions,
@@ -122,8 +123,10 @@ export function createAssistantRoutes({
   materialIndexJobs,
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   credentialKey = '',
+  browserOrigins = [],
 } = {}) {
   const conversations = createAssistantConversationStore({ get, all, run });
+  const browserRelay = createBrowserRelay();
   const {
     storedMessages,
     conversationFor,
@@ -158,11 +161,13 @@ export function createAssistantRoutes({
       hasPersonalConfig: Boolean(personal),
       hasApiKey: Boolean(personal?.api_key_ciphertext),
       hasSharedConfig: sharedProviderEnabled,
+      browserOrigins,
       baseUrl: personal?.base_url || baseUrl || 'https://api.llm.ustc.edu.cn/v1',
       model: personal?.model || model || 'deepseek-flash',
       source,
       updatedAt: personal?.updated_at || null,
       preferences: preferencesFor(user.id),
+      personalUsage: personalUsageFor(user.id),
       usage:
         source === 'personal'
           ? personalUsageFor(user.id)
@@ -179,16 +184,21 @@ export function createAssistantRoutes({
   }
 
   return async function assistant({ path, method, req, res, user }) {
+    const browserResponse = path.match(/^\/api\/assistant\/browser-response\/([a-f0-9-]{36})$/i);
+    if (browserResponse && method === 'POST')
+      return browserRelay.receive(user.id, browserResponse[1], await body(req, 96 * 1024));
     if (path === '/api/assistant/settings' && method === 'GET') return publicSettings(user);
     if (path === '/api/assistant/settings' && method === 'PUT') {
       const input = await body(req, 8 * 1024);
       const current = get('SELECT * FROM assistant_provider_settings WHERE user_id=?', user.id);
       const currentPreferences = preferencesFor(user.id);
+      const preferencesOnly = input.preferencesOnly === true;
       const suppliedApiKey =
         typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : '';
       if (suppliedApiKey && suppliedApiKey.length > 1000) fail(400, 'API Key 不能超过 1000 个字符');
-      const savingPersonalProvider = Boolean(current || suppliedApiKey);
-      if (!savingPersonalProvider && !sharedProviderEnabled)
+      if (preferencesOnly && suppliedApiKey) fail(400, '本机模式不应向服务器提交 API Key');
+      const savingPersonalProvider = !preferencesOnly && Boolean(current || suppliedApiKey);
+      if (!preferencesOnly && !savingPersonalProvider && !sharedProviderEnabled)
         fail(400, '当前没有可用的共享模型，请填写 API Key');
       const nextBaseUrl = savingPersonalProvider ? str(input.baseUrl, '请求地址', 500) : baseUrl;
       const nextModel = savingPersonalProvider ? str(input.model, '模型名称', 120) : model;
@@ -396,6 +406,12 @@ export function createAssistantRoutes({
     const input = await body(req, 16 * 1024);
     const question = str(input.question, '问题', 800);
     const streaming = input.stream === true;
+    const browserProvider = input.transport === 'browser';
+    if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
+      fail(400, '请求方式无效');
+    if (browserProvider && !streaming) fail(400, '本机直连需要流式连接');
+    if (browserProvider && input.apiKey !== undefined)
+      fail(400, '本机模式不应向服务器提交 API Key');
     if (input.history !== undefined) historyFrom(input.history);
     const conversation = input.conversationId
       ? conversationFor(user.id, input.conversationId)
@@ -407,8 +423,10 @@ export function createAssistantRoutes({
       preferences.shareHistory,
     );
     const pageContext = pageContextFrom(input.context);
-    const provider = providerFor(user.id);
-    if (provider.personal)
+    const provider = browserProvider
+      ? { model: str(input.browserModel, '模型名称', 120), personal: true, source: 'personal' }
+      : providerFor(user.id);
+    if (provider.personal && !browserProvider)
       await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
     rateLimit(user.id);
     acquireInflight(user.id);
@@ -509,15 +527,22 @@ export function createAssistantRoutes({
         writeAssistantEvent(res, { type: 'status', message });
       };
       const callProvider = async (payload, attempt = 0) => {
-        const response = await fetchImpl(provider.endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${provider.apiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
+        const response = browserProvider
+          ? await browserRelay.request({
+              userId: user.id,
+              payload,
+              signal: controller.signal,
+              emit: (event) => writeAssistantEvent(res, event),
+            })
+          : await fetchImpl(provider.endpoint, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${provider.apiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(payload),
+              signal: controller.signal,
+            });
         // One retry for transient provider errors. Even streaming requests are safe
         // to retry here because response bytes have not been forwarded to the client.
         if (!response.ok && (response.status === 429 || response.status >= 500) && attempt < 1) {
@@ -636,6 +661,7 @@ export function createAssistantRoutes({
         fail(502, message);
       } finally {
         clearTimeout(timeout);
+        if (browserProvider) controller.abort();
         if (streaming) res.off('close', abortForDisconnect);
       }
       const materialSources = materials.flatMap((material) =>
