@@ -61,7 +61,7 @@ export function notify(text) {
 export function badge(status, late = false) {
   const tone = late
     ? 'late'
-    : status === '已完成'
+    : ['已完成', '已验收'].includes(status)
       ? 'done'
       : status === '待审核' || status === '需修改'
         ? 'review'

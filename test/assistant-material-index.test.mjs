@@ -34,7 +34,7 @@ test('工作资料附件会本地解析、分块检索并保留章节位置', as
   writeFileSync(join(uploadDir, storedName), document.value);
   const timestamp = new Date().toISOString();
   statements.run(
-    'INSERT INTO work_materials VALUES (?,?,?,?,?,?,?,?)',
+    'INSERT INTO work_materials (id,category,title,description,link,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
     materialId,
     'requirement',
     '推送排版手册',

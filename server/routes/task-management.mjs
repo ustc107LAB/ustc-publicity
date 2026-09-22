@@ -71,6 +71,8 @@ function taskInput(value) {
     removeAttachments: attachmentIds(value.removeAttachments, '待移除附件'),
     reuseAttachments: attachmentIds(value.reuseAttachments, '待复制附件'),
     sourceTaskId,
+    materialIds:
+      value.materialIds === undefined ? undefined : attachmentIds(value.materialIds, '关联资料'),
   };
 }
 
@@ -83,6 +85,15 @@ export function createTaskManagementRoutes({
   attachmentService,
   uploadDir,
 }) {
+  const saveMaterials = (taskId, materialIds) => {
+    if (materialIds.length > 20) fail(400, '最多关联 20 条资料');
+    for (const materialId of materialIds)
+      if (!get('SELECT 1 FROM work_materials WHERE id=?', materialId))
+        fail(400, '关联资料已被删除，请重新选择');
+    run('DELETE FROM task_materials WHERE task_id=?', taskId);
+    for (const materialId of materialIds)
+      run('INSERT INTO task_materials VALUES (?,?)', taskId, materialId);
+  };
   const attachmentRowsFor = (taskId) =>
     all(
       `SELECT a.* FROM task_attachments ta JOIN attachments a ON a.id=ta.attachment_id WHERE ta.task_id=? ORDER BY ta.position`,
@@ -156,6 +167,7 @@ export function createTaskManagementRoutes({
             now(),
             'active',
           );
+          saveMaterials(taskId, input.materialIds || []);
           input.slots.forEach((slot) =>
             run(
               'INSERT INTO slots (id,task_id,name,capacity,hours) VALUES (?,?,?,?,?)',
@@ -237,6 +249,35 @@ export function createTaskManagementRoutes({
           );
           if (retainedAttachments.length + appended.length > 5)
             fail(400, '每个任务最多保留 5 个附件');
+          const oldMaterials = all(
+            'SELECT material_id FROM task_materials WHERE task_id=? ORDER BY material_id',
+            task.id,
+          ).map((item) => item.material_id);
+          input.materialIds ??= oldMaterials;
+          const changes = [];
+          if (currentTask.title !== input.title) changes.push(`任务标题改为「${input.title}」`);
+          if (currentTask.description !== input.description)
+            changes.push('工作要求已更新，请重新确认');
+          if (currentTask.reference !== input.reference) changes.push('参考链接已更新');
+          if (currentTask.deadline !== input.deadline) {
+            const date = (value) =>
+              new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+            changes.push(
+              `截止时间从 ${date(currentTask.deadline)} 调整为 ${date(input.deadline)}（北京时间）`,
+            );
+          }
+          if (
+            removedSlots.length ||
+            input.slots.some((slot) => {
+              const old = existingById.get(slot.id);
+              return !old || ['name', 'hours', 'capacity'].some((key) => old[key] !== slot[key]);
+            })
+          )
+            changes.push('岗位安排已更新');
+          if (input.removeAttachments.length || appended.length) changes.push('任务附件已更新');
+          if (JSON.stringify(oldMaterials) !== JSON.stringify([...input.materialIds].sort()))
+            changes.push('关联工作资料已更新');
+          saveMaterials(task.id, input.materialIds);
           run(
             'UPDATE tasks SET title=?,description=?,deadline=?,reference=? WHERE id=?',
             input.title,
@@ -295,8 +336,25 @@ export function createTaskManagementRoutes({
             task.id,
             user.id,
             '修改任务',
-            `截止时间调整为 ${input.deadline}；现有 ${input.slots.length} 个岗位${removedSlots.length ? `；删除 ${removedSlots.length} 个当前无人认领岗位` : ''}${input.removeAttachments.length ? `；移除 ${input.removeAttachments.length} 个附件` : ''}${appended.length ? `；新增 ${appended.length} 个附件` : ''}`,
+            changes.length ? changes.join('；') : '确认任务设置（内容未变化）',
           );
+          if (changes.length) {
+            const changeId = id();
+            const recipients = all(
+              "SELECT DISTINCT c.user_id FROM claims c JOIN slots s ON s.id=c.slot_id WHERE s.task_id=? AND c.status!='withdrawn' AND c.user_id!=?",
+              task.id,
+              user.id,
+            );
+            for (const recipient of recipients)
+              notify(run, {
+                userId: recipient.user_id,
+                taskId: task.id,
+                type: 'task-updated',
+                title: '任务要求有更新',
+                content: `《${input.title}》：${changes.join('；')}。`,
+                dedupeKey: `task-updated:${changeId}:${recipient.user_id}`,
+              });
+          }
           return { id: task.id, removedFiles };
         }),
       );
@@ -387,6 +445,7 @@ export function createTaskManagementRoutes({
         notify(run, {
           userId: member.id,
           taskId: task.id,
+          claimId: assigned.id,
           type: 'assignment',
           title: '你获得了一项任务指派',
           content: '《' + task.title + '》的「' + slot.name + '」已指派给你。',

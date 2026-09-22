@@ -16,10 +16,15 @@ let streamingStatus = '';
 let currentRequest = null;
 let entryContext = null;
 let returnHash = '#all';
+let renderedConversationId = null;
+export const isNearBottom = (element) =>
+  !element ||
+  !Number.isFinite(element.clientHeight) ||
+  element.scrollHeight - element.scrollTop - element.clientHeight < 80;
 
 function safeHash(value) {
   const hash = String(value || '');
-  return /^#(?:all|mine|materials|notifications|review|team|account|assistant|task\/[a-f0-9-]{36})$/i.test(
+  return /^#(?:all|mine|materials|notifications|review|team|account|assistant|task\/[a-f0-9-]{36}(?:\/claim\/[a-f0-9-]{36})?(?:\/submission\/[a-f0-9-]{36})?|materials\/[a-f0-9-]{36})$/i.test(
     hash,
   )
     ? hash
@@ -83,7 +88,7 @@ function messageMarkup(message) {
     message.role === 'assistant' && message.id
       ? `<div class="assistant-feedback"><span>这个回答有帮助吗？</span><button type="button" class="${message.feedback?.rating === 'up' ? 'active' : ''}" data-action="assistant-feedback-up" data-id="${message.id}" aria-label="有帮助">👍</button><button type="button" class="${message.feedback?.rating === 'down' ? 'active' : ''}" data-action="assistant-feedback-down" data-id="${message.id}" aria-label="没帮助">👎</button></div>`
       : '';
-  return `<div class="assistant-message assistant-message-${message.role}"><span>${message.role === 'assistant' ? '小宣' : '我'}</span><p>${esc(message.content).replace(/\n/g, '<br>')}</p>${message.role === 'assistant' ? generalNote + evidence + links + followups + feedback : ''}</div>`;
+  return `<div class="assistant-message assistant-message-${message.role}"><span>${message.role === 'assistant' ? '小宣' : '我'}</span><p>${esc(message.content).replace(/\n/g, '<br>')}</p>${message.role === 'assistant' ? `<button class="ghost copy-answer" type="button" data-action="assistant-copy" data-index="${messages.indexOf(message)}">复制回答</button>` + generalNote + evidence + links + followups + feedback : ''}</div>`;
 }
 
 function conversationItem(conversation) {
@@ -129,14 +134,21 @@ function assistantWorkspaceMarkup() {
   const sendButton = pending
     ? '<button class="danger assistant-stop" type="button" data-action="assistant-stop">停止生成</button>'
     : `<button class="primary" type="submit" ${settings?.source === 'none' ? 'disabled' : ''}>发送</button>`;
-  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">宣</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${conversations.length ? conversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${configurationNotice}<div class="assistant-conversation assistant-page-conversation" role="log" aria-live="polite">${conversation}${pendingMessage}</div><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="输入问题，按发送与小宣对话" required ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(lastFailedQuestion)}</textarea>${sendButton}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div><p class="assistant-privacy-note">只会向当前模型服务发送你允许的对话和协作台数据；个人 API Key 经服务端加密保存。</p></form></main></div>`;
+  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">宣</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${conversations.length ? conversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${entryContext?.taskId ? `<div class="assistant-task-context">当前关联任务：<button data-action="assistant-navigate" data-hash="#task/${entryContext.taskId}">${esc(S.detail?.id === entryContext.taskId ? S.detail.title : '查看任务')}</button></div>` : ''}${configurationNotice}<div class="assistant-conversation assistant-page-conversation" role="log" aria-live="polite">${conversation}${pendingMessage}</div><button type="button" id="assistant-latest" class="assistant-latest" data-action="assistant-latest" hidden>查看最新回答 ↓</button><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="输入问题，按发送与小宣对话" required ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(lastFailedQuestion)}</textarea>${sendButton}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div><p class="assistant-privacy-note">只会向当前模型服务发送你允许的对话和协作台数据；个人 API Key 经服务端加密保存。</p></form></main></div>`;
 }
 
 function renderAssistantWorkspace() {
+  const previous = $('.assistant-page-conversation');
+  const follow = renderedConversationId !== activeConversation?.id || isNearBottom(previous);
+  const oldTop = previous?.scrollTop || 0;
   $('#app').innerHTML = assistantWorkspaceMarkup();
+  renderedConversationId = activeConversation?.id;
   const conversation = $('.assistant-page-conversation');
-  if (conversation) conversation.scrollTop = conversation.scrollHeight;
-  if (!pending && settings?.source !== 'none') $('#assistant-question')?.focus();
+  if (conversation) conversation.scrollTop = follow ? conversation.scrollHeight : oldTop;
+  const latest = document.getElementById?.('assistant-latest');
+  if (latest) latest.hidden = follow;
+  if (!pending && settings?.source !== 'none')
+    $('#assistant-question')?.focus({ preventScroll: true });
 }
 
 async function loadConversation(selectedId) {
@@ -226,6 +238,28 @@ export function resetAssistant() {
 }
 
 export async function handleAssistantAction(action, button) {
+  if (action === 'assistant-copy') {
+    const message = messages[Number(button.dataset.index)];
+    if (!message || message.role !== 'assistant') return true;
+    try {
+      if (!navigator.clipboard?.writeText) throw Error();
+      await navigator.clipboard.writeText(message.content);
+      notify('回答已复制');
+    } catch {
+      modal(
+        '复制回答',
+        `<p class="small">当前浏览器限制自动复制，请全选后按 Ctrl+C 或长按复制。</p><textarea class="copy-answer-text" readonly>${esc(message.content)}</textarea>`,
+      );
+      document.querySelector('.copy-answer-text')?.select();
+    }
+    return true;
+  }
+  if (action === 'assistant-latest') {
+    const element = $('.assistant-page-conversation');
+    if (element) element.scrollTop = element.scrollHeight;
+    button.hidden = true;
+    return true;
+  }
   if (action === 'assistant-open') {
     entryContext = contextBeforeAssistant();
     returnHash = location.hash && location.hash !== '#assistant' ? location.hash : '#all';
@@ -400,11 +434,14 @@ async function submitQuestion(data) {
           return;
         }
         if (event.type !== 'delta' || typeof event.content !== 'string') return;
+        const conversation = $('.assistant-page-conversation');
+        const follow = isNearBottom(conversation);
         streamingAnswer += event.content;
         const output = $('#assistant-stream-output');
         if (output) output.innerHTML = esc(streamingAnswer).replace(/\n/g, '<br>');
-        const conversation = $('.assistant-page-conversation');
-        if (conversation) conversation.scrollTop = conversation.scrollHeight;
+        if (conversation && follow) conversation.scrollTop = conversation.scrollHeight;
+        const latest = document.getElementById?.('assistant-latest');
+        if (latest) latest.hidden = follow;
       },
       { signal: request.signal },
     );

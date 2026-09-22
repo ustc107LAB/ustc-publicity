@@ -1,3 +1,4 @@
+import { preserveExpiredSession } from './drafts.js';
 import { S } from './state.js';
 import { renderAuth } from './views/auth.js';
 export async function api(path, method = 'GET', data, options = {}) {
@@ -20,6 +21,7 @@ export async function api(path, method = 'GET', data, options = {}) {
   }
   if (!r.ok) {
     if (r.status === 401 && S.me) {
+      preserveExpiredSession();
       S.me = null;
       renderAuth();
     }
@@ -47,6 +49,7 @@ function xhrApi(path, method, data, { signal, onUploadProgress }) {
       }
       if (xhr.status < 200 || xhr.status >= 300) {
         if (xhr.status === 401 && S.me) {
+          preserveExpiredSession();
           S.me = null;
           renderAuth();
         }
@@ -81,6 +84,7 @@ export async function apiStream(path, data, onEvent, { signal } = {}) {
       // A reverse proxy can replace an API error with plain text or HTML.
     }
     if (response.status === 401 && S.me) {
+      preserveExpiredSession();
       S.me = null;
       renderAuth();
     }
@@ -145,6 +149,7 @@ export async function download(path, fallbackFilename) {
       // A proxy might replace an API error with a non-JSON error page.
     }
     if (response.status === 401 && S.me) {
+      preserveExpiredSession();
       S.me = null;
       renderAuth();
     }

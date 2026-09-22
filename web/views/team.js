@@ -20,7 +20,7 @@ export function beijingMonthRange(value = new Date()) {
 }
 
 function renderTeam() {
-  const { from, to } = beijingMonthRange(),
+  const { from, to } = S.teamRange || beijingMonthRange(),
     pending = S.registrations || [],
     statusLabels = { pending: '待审核', approved: '已通过', rejected: '已退回', deleted: '已停用' };
   const registrationRows = pending.length
@@ -43,7 +43,21 @@ function renderTeam() {
         )
         .join('')
     : '<p class="muted">暂无待审核注册申请。</p>';
-  const memberRows = S.stats
+  const members = S.stats
+    .filter(
+      (u) =>
+        !S.teamQuery ||
+        [u.name, u.nickname, u.studentId]
+          .join(' ')
+          .toLowerCase()
+          .includes(S.teamQuery.trim().toLowerCase()),
+    )
+    .sort((a, b) =>
+      S.teamSort === 'name'
+        ? a.name.localeCompare(b.name, 'zh-CN')
+        : (Number(b[S.teamSort]) || 0) - (Number(a[S.teamSort]) || 0),
+    );
+  const memberRows = members
     .map((u) => {
       const action =
         u.accessRole === 'minister'
@@ -60,40 +74,66 @@ function renderTeam() {
               esc(u.id) +
               '">停用账号</button></div>';
       return (
-        '<tr><td><code>' +
+        '<tr><td data-label="学号"><code>' +
         esc(u.studentId || '—') +
-        '</code></td><td><strong>' +
+        '</code></td><td data-label="昵称"><strong>' +
         esc(u.nickname || u.name) +
-        '</strong></td><td>' +
+        '</strong></td><td data-label="姓名">' +
         esc(u.name) +
-        '</td><td>' +
+        '</td><td data-label="职位">' +
         esc(roleLabel(u)) +
-        '</td><td>' +
+        '</td><td data-label="账号状态">' +
         esc(statusLabels[u.status] || u.status || '已通过') +
-        '</td><td>' +
+        '</td><td data-label="在手岗位">' +
         u.active +
-        ' 项</td><td>' +
+        ' 项</td><td data-label="预计投入">' +
         u.plannedHours +
-        ' 小时</td><td>' +
+        ' 小时</td><td data-label="待审核成果">' +
         u.pending +
-        ' 项</td><td>' +
+        ' 项</td><td data-label="已验收">' +
         u.completed +
-        ' 项</td><td>' +
+        ' 项</td><td data-label="实际累计投入">' +
         u.actualHours +
-        ' 小时</td><td>' +
+        ' 小时</td><td data-label="账号操作">' +
         action +
         '</td></tr>'
       );
     })
     .join('');
   $('#main').innerHTML =
-    '<div class="page-heading row wrap"><div><div class="eyebrow">TEAM &amp; ACCESS</div><h1>成员工作量与账号管理</h1><p class="muted">审核成员注册申请，并查看工作投入与账号状态。</p></div><button data-action="nav" data-view="review">查看待审核成果</button></div><section class="card"><div class="row wrap"><div><h2>待审核注册</h2><p class="muted">申请人审核通过后，才能登录并接取任务。</p></div><span class="badge review">' +
+    '<div class="page-heading row wrap"><div><h1>成员工作量与账号管理</h1><p class="muted">审核成员注册申请，并查看工作投入与账号状态。</p></div><button data-action="nav" data-view="review">查看待审核成果</button></div><section class="card"><div class="row wrap"><div><h2>待审核注册</h2><p class="muted">申请人审核通过后，才能登录并接取任务。</p></div><span class="badge review">' +
     pending.length +
     ' 份申请</span></div><div class="registration-list">' +
     registrationRows +
-    '</div></section><section class="card"><h2 class="section-title">成员工作记录</h2><div class="table-wrap"><table><thead><tr><th>学号</th><th>昵称</th><th>姓名</th><th>职位</th><th>账号状态</th><th>在手岗位</th><th>预计投入</th><th>待审核成果</th><th>已验收</th><th>实际累计投入</th><th>账号操作</th></tr></thead><tbody>' +
-    memberRows +
-    '</tbody></table></div></section><section class="card export-card"><div class="row wrap"><div><h2>导出工作记录</h2><p class="muted">导出指定日期区间内的操作记录和成果明细，包含所有成员。</p></div><span class="badge">Excel 工作簿</span></div><form data-form="export"><div class="split"><label>开始日期<input type="date" name="from" value="' +
+    '</div></section><section class="card"><h2 class="section-title">成员工作记录</h2><p class="small">在手与待审核数量为当前状态；已验收数量和工时' +
+    (S.teamRange ? '按最新成果提交日期筛选：' + esc(from) + ' 至 ' + esc(to) : '统计全部历史') +
+    '。</p><div class="toolbar"><input id="team-search" aria-label="搜索成员" placeholder="搜索姓名、昵称、学号…" value="' +
+    esc(S.teamQuery) +
+    '"><label>排序<select id="team-sort">' +
+    [
+      ['active', '在手岗位多的优先'],
+      ['pending', '待审核多的优先'],
+      ['actualHours', '已验收工时多的优先'],
+      ['name', '按姓名'],
+    ]
+      .map(
+        ([value, label]) =>
+          '<option value="' +
+          value +
+          '" ' +
+          (S.teamSort === value ? 'selected' : '') +
+          '>' +
+          label +
+          '</option>',
+      )
+      .join('') +
+    '</select></label></div><form data-form="team-range" class="range-form"><label>开始日期<input type="date" name="from" required value="' +
+    from +
+    '"></label><label>结束日期<input type="date" name="to" required value="' +
+    to +
+    '"></label><div class="form-error" role="alert"></div><button type="submit">应用期间</button><button type="button" data-action="team-range-clear">全部历史</button></form><div class="table-wrap"><table class="member-table"><thead><tr><th>学号</th><th>昵称</th><th>姓名</th><th>职位</th><th>账号状态</th><th>在手岗位</th><th>预计投入</th><th>待审核成果</th><th>已验收</th><th>实际累计投入</th><th>账号操作</th></tr></thead><tbody>' +
+    (memberRows || '<tr><td colspan="11">没有符合条件的成员</td></tr>') +
+    '</tbody></table></div></section><section class="card export-card"><div class="row wrap"><div><h2>导出工作记录</h2><p class="muted">导出所选期间的操作记录与各版成果（按提交时间），包含所有成员；成员表只累计已验收的最新版本，两者用途不同。</p></div><span class="badge">Excel 工作簿</span></div><form data-form="export"><div class="split"><label>开始日期<input type="date" name="from" value="' +
     from +
     '" required></label><label>结束日期<input type="date" name="to" value="' +
     to +

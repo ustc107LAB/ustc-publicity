@@ -499,6 +499,30 @@ export function openStore(path) {
       PRAGMA user_version = 7;
     `);
   }
+  if (schemaVersion < 8) {
+    transaction(db, () => {
+      const addColumn = (table, name, definition) => {
+        if (
+          !db
+            .prepare(`PRAGMA table_info(${table})`)
+            .all()
+            .some((column) => column.name === name)
+        )
+          db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+      };
+      addColumn('work_materials', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
+      addColumn('work_materials', 'audience', "TEXT NOT NULL DEFAULT ''");
+      addColumn('notifications', 'claim_id', 'TEXT');
+      addColumn('notifications', 'submission_id', 'TEXT');
+      db.exec(`CREATE TABLE IF NOT EXISTS task_materials (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        material_id TEXT NOT NULL REFERENCES work_materials(id) ON DELETE CASCADE,
+        PRIMARY KEY(task_id,material_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_notifications_page ON notifications(user_id,created_at,id);
+      PRAGMA user_version = 8;`);
+    });
+  }
   // Keep indexes that depend on migrated columns after every column migration.
   // Running this unconditionally also repairs a version-6 database if a prior
   // process stopped after changing the schema but before creating the index.

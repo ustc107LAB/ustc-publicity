@@ -2,7 +2,7 @@ import { fail } from '../validation.mjs';
 import { now } from '../store.mjs';
 
 export function createNotificationRoutes({ get, all, run }) {
-  return async function notifications({ path, method, user }) {
+  return async function notifications({ path, method, user, requestUrl }) {
     if (path === '/api/notifications/summary' && method === 'GET')
       return {
         unread: get(
@@ -11,14 +11,51 @@ export function createNotificationRoutes({ get, all, run }) {
         ).n,
       };
     if (path === '/api/notifications' && method === 'GET') {
-      const items = all(
-        'SELECT id,task_id AS taskId,type,title,content,read_at AS readAt,created_at AS createdAt FROM notifications WHERE user_id=? AND deleted_at IS NULL ORDER BY read_at IS NULL DESC,created_at DESC LIMIT 100',
-        user.id,
+      const params = requestUrl?.searchParams || new URLSearchParams();
+      const limit = Number(params.get('limit') || 50);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) fail(400, '通知页大小须为 1–100');
+      const clauses = ['user_id=?', 'deleted_at IS NULL'];
+      const values = [user.id];
+      if (params.get('unread') === '1') clauses.push('read_at IS NULL');
+      const type = params.get('type') || '';
+      const groups = {
+        review: "type LIKE 'review-%'",
+        deadline: "type LIKE '%deadline%'",
+        assignment: "type='assignment'",
+        change: "type IN ('task-updated','task-withdrawn','claim-cancelled')",
+      };
+      if (type) {
+        if (!groups[type]) fail(400, '通知类型无效');
+        clauses.push(groups[type]);
+      }
+      const cursor = params.get('cursor');
+      if (cursor) {
+        const [date, cursorId, extra] = cursor.split('|');
+        if (
+          extra ||
+          !/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(date || '') ||
+          !/^[a-f0-9-]{36}$/.test(cursorId || '')
+        )
+          fail(400, '通知游标无效');
+        clauses.push('(created_at<? OR (created_at=? AND id<?))');
+        values.push(date, date, cursorId);
+      }
+      const rows = all(
+        `SELECT id,task_id AS taskId,claim_id AS claimId,submission_id AS submissionId,type,title,content,read_at AS readAt,created_at AS createdAt FROM notifications WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC,id DESC LIMIT ?`,
+        ...values,
+        limit + 1,
       );
+      const items = rows.slice(0, limit);
+      const last = items.at(-1);
       return {
         items,
+        nextCursor: rows.length > limit && last ? `${last.createdAt}|${last.id}` : null,
         unread: get(
           'SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read_at IS NULL AND deleted_at IS NULL',
+          user.id,
+        ).n,
+        readCount: get(
+          'SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read_at IS NOT NULL AND deleted_at IS NULL',
           user.id,
         ).n,
       };

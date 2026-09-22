@@ -97,6 +97,10 @@ export function createTaskDomain({ db, get, all, run }) {
     );
     return {
       ...task,
+      materials: all(
+        'SELECT m.id,m.title,m.category,m.audience FROM task_materials tm JOIN work_materials m ON m.id=tm.material_id WHERE tm.task_id=? ORDER BY m.pinned DESC,m.title',
+        taskId,
+      ),
       attachments: taskAttachments,
       complete: completeFrom(slots, claims),
       slots: detailSlots,
@@ -157,6 +161,7 @@ export function createTaskDomain({ db, get, all, run }) {
         pending: taskManageableByUser
           ? taskClaims.filter((claim) => claim.status === 'submitted').length
           : mine.filter((claim) => claim.status === 'submitted').length,
+        canManage: taskManageableByUser,
         reviewPending: taskManageableByUser
           ? taskClaims.filter((claim) => claim.status === 'submitted').length
           : 0,
@@ -191,7 +196,34 @@ export function createTaskDomain({ db, get, all, run }) {
     record(db, slot.task_id, actor.id, action, detail);
     return { id: claim };
   };
+  const reviewQueue = (user) => {
+    const items = all(
+      `SELECT t.id AS taskId,t.title AS taskTitle,t.deadline,s.name AS slotName,c.id AS claimId,
+      u.name,u.nickname,x.id AS submissionId,x.version,x.note,x.link,x.hours,x.created_at AS submittedAt,
+      (SELECT r.note FROM reviews r JOIN submissions old ON old.id=r.submission_id WHERE old.claim_id=c.id AND old.version<x.version AND r.decision='revision' ORDER BY old.version DESC LIMIT 1) AS previousNote
+      FROM claims c JOIN slots s ON s.id=c.slot_id JOIN tasks t ON t.id=s.task_id JOIN users u ON u.id=c.user_id
+      JOIN submissions x ON x.claim_id=c.id AND x.version=(SELECT MAX(version) FROM submissions WHERE claim_id=c.id)
+      WHERE c.status='submitted' AND t.status='active' AND s.deleted_at IS NULL AND (?='minister' OR ( ?='vice_minister' AND t.created_by=?))
+      ORDER BY x.created_at,x.id`,
+      user.access_role,
+      user.access_role,
+      user.id,
+    );
+    const attachments = all(
+      `SELECT sa.submission_id,a.id,a.original_name,a.mime,a.size FROM submission_attachments sa JOIN attachments a ON a.id=sa.attachment_id
+      JOIN submissions x ON x.id=sa.submission_id JOIN claims c ON c.id=x.claim_id JOIN slots s ON s.id=c.slot_id JOIN tasks t ON t.id=s.task_id
+      WHERE c.status='submitted' AND t.status='active' AND (?='minister' OR (?='vice_minister' AND t.created_by=?)) ORDER BY sa.position`,
+      user.access_role,
+      user.access_role,
+      user.id,
+    );
+    return items.map((item) => ({
+      ...item,
+      attachments: attachments.filter((a) => a.submission_id === item.submissionId),
+    }));
+  };
   return {
+    reviewQueue,
     taskExists,
     slotsFor,
     isComplete,

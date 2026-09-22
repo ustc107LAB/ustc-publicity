@@ -1,0 +1,299 @@
+// Optional browser QA: uses isolated demo data and a local model stub only.
+// Set NODE_PATH to an existing Playwright installation, or install it outside the source package.
+import { createRequire } from 'node:module';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+import { createApp } from '../server/app.mjs';
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+(async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'publicity-browser-ux-'));
+  const app = createApp({
+    demo: true,
+    database: ':memory:',
+    uploadDir: join(dir, 'uploads'),
+    llmApiKey: 'local-browser-fixture-key',
+    assistantCredentialKey: 'local-browser-fixture-credential-key-32-chars',
+    llmFetch: async (url, options) => {
+      const payload = JSON.parse(options.body);
+      if (!payload.stream)
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: 'Local fixture response' } }] }),
+        );
+      let index = 0;
+      return new Response(
+        new ReadableStream({
+          async pull(controller) {
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            if (index++ < 180)
+              controller.enqueue(
+                new TextEncoder().encode(
+                  'data: ' +
+                    JSON.stringify({
+                      choices: [
+                        { delta: { content: '本地阅读测试第 ' + index + ' 行，检验滚动行为。\n' } },
+                      ],
+                    }) +
+                    '\n\n',
+                ),
+              );
+            else {
+              controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+              controller.close();
+            }
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      );
+    },
+  });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  let browser;
+  try {
+    browser = await chromium.launch({
+      channel: process.env.UX_BROWSER_CHANNEL || 'msedge',
+      headless: true,
+    });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('dialog', (dialog) => dialog.accept());
+    await page.goto(base);
+    await page.locator('[data-account="minister"]').click();
+    await page.locator('#cards .task-card').first().waitFor();
+    await page.screenshot({ path: join(dir, 'desktop-home.png'), fullPage: true });
+    await page.locator('[data-action="create"]').click();
+    await page.locator('#dialog [name="title"]').fill('Browser draft title');
+    await page.locator('#dialog [name="description"]').fill('Draft requirements');
+    await page.locator('#dialog [name="slotName"]').fill('Writing');
+    await page.locator('#dialog [data-action="add-slot"]').click();
+    await page.locator('#dialog [name="slotName"]').nth(1).fill('Photography');
+    await page.locator('#dialog header [data-action="close"]').click();
+    await page.locator('[data-action="create"]').click();
+    assert.equal(await page.locator('#dialog [name="title"]').inputValue(), 'Browser draft title');
+    assert.equal(await page.locator('#dialog [name="slotName"]').count(), 2);
+    await page.reload();
+    await page.locator('[data-action="create"]').waitFor();
+    await page.locator('[data-action="create"]').click();
+    assert.equal(await page.locator('#dialog [name="title"]').inputValue(), 'Browser draft title');
+    await page.locator('#dialog [type="submit"]').click();
+    await page.locator('h1').filter({ hasText: 'Browser draft title' }).waitFor();
+    await page
+      .locator('[data-action="edit-task"]')
+      .evaluate((el) => (el.closest('details').open = true));
+    await page.locator('[data-action="edit-task"]').click();
+    await page.locator('#dialog [name="description"]').fill('A changed draft');
+    await page.locator('#dialog [name="attachments"]').setInputFiles([
+      {
+        name: 'tiny.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      },
+    ]);
+    assert.equal(await page.locator('.selected-file').count(), 1);
+    await page.locator('[data-action="remove-file"]').click();
+    assert.equal(await page.locator('.selected-file').count(), 0);
+    await page.locator('#dialog [type="submit"]').click();
+    await page.waitForFunction(() => !document.querySelector('#dialog').open);
+    assert.equal(await page.locator('.task-requirements .text').textContent(), 'A changed draft');
+    const createdHash = await page.evaluate(() => location.hash);
+    await page.locator('[data-action="nav"][data-view="all"]').first().click();
+    await page.locator('#search').fill('Browser draft');
+    await page.locator('#cards [data-action="task"]').click();
+    await page.locator('.back').click();
+    assert.equal(await page.locator('#search').inputValue(), 'Browser draft');
+    await page.locator('[data-action="nav"][data-view="materials"]').first().click();
+    await page.locator('[data-action="create-material"]').click();
+    await page.locator('#dialog [name="title"]').fill('Browser writing rules');
+    await page.locator('#dialog [name="audience"]').fill('文案,摄影');
+    await page.locator('#dialog [name="link"]').fill('https://example.com/rules');
+    await page.locator('#dialog [name="pinned"]').check();
+    await page.locator('#dialog [type="submit"]').click();
+    await page.locator('.material-card').waitFor();
+    await page.locator('#material-search').fill('writing');
+    assert.equal(await page.locator('.material-card').count(), 1);
+    await page.locator('#material-audience').selectOption('摄影');
+    assert.equal(await page.locator('.material-card').count(), 1);
+    await page.evaluate((hash) => (location.hash = hash), createdHash);
+    await page
+      .locator('[data-action="edit-task"]')
+      .evaluate((el) => (el.closest('details').open = true));
+    await page.locator('[data-action="edit-task"]').click();
+    await page.locator('[data-action="choose-materials"]').click();
+    await page.locator('[name="materialIds"]').check();
+    await page.locator('#dialog [type="submit"]').click();
+    await page.locator('.linked-resources').waitFor();
+    await page.locator('[data-action="nav"][data-view="team"]').first().click();
+    await page.locator('#team-search').fill('林');
+    assert.equal(await page.locator('.member-table tbody tr').count(), 1);
+    await page.locator('#team-search').fill('');
+    await page.locator('#team-sort').selectOption('name');
+    await page.locator('[data-form="team-range"] [type="submit"]').click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-form="team-range"] button[type="submit"]').textContent ===
+        '应用期间',
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: join(dir, 'mobile-members.png'), fullPage: true });
+    assert.equal(await page.locator('.mobile-bottom-nav').isVisible(), true);
+    assert.ok(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      'mobile page should not overflow',
+    );
+    await page.locator('.mobile-bottom-nav [data-view="all"]').click();
+    await page.screenshot({ path: join(dir, 'mobile-home.png'), fullPage: true });
+    await page.locator('#cards [data-action="task"]').first().click();
+    await page.screenshot({ path: join(dir, 'mobile-task.png'), fullPage: true });
+    assert.equal(await page.locator('.task-actionbar').isVisible(), true);
+    assert.ok(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      'mobile task should not overflow',
+    );
+    // Real forms across two isolated role sessions.
+    await page.setViewportSize({ width: 1440, height: 960 });
+    const staff = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    staff.on('pageerror', (e) => errors.push(e.message));
+    staff.on('dialog', (d) => d.accept());
+    await staff.goto(base);
+    await staff.locator('[data-account="member-b"]').click();
+    await staff.locator('#cards .task-card').first().waitFor();
+    await staff.evaluate((hash) => (location.hash = hash), createdHash);
+    await staff.locator('[data-action="claim"]').first().click();
+    await staff.locator('#dialog [type="submit"]').click();
+    await staff.locator('[data-action="submit"]').first().waitFor();
+    await staff.locator('[data-action="submit"]').first().click();
+    await staff.locator('#dialog [name="note"]').fill('Keep after session expiry');
+    await staff.locator('#dialog [name="hours"]').fill('2');
+    app.db.prepare("DELETE FROM sessions WHERE user_id='member-b'").run();
+    await staff.locator('#dialog [type="submit"]').click();
+    await staff.locator('[data-account="member-b"]').waitFor();
+    await staff.locator('[data-account="member-b"]').click();
+    await staff.locator('#dialog [name="note"]').waitFor();
+    assert.equal(
+      await staff.locator('#dialog [name="note"]').inputValue(),
+      'Keep after session expiry',
+    );
+    await staff.locator('#dialog [type="submit"]').click();
+    await staff.waitForFunction(() => !document.querySelector('#dialog').open);
+    await staff.locator('.claim .badge').filter({ hasText: '待审核' }).waitFor();
+    await page.locator('[data-action="nav"][data-view="review"]').first().click();
+    await page.locator('[data-action="queue-review"]').click();
+    assert.ok(
+      (await page.locator('.review-preview').textContent()).includes('Keep after session expiry'),
+    );
+    await page.locator('[data-action="review-phrase"]').first().click();
+    await page.locator('#dialog [type="submit"]').click();
+    await page.waitForFunction(() => !document.querySelector('#dialog').open);
+    await staff.reload();
+    await staff.locator('[data-action="submit"]').first().click();
+    assert.ok((await staff.locator('#dialog .review-note').textContent()).includes('事实来源'));
+    await staff.locator('#dialog [name="note"]').fill('Revision submitted with sources');
+    await staff.locator('#dialog [type="submit"]').click();
+    await staff.waitForFunction(() => !document.querySelector('#dialog').open);
+    await page.reload();
+    await page.locator('[data-action="queue-review"]').click();
+    assert.ok((await page.locator('#dialog .notice').textContent()).includes('事实来源'));
+    await page.locator('#dialog [type="submit"]').click();
+    await page.waitForFunction(() => !document.querySelector('#dialog').open);
+    await staff.locator('.mobile-bottom-nav [data-view="mine"]').click();
+    await staff.locator('[data-filter="已验收"]').click();
+    assert.equal(await staff.locator('#cards .task-card').count(), 1);
+    await staff.locator('.mobile-bottom-nav [data-view="notifications"]').click();
+    await staff.locator('#notification-type').selectOption('review');
+    await staff.locator('[data-action="notification-open"]').first().click();
+    await staff.waitForFunction(() => document.activeElement?.id.startsWith('submission-'));
+    await staff.screenshot({ path: join(dir, 'mobile-submission-focus.png'), fullPage: true });
+    // A slow, cancellable multipart upload leaves the form intact and does not save a submission.
+    await staff.locator('[data-action="claim"]').first().click();
+    await staff.locator('#dialog [type="submit"]').click();
+    await staff.locator('[data-action="submit"]').first().click();
+    await staff.locator('#dialog [name="note"]').fill('Cancel this upload');
+    await staff.locator('#dialog [name="hours"]').fill('1');
+    await staff.locator('#dialog [name="attachments"]').setInputFiles([
+      {
+        name: 'slow.pdf',
+        mimeType: 'application/pdf',
+        buffer: Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(128 * 1024, 32)]),
+      },
+    ]);
+    const cdp = await staff.context().newCDPSession(staff);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 20,
+      downloadThroughput: 1024 * 1024,
+      uploadThroughput: 8192,
+    });
+    const before = app.db.prepare('SELECT COUNT(*) AS n FROM submissions').get().n;
+    await staff.locator('#dialog [type="submit"]').click();
+    await staff.locator('[data-action="cancel-upload"]').waitFor({ state: 'visible' });
+    await staff.locator('[data-action="cancel-upload"]').click();
+    await staff.locator('.form-error').filter({ hasText: '已停止传输' }).waitFor();
+    assert.equal(await staff.locator('#dialog [name="note"]').inputValue(), 'Cancel this upload');
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    });
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM submissions').get().n, before);
+    await staff.close();
+    // Streaming must respect reading history; the provider is a local stub, no model network calls.
+    await page.locator('[data-action="assistant-open"]').first().click();
+    await page.locator('#assistant-question').fill('请写一个简单的校园故事');
+    await page.locator('.assistant-form [type="submit"]').click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.assistant-page-conversation');
+      return el && el.scrollHeight > el.clientHeight + 500;
+    });
+    await page.locator('.assistant-page-conversation').evaluate((el) => (el.scrollTop = 0));
+    await page.locator('#assistant-latest').waitFor({ state: 'visible' });
+    assert.equal(
+      await page.locator('.assistant-page-conversation').evaluate((el) => el.scrollTop),
+      0,
+    );
+    await page.locator('#assistant-latest').click();
+    await page.locator('.copy-answer').waitFor();
+    await page.locator('.copy-answer').click();
+    assert.deepEqual(errors, []);
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          dir,
+          checks: [
+            'draft-close-restore',
+            'draft-reload-restore',
+            'dynamic-slots',
+            'create-edit',
+            'file-remove',
+            'return-filter',
+            'material-search-tags-pin-link',
+            'member-query-sort-period',
+            'mobile-width-nav-actions',
+            'expired-session-draft-recovery',
+            'review-revision-resubmission',
+            'personal-completion',
+            'notification-deep-link',
+            'throttled-upload-cancel',
+            'assistant-reading-scroll-copy',
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+  } finally {
+    await browser?.close();
+    app.close();
+    await new Promise((resolve) => app.server.close(resolve));
+    app.db.close();
+  }
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

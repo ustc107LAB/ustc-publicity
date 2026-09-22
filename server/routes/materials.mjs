@@ -61,6 +61,8 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materia
       fail(400, '资料类型只能是工作要求或示例资料');
     return {
       category,
+      pinned: value.pinned === true || value.pinned === '1' || value.pinned === 'on' ? 1 : 0,
+      audience: str(value.audience, '适用岗位', 100, true),
       title: str(value.title, '资料标题', 80),
       description: str(value.description, '资料说明', 4000, true),
       link: link(value.link),
@@ -100,7 +102,7 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materia
       byMaterial.set(attachment.work_material_id, values);
     }
     return all(
-      `SELECT m.*,u.name AS creator_name,u.nickname AS creator_nickname,u.position AS creator_position FROM work_materials m JOIN users u ON u.id=m.created_by ORDER BY CASE m.category WHEN 'requirement' THEN 0 ELSE 1 END,m.updated_at DESC,m.id DESC`,
+      `SELECT m.*,u.name AS creator_name,u.nickname AS creator_nickname,u.position AS creator_position FROM work_materials m JOIN users u ON u.id=m.created_by ORDER BY m.pinned DESC,CASE m.category WHEN 'requirement' THEN 0 ELSE 1 END,m.updated_at DESC,m.id DESC`,
     ).map((material) => ({ ...material, attachments: byMaterial.get(material.id) || [] }));
   };
   const readMaterialInput = async (req) => {
@@ -147,7 +149,7 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materia
       const result = await storeAttachments(uploaded, input.attachments, user, (attachments) =>
         transaction(db, () => {
           run(
-            'INSERT INTO work_materials VALUES (?,?,?,?,?,?,?,?)',
+            'INSERT INTO work_materials (id,category,title,description,link,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
             material.id,
             material.category,
             material.title,
@@ -156,6 +158,12 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materia
             material.created_by,
             now(),
             now(),
+          );
+          run(
+            'UPDATE work_materials SET pinned=?,audience=? WHERE id=?',
+            input.pinned,
+            input.audience,
+            material.id,
           );
           attachmentService.persist(attachments);
           linkAttachments(material, attachments);
@@ -191,12 +199,14 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materia
             currentById.get(attachmentId),
           );
           run(
-            'UPDATE work_materials SET category=?,title=?,description=?,link=?,updated_at=? WHERE id=?',
+            'UPDATE work_materials SET category=?,title=?,description=?,link=?,updated_at=?,pinned=?,audience=? WHERE id=?',
             input.category,
             input.title,
             input.description,
             input.link,
             now(),
+            input.pinned,
+            input.audience,
             material.id,
           );
           input.removeAttachments.forEach((attachmentId) => {

@@ -109,6 +109,8 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
               notify(run, {
                 userId: ownerTask.created_by,
                 taskId: ownerTask.id,
+                claimId: current.id,
+                submissionId,
                 type: 'review-pending',
                 title: '有新的成果待审核',
                 content:
@@ -217,6 +219,8 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
         notify(run, {
           userId: claim.user_id,
           taskId: claim.task_id,
+          claimId: claim.id,
+          submissionId: submission.id,
           type: input.decision === 'approved' ? 'review-approved' : 'review-revision',
           title: input.decision === 'approved' ? '成果已验收通过' : '成果需要修改',
           content:

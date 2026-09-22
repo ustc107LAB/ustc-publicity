@@ -10,8 +10,8 @@ function renderAuth() {
   const profileFields =
     mode === 'login'
       ? ''
-      : '<label>姓名<input name="name" maxlength="24" autocomplete="name" required placeholder="真实姓名"></label><label>职位<select name="position" required>' +
-        (mode === 'setup' ? ['部长'] : ['副部长', '干事'])
+      : '<label>姓名<input name="name" maxlength="24" autocomplete="name" required placeholder="真实姓名"></label><label>申请职务<select name="position" required>' +
+        (mode === 'setup' ? ['部长'] : ['干事', '副部长'])
           .map((p) => '<option value="' + esc(p) + '">' + esc(p) + '</option>')
           .join('') +
         '</select></label><label>昵称<input name="nickname" maxlength="24" autocomplete="nickname" required placeholder="在任务中展示的称呼"></label>';
@@ -41,7 +41,7 @@ function renderAuth() {
     mode === 'setup'
       ? '首次使用，建立你的部门工作空间。'
       : mode === 'register'
-        ? '提交申请后，由部长审核账号资料并确定职务。审核通过后即可接取任务。'
+        ? '默认申请干事；不填邀请码时由部长审核并决定职务。使用有效邀请码将直接以干事身份加入。'
         : '使用学号登录宣传部协作台。';
   const authContent = S.config.demo
     ? '<h2>欢迎来到协作台</h2><p class="muted">选择一个身份，体验完整的部门协作流程。</p><div class="notice">本机演示环境 · 当前账号已预先审核，可直接体验任务流程。</div><div class="demo-accounts"><button class="primary" data-action="demo" data-account="minister">部长工作台 <small>全部任务管理 · 审核成果 · 查看成员工作量</small></button><button data-action="demo" data-account="member-a">林同学 · 副部长 <small>发布、指派和审核自己负责的任务</small></button><button data-action="demo" data-account="member-b">陈同学 · 干事 <small>认领工作 · 提交成果 · 查看我的记录</small></button></div>'
@@ -70,7 +70,7 @@ function renderAuth() {
   $('#app').innerHTML =
     '<div class="auth"><section class="auth-story"><div class="brand"><span class="brand-mark">宣</span><div><div class="brand-name">宣传部协作台</div><div class="eyebrow">USTC · CYBERSPACE SECURITY</div></div></div><h1>一起把好想法<br>变成好作品。</h1><p>中国科学技术大学网络空间安全学院<br>学生会宣传部</p><div class="steps"><div class="step"><b>01</b><span>填写邀请码直接加入，或提交申请等待审核</span></div><div class="step"><b>02</b><span>发现任务，认领适合自己的工作</span></div><div class="step"><b>03</b><span>提交成果，让协作有据可循</span></div></div></section><section class="auth-form"><div class="auth-box">' +
     authContent +
-    '<p class="auth-footer">工作记录保存在本机后端数据库中。<br>后续部署后，成员可通过同一个网址协作。</p></div></section></div>';
+    '<p class="auth-footer">请使用部门提供的网址登录；忘记密码请联系部长重置。</p></div></section></div>';
 }
 function renderPending(user) {
   $('#app').innerHTML =

@@ -94,3 +94,15 @@ npm run web:demo
 测试使用独立数据库，覆盖账号审核、权限、任务闭环、附件与预览、导出、后台提醒、通知摘要、深度健康检查、请求指标、静态资源 ETag 与 304、流式备份恢复、FTS5 迁移和持久化。浏览器模块测试验证静态模块依赖、入口初始化及真实 HTTP 数据驱动的视图渲染，使用轻量 DOM 替身，不等同于真实浏览器视觉测试。
 
 打包：`powershell -ExecutionPolicy Bypass -File scripts/package.ps1`。包中包含源码、锁文件及开发配置，不包含 `node_modules`、密钥、真实数据库或附件。完整备份由已登录部长从界面下载；离线恢复命令会校验 ZIP、SQLite 和附件，并把恢复前数据移动至同级回滚目录。
+
+## 2026-09-22 交互与查询边界
+
+- `web/task-model.js` 统一任务招募和个人岗位筛选；整体任务状态、截止情况、个人状态分开判断。`web/views/reviews.js` 展示逐份成果队列。
+- `web/drafts.js` 管理按账号、表单及对象隔离的会话草稿、离开保护和重新登录恢复；只允许任务/成果/资料表单，不存储密码、API Key 或文件内容。`actions/shared.js` 提供文件预检、移除和与 AbortController 相连的上传取消。
+- `web/router.js` 保存各列表的筛选和滚动位置，支持任务/岗位/成果、工作资料定位。普通页面只取通知摘要，并允许摘要读取失败；完整通知只在通知页加载。
+- `GET /api/reviews` 由任务领域查询生成当前用户可管理的待审成果，含上次修改意见与当前附件；审核写入继续复用原有版本冲突检查。
+- `GET /api/notifications` 支持 limit（1–100）、cursor、unread=1 和 type（assignment/review/deadline/change）；按创建时间及 ID 稳定分页。每次请求重新限制 user_id。
+- `GET /api/stats?from=YYYY-MM-DD&to=YYYY-MM-DD` 按北京时间筛选最新已验收成果的提交日期，当前在手/待审不随日期变化，仍仅部长可读。
+- 版本 8 迁移在事务内增加 work_materials.pinned/audience、notifications.claim_id/submission_id 及 task_materials 关联表；关联资料删除时自动解除任务关系。未提供 materialIds 的旧任务编辑请求保留原关联，显式空列表表示解除关联。
+- 任务修改在同一事务中计算变更摘要、写入工作记录和成员通知；无实际变化不创建通知。复制任务的资料关联可随表单确认，认领和成果仍不复制。
+- `scripts/verify-browser-ux.mjs` 是可选真实浏览器回归脚本，使用临时演示数据和本地流式模型桩，不依赖线上模型或生产数据库。

@@ -1,3 +1,5 @@
+import { taskHash } from '../router.js';
+import { saveDraft } from '../drafts.js';
 import { S } from '../state.js';
 import { $, esc, notify, attachmentList } from '../ui.js';
 import { api } from '../api.js';
@@ -49,6 +51,23 @@ function taskAttachmentFields(task = {}, copying = false) {
   return `${existing}<label>上传任务附件（可选，最多 5 个）<input type="file" name="attachments" accept=".pdf,.docx,.png,.jpg,.jpeg,.gif,.webp" multiple></label><p class="muted">支持 PDF、DOCX、PNG、JPG/JPEG、GIF、WEBP；单个不超过 10 MB。任务总计最多保留 5 个附件，也可直接粘贴截图。</p><p class="small attach-hint" role="status"></p>`;
 }
 
+function materialFields(task = {}) {
+  return `<fieldset class="linked-materials"><legend>关联工作资料</legend><p class="small">把已有规范放到任务里，成员可直接查看。</p><div class="material-picker">${(task.materials || []).map((item) => `<label class="check"><input type="checkbox" name="materialIds" value="${esc(item.id)}" checked>${esc(item.title)}</label>`).join('')}</div><button type="button" data-action="choose-materials">选择部门资料</button></fieldset>`;
+}
+export function showReview(item) {
+  modal(
+    '审核成果',
+    `<form data-form="review" data-id="${item.claimId}" data-submission="${item.submissionId}"><h3>${esc(item.taskTitle || S.detail?.title || '')}</h3><p>${esc(item.slotName || '')} · ${esc(item.nickname || item.name)} · 第 ${item.version} 版 · 累计 ${item.hours} 小时</p>${item.previousNote ? `<div class="notice">上次修改要求：${esc(item.previousNote)}</div>` : ''}<section class="review-preview"><h3>本次完成说明 / 修改说明</h3><p class="text">${esc(item.note || '未填写文字说明')}</p>${item.link ? `<a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">打开作品链接 ↗</a>` : ''}${attachmentList(item.attachments)}</section><label>审核结果<select name="decision"><option value="approved">验收通过</option><option value="revision">退回修改</option></select></label><div class="quick-review-notes">${['请补充事实来源', '请按规范调整排版', '请补充可编辑源文件'].map((note) => `<button type="button" data-action="review-phrase" data-note="${note}">${note}</button>`).join('')}</div><label>审核意见<textarea name="note" maxlength="2000" placeholder="退回时必须说明具体修改要求"></textarea></label><label class="check"><input type="checkbox" name="reviewNext" value="1" checked>处理后继续审核下一份</label>${formEnd('提交审核结果')}</form>`,
+    true,
+  );
+}
+export async function continueReview() {
+  S.reviews = await api('/api/reviews');
+  const next = S.reviews.find((item) => !S.reviewTask || item.taskId === S.reviewTask);
+  if (next) showReview(next);
+  else notify('待审核成果已全部处理');
+}
+
 function showCreate(source) {
   const deadline = dateTimeValue(Date.now() + 3 * 86400000),
     copied = source
@@ -61,7 +80,7 @@ function showCreate(source) {
     }));
   modal(
     source ? '复制任务并发布' : '发布新任务',
-    `<form data-form="create">${copied}${source ? `<input type="hidden" name="sourceTaskId" value="${esc(source.id)}">` : ''}<label>任务名称<input name="title" maxlength="80" required placeholder="例如：网络安全宣传周科普推送" value="${esc(source?.title || '')}"></label><label>任务说明与验收要求<textarea name="description" maxlength="6000" required placeholder="写清背景、交付格式、参考要求和注意事项…">${esc(source?.description || '')}</textarea></label><div class="split"><label>截止时间（北京时间）<input type="datetime-local" name="deadline" value="${deadline}" required></label><label>参考材料链接（可选）<input type="url" name="reference" maxlength="2000" placeholder="https://…" value="${esc(source?.reference || '')}"></label></div>${taskAttachmentFields(source, Boolean(source))}<section class="form-section"><h3>安排岗位</h3><div id="slots">${(slots?.length ? slots : [{}]).map(slotFields).join('')}</div><button type="button" data-action="add-slot">＋ 添加岗位</button></section>${formEnd('发布，开放认领')}</form>`,
+    `<form data-form="create">${copied}${source ? `<input type="hidden" name="sourceTaskId" value="${esc(source.id)}">` : ''}<label>任务名称<input name="title" maxlength="80" required placeholder="例如：网络安全宣传周科普推送" value="${esc(source?.title || '')}"></label><label>任务说明与验收要求<textarea name="description" maxlength="6000" required placeholder="写清背景、交付格式、参考要求和注意事项…">${esc(source?.description || '')}</textarea></label><div class="split"><label>截止时间（北京时间）<input type="datetime-local" name="deadline" value="${deadline}" required></label><label>参考材料链接（可选）<input type="url" name="reference" maxlength="2000" placeholder="https://…" value="${esc(source?.reference || '')}"></label></div>${taskAttachmentFields(source, Boolean(source))}${materialFields(source)}<section class="form-section"><h3>安排岗位</h3><div id="slots">${(slots?.length ? slots : [{}]).map(slotFields).join('')}</div><button type="button" data-action="add-slot">＋ 添加岗位</button></section>${formEnd('发布，开放认领')}</form>`,
     true,
   );
 }
@@ -70,14 +89,47 @@ function showEdit() {
   const task = S.detail;
   modal(
     '修改已发布任务',
-    `<form data-form="edit" data-id="${esc(task.id)}"><div class="notice">已结项任务不可修改；当前无人认领的岗位可以删除，已取消或退出的认领不占用岗位；所需人数不能少于当前已认领人数。</div><label>任务名称<input name="title" maxlength="80" required value="${esc(task.title)}"></label><label>任务说明与验收要求<textarea name="description" maxlength="6000" required>${esc(task.description)}</textarea></label><div class="split"><label>截止时间（北京时间）<input type="datetime-local" name="deadline" value="${dateTimeValue(task.deadline)}" required></label><label>参考材料链接（可选）<input type="url" name="reference" maxlength="2000" value="${esc(task.reference || '')}"></label></div>${taskAttachmentFields(task)}<section class="form-section"><h3>岗位与人数</h3><div id="slots">${task.slots.map(slotFields).join('')}</div><button type="button" data-action="add-slot">＋ 添加岗位</button></section>${formEnd('保存修改')}</form>`,
+    `<form data-form="edit" data-id="${esc(task.id)}"><div class="notice">已结项任务不可修改；当前无人认领的岗位可以删除，已取消或退出的认领不占用岗位；所需人数不能少于当前已认领人数。</div><label>任务名称<input name="title" maxlength="80" required value="${esc(task.title)}"></label><label>任务说明与验收要求<textarea name="description" maxlength="6000" required>${esc(task.description)}</textarea></label><div class="split"><label>截止时间（北京时间）<input type="datetime-local" name="deadline" value="${dateTimeValue(task.deadline)}" required></label><label>参考材料链接（可选）<input type="url" name="reference" maxlength="2000" value="${esc(task.reference || '')}"></label></div>${taskAttachmentFields(task)}${materialFields(task)}<section class="form-section"><h3>岗位与人数</h3><div id="slots">${task.slots.map(slotFields).join('')}</div><button type="button" data-action="add-slot">＋ 添加岗位</button></section>${formEnd('保存修改')}</form>`,
     true,
   );
 }
 
 export async function handleTaskAction(action, button) {
   if (action === 'task') {
-    location.hash = 'task/' + button.dataset.id;
+    location.hash = taskHash(button.dataset.id, button.dataset.claim, button.dataset.submission);
+    return true;
+  }
+  if (action === 'choose-materials') {
+    const form = button.closest('form');
+    const selected = new Set(
+      [...form.querySelectorAll('[name="materialIds"]:checked')].map((input) => input.value),
+    );
+    for (const id of form._restoredFields?.materialIds || []) selected.add(id);
+    const materials = await api('/api/materials');
+    form.querySelector('.material-picker').innerHTML =
+      materials
+        .map(
+          (item) =>
+            `<label class="check"><input type="checkbox" name="materialIds" value="${item.id}" ${selected.has(item.id) ? 'checked' : ''}>${esc(item.title)}${item.audience ? ` · ${esc(item.audience)}` : ''}</label>`,
+        )
+        .join('') || '<p class="small">暂无工作资料。</p>';
+    button.hidden = true;
+    saveDraft(form);
+    return true;
+  }
+  if (action === 'queue-review') {
+    const item = S.reviews.find((item) => item.claimId === button.dataset.id);
+    if (!item) throw Error('成果已更新，请刷新审核队列');
+    showReview(item);
+    return true;
+  }
+  if (action === 'review-phrase') {
+    const form = button.closest('form');
+    form.elements.decision.value = 'revision';
+    const field = form.elements.note;
+    field.value += (field.value ? '；' : '') + button.dataset.note;
+    field.required = true;
+    field.focus();
     return true;
   }
   if (action === 'filter') {
@@ -136,8 +188,8 @@ export async function handleTaskAction(action, button) {
     const claim = claimById(button.dataset.id),
       version = claim.submissions[0];
     modal(
-      '提交成果',
-      `<form data-form="submit" data-id="${claim.id}"><div class="notice">文字说明和附件可以同时提交，也可以只提交其中一种；至少提供一种。支持 PDF、DOCX、PNG、JPG/JPEG、GIF、WEBP，单个附件不超过 10 MB。</div><label>完成说明（可选）<textarea name="note" maxlength="4000" placeholder="完成内容、修改说明、需要关注的问题…">${esc(version?.note || '')}</textarea></label><label>作品链接（可选）<input type="url" name="link" maxlength="2000" placeholder="https://…" value="${esc(version?.link || '')}"></label><p class="muted">链接、文字和附件可以一起提交。请确保负责该任务的部长或副部长有权限打开链接；验收通过后，成果会向所有已审核成员公开。</p><label>附件（可选，最多 5 个，支持直接粘贴截图）<input type="file" name="attachments" accept=".pdf,.docx,.png,.jpg,.jpeg,.gif,.webp" multiple></label><p class="small attach-hint" role="status"></p><label>累计实际工时（包含修改）<input type="number" name="hours" min="0.1" max="200" step="0.1" required value="${version?.hours || ''}"></label>${formEnd('提交审核')}</form>`,
+      claim.status === 'revision' ? '修改并重新提交' : '提交成果',
+      `<form data-form="submit" data-id="${claim.id}">${claim.status === 'revision' && version?.review_note ? `<div class="review-note">修改要求：${esc(version.review_note)}</div>` : ''}${version?.attachments?.length ? '<p class="small">历史版本附件仍保留；本次成果的附件请重新选择。</p>' : ''}<div class="notice">文字说明和附件可以同时提交，也可以只提交其中一种；至少提供一种。支持 PDF、DOCX、PNG、JPG/JPEG、GIF、WEBP，单个附件不超过 10 MB。</div><label>完成说明（可选）<textarea name="note" maxlength="4000" placeholder="完成内容、修改说明、需要关注的问题…">${esc(version?.note || '')}</textarea></label><label>作品链接（可选）<input type="url" name="link" maxlength="2000" placeholder="https://…" value="${esc(version?.link || '')}"></label><p class="muted">链接、文字和附件可以一起提交。请确保负责该任务的部长或副部长有权限打开链接；验收通过后，成果会向所有已审核成员公开。</p><label>附件（可选，最多 5 个，支持直接粘贴截图）<input type="file" name="attachments" accept=".pdf,.docx,.png,.jpg,.jpeg,.gif,.webp" multiple></label><p class="small attach-hint" role="status"></p><label>累计实际工时（包含修改）<input type="number" name="hours" min="0.1" max="200" step="0.1" required value="${version?.hours || ''}"></label>${formEnd('提交审核')}</form>`,
     );
     return true;
   }
@@ -159,10 +211,18 @@ export async function handleTaskAction(action, button) {
   if (action === 'review') {
     const claim = claimById(button.dataset.id),
       version = claim.submissions[0];
-    modal(
-      '审核成果',
-      `<form data-form="review" data-id="${claim.id}" data-submission="${version.id}"><p><strong>${esc(claim.name)}</strong> · 第 ${version.version} 版</p>${version.link ? `<a href="${esc(version.link)}" target="_blank" rel="noopener noreferrer">打开作品链接 ↗</a>` : ''}${version.attachments?.length ? attachmentList(version.attachments) : ''}<label>审核结果<select name="decision"><option value="approved">验收通过</option><option value="revision">退回修改</option></select></label><label>审核意见<textarea name="note" maxlength="2000" placeholder="退回时必须说明具体修改要求"></textarea></label>${formEnd('提交审核结果')}</form>`,
-    );
+    const slot = S.detail.slots.find((slot) => slot.claims.some((item) => item.id === claim.id));
+    showReview({
+      ...version,
+      claimId: claim.id,
+      submissionId: version.id,
+      name: claim.name,
+      nickname: claim.nickname,
+      slotName: slot?.name,
+      taskTitle: S.detail.title,
+      previousNote: claim.submissions.slice(1).find((item) => item.decision === 'revision')
+        ?.review_note,
+    });
     return true;
   }
   return false;
@@ -171,6 +231,9 @@ export async function handleTaskAction(action, button) {
 export async function submitTaskForm(type, form, data) {
   if (type === 'create' || type === 'edit') {
     data.deadline = data.deadline + ':00+08:00';
+    data.materialIds = [...form.querySelectorAll('[name="materialIds"]:checked')].map(
+      (input) => input.value,
+    );
     delete data.attachments;
     delete data.removeAttachments;
     delete data.reuseAttachments;
@@ -197,21 +260,17 @@ export async function submitTaskForm(type, form, data) {
     }));
     if (fileInput?.files?.length) {
       data.slots = JSON.stringify(data.slots);
+      if (!data.materialIds.length) data.materialIds = '';
       data = formDataWithFiles(data, [...fileInput.files]);
     }
     const result =
       type === 'create'
-        ? await api(
-            '/api/tasks',
-            'POST',
-            data,
-            data instanceof FormData ? uploadOptions(form) : undefined,
-          )
+        ? await api('/api/tasks', 'POST', data, uploadOptions(form))
         : await api(
             '/api/tasks/' + encodeURIComponent(form.dataset.id),
             'PUT',
             data,
-            data instanceof FormData ? uploadOptions(form) : undefined,
+            uploadOptions(form),
           );
     return { result, message: messages[type] };
   }
@@ -240,7 +299,7 @@ export async function submitTaskForm(type, form, data) {
       '/api/claims/' + form.dataset.id + '/' + action,
       'POST',
       data,
-      data instanceof FormData ? uploadOptions(form) : undefined,
+      uploadOptions(form),
     );
     return { result, message: messages[type] || '已保存' };
   }

@@ -303,7 +303,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     },
   ];
   renderList();
-  assert.match(nodes.get('#main').innerHTML, /待认领任务<\/div><div class="value">1<\/div>/);
+  assert.match(nodes.get('#main').innerHTML, /待认领任务<\/span><strong class="value">1<\/strong>/);
   assert.doesNotMatch(nodes.get('#cards').innerHTML, /已撤回任务/);
   assert.match(nodes.get('#cards').innerHTML, /task-card task-card-available/);
   assert.match(nodes.get('#cards').innerHTML, /可立即认领/);

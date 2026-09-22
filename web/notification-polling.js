@@ -5,16 +5,19 @@ let timer = null;
 let refreshing = false;
 
 function renderUnread() {
-  const badge = document.querySelector('.nav-count');
-  if (!badge) return;
-  badge.textContent = String(S.notificationUnread || 0);
-  badge.hidden = !S.notificationUnread;
-  const button = badge.closest('[data-view="notifications"]');
-  if (button)
-    button.setAttribute(
-      'aria-label',
-      `通知${S.notificationUnread ? `，${S.notificationUnread} 条未读` : ''}`,
-    );
+  const badges = document.querySelectorAll
+    ? document.querySelectorAll('.nav-count')
+    : [document.querySelector('.nav-count')].filter(Boolean);
+  for (const badge of badges) {
+    badge.textContent = String(S.notificationUnread || 0);
+    badge.hidden = !S.notificationUnread;
+    const button = badge.closest('[data-view="notifications"]');
+    if (button)
+      button.setAttribute(
+        'aria-label',
+        `通知${S.notificationUnread ? `，${S.notificationUnread} 条未读` : ''}`,
+      );
+  }
 }
 
 export async function refreshNotificationSummary() {
