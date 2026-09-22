@@ -2,8 +2,6 @@ import { api, apiStream } from '../api.js';
 import {
   browserModel,
   clearBrowserModel,
-  saveBrowserModel,
-  withBrowserModel,
   testBrowserModel,
   relayBrowserModel,
 } from '../browser-model.js';
@@ -143,7 +141,7 @@ function assistantWorkspaceMarkup() {
   const sendButton = pending
     ? '<button class="danger assistant-stop" type="button" data-action="assistant-stop">停止生成</button>'
     : `<button class="primary" type="submit" ${settings?.source === 'none' ? 'disabled' : ''}>发送</button>`;
-  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">宣</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${conversations.length ? conversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${entryContext?.taskId ? `<div class="assistant-task-context">当前关联任务：<button data-action="assistant-navigate" data-hash="#task/${entryContext.taskId}">${esc(S.detail?.id === entryContext.taskId ? S.detail.title : '查看任务')}</button></div>` : ''}${configurationNotice}<div class="assistant-conversation assistant-page-conversation" role="log" aria-live="polite">${conversation}${pendingMessage}</div><button type="button" id="assistant-latest" class="assistant-latest" data-action="assistant-latest" hidden>查看最新回答 ↓</button><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="输入问题，按发送与小宣对话" required ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(lastFailedQuestion)}</textarea>${sendButton}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div><p class="assistant-privacy-note">只向模型发送你允许的对话和协作台数据；${settings?.source === 'browser' ? '模型请求从本机浏览器发出，Key 仅保留在当前标签页；对话仍保存在协作台。' : '模型请求由服务器发出，个人 Key 在服务端加密保存。'}</p></form></main></div>`;
+  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">宣</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${conversations.length ? conversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${entryContext?.taskId ? `<div class="assistant-task-context">当前关联任务：<button data-action="assistant-navigate" data-hash="#task/${entryContext.taskId}">${esc(S.detail?.id === entryContext.taskId ? S.detail.title : '查看任务')}</button></div>` : ''}${configurationNotice}<div class="assistant-conversation assistant-page-conversation" role="log" aria-live="polite">${conversation}${pendingMessage}</div><button type="button" id="assistant-latest" class="assistant-latest" data-action="assistant-latest" hidden>查看最新回答 ↓</button><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="输入问题，按发送与小宣对话" required ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(lastFailedQuestion)}</textarea>${sendButton}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div><p class="assistant-privacy-note">只向模型发送你允许的对话和协作台数据；${settings?.source === 'browser' ? '模型请求从本机浏览器发出，配置跟随账号同步，Key 在服务器加密保存；对话仍保存在协作台。' : '模型请求由服务器发出，个人 Key 在服务端加密保存。'}</p></form></main></div>`;
 }
 
 function renderAssistantWorkspace() {
@@ -191,7 +189,8 @@ export async function openAssistantWorkspace() {
       api('/api/assistant/settings'),
     ]);
     conversations = conversationResult.conversations || [];
-    settings = withBrowserModel(settingsResult, S.me.id);
+    settings = settingsResult;
+    clearBrowserModel(S.me.id);
     await ensureConversation();
     lastError = '';
   } catch (error) {
@@ -219,7 +218,7 @@ function settingsForm() {
     shareHistory: true,
   };
   const providerNotice = local
-    ? '本机直连已启用，Key 留空可保留当前标签页中的配置。'
+    ? '本机直连已按账号保存，换设备登录也可使用；Key 留空保留已有配置。'
     : personal
       ? '当前使用个人模型配置，不受站内 token 额度限制。API Key 留空表示不更换。'
       : shared
@@ -230,7 +229,7 @@ function settingsForm() {
     : shared
       ? 'placeholder="可选；留空继续使用共享模型"'
       : 'placeholder="请输入你的 API Key" required';
-  return `<form data-form="assistant-settings"><label>请求方式<select name="transport"><option value="browser" ${local || settings?.source === 'none' ? 'selected' : ''}>本机校园网直连（使用当前电脑或手机的网络）</option><option value="server" ${!local && settings?.source !== 'none' ? 'selected' : ''}>服务器请求（原有方式）</option></select></label><div class="notice">本机直连：Key 只保存在当前浏览器标签页，退出登录会清除，不会交给协作台服务器；设备须连接校园网，API 须允许浏览器跨域。服务器请求：Key 在服务器加密保存，请求使用服务器网络。两种模式均保留服务器上的对话记录，保存时测试连接。</div><p class="small">${providerNotice}</p><label>API Key<input type="password" name="apiKey" maxlength="1000" autocomplete="new-password" ${apiKeyField}></label><label>请求地址<input type="url" name="baseUrl" maxlength="500" required value="${esc(settings?.baseUrl || 'https://api.llm.ustc.edu.cn/v1')}" placeholder="https://api.example.com/v1"></label><label>模型名称<input name="model" maxlength="120" required value="${esc(settings?.model || 'deepseek-flash')}" placeholder="deepseek-flash"></label><p class="muted">请填写模型服务的 HTTPS API 根地址。服务器模式不允许内网地址，本机模式不提供失败后的服务器回退。系统会自动追加 <code>/chat/completions</code>。</p><section class="form-section"><h3>回答偏好</h3><label>回答详细程度<select name="answerStyle"><option value="concise" ${preferences.answerStyle === 'concise' ? 'selected' : ''}>简洁</option><option value="balanced" ${preferences.answerStyle === 'balanced' ? 'selected' : ''}>均衡</option><option value="detailed" ${preferences.answerStyle === 'detailed' ? 'selected' : ''}>详细（最多 3200 tokens）</option></select></label><label>个人表达偏好（可选）<textarea name="customInstructions" maxlength="500" placeholder="例如：先给结论，再解释原因；活动通知使用正式语气。">${esc(preferences.customInstructions || '')}</textarea></label></section><section class="form-section"><h3>允许发送给模型的数据</h3><input type="hidden" name="shareMaterials" value="false"><label class="check"><input type="checkbox" name="shareMaterials" ${preferences.shareMaterials ? 'checked' : ''}> 检索到的工作资料与附件摘录</label><input type="hidden" name="shareLiveData" value="false"><label class="check"><input type="checkbox" name="shareLiveData" ${preferences.shareLiveData ? 'checked' : ''}> 当前账号有权查看的实时任务数据</label><input type="hidden" name="shareHistory" value="false"><label class="check"><input type="checkbox" name="shareHistory" ${preferences.shareHistory ? 'checked' : ''}> 本对话历史和较早对话摘要</label></section>${formEnd('保存并测试连接')}${settings?.canManageUsage ? '<div class="row wrap"><button type="button" data-action="assistant-quality">查看质量概况</button><button type="button" data-action="assistant-reindex-materials">重新建立资料索引</button></div>' : ''}${personal ? `<button type="button" class="danger assistant-remove-settings" data-action="assistant-remove-settings">${local ? '清除本机配置，恢复服务器模式' : '删除服务器个人配置'}</button>` : ''}</form>`;
+  return `<form data-form="assistant-settings"><label>请求方式<select name="transport"><option value="browser" ${local || settings?.source === 'none' ? 'selected' : ''}>本机校园网直连（使用当前电脑或手机的网络）</option><option value="server" ${!local && settings?.source !== 'none' ? 'selected' : ''}>服务器请求（原有方式）</option></select></label><div class="notice">本机直连：配置按账号同步，Key 在服务器加密保存，仅向当前登录的本人账号提供；退出登录不会删除账号配置；设备须连接校园网，API 须允许浏览器跨域。服务器请求：Key 在服务器加密保存，请求使用服务器网络。两种模式均保留服务器上的对话记录，保存时测试连接。</div><p class="small">${providerNotice}</p><label>API Key<input type="password" name="apiKey" maxlength="1000" autocomplete="new-password" ${apiKeyField}></label><label>请求地址<input type="url" name="baseUrl" maxlength="500" required value="${esc(settings?.baseUrl || 'https://api.llm.ustc.edu.cn/v1')}" placeholder="https://api.example.com/v1"></label><label>模型名称<input name="model" maxlength="120" required value="${esc(settings?.model || 'deepseek-flash')}" placeholder="deepseek-flash"></label><p class="muted">请填写模型服务的 HTTPS API 根地址。服务器模式不允许内网地址，本机模式不提供失败后的服务器回退。系统会自动追加 <code>/chat/completions</code>。</p><section class="form-section"><h3>回答偏好</h3><label>回答详细程度<select name="answerStyle"><option value="concise" ${preferences.answerStyle === 'concise' ? 'selected' : ''}>简洁</option><option value="balanced" ${preferences.answerStyle === 'balanced' ? 'selected' : ''}>均衡</option><option value="detailed" ${preferences.answerStyle === 'detailed' ? 'selected' : ''}>详细（最多 3200 tokens）</option></select></label><label>个人表达偏好（可选）<textarea name="customInstructions" maxlength="500" placeholder="例如：先给结论，再解释原因；活动通知使用正式语气。">${esc(preferences.customInstructions || '')}</textarea></label></section><section class="form-section"><h3>允许发送给模型的数据</h3><input type="hidden" name="shareMaterials" value="false"><label class="check"><input type="checkbox" name="shareMaterials" ${preferences.shareMaterials ? 'checked' : ''}> 检索到的工作资料与附件摘录</label><input type="hidden" name="shareLiveData" value="false"><label class="check"><input type="checkbox" name="shareLiveData" ${preferences.shareLiveData ? 'checked' : ''}> 当前账号有权查看的实时任务数据</label><input type="hidden" name="shareHistory" value="false"><label class="check"><input type="checkbox" name="shareHistory" ${preferences.shareHistory ? 'checked' : ''}> 本对话历史和较早对话摘要</label></section>${formEnd('保存并测试连接')}${settings?.canManageUsage ? '<div class="row wrap"><button type="button" data-action="assistant-quality">查看质量概况</button><button type="button" data-action="assistant-reindex-materials">重新建立资料索引</button></div>' : ''}${personal ? `<button type="button" class="danger assistant-remove-settings" data-action="assistant-remove-settings">${local ? '删除账号直连配置' : '删除服务器个人配置'}</button>` : ''}${!local && settings?.hasBrowserConfig ? '<button type="button" class="danger assistant-remove-settings" data-action="assistant-remove-browser-settings">删除账号中停用的直连配置</button>' : ''}</form>`;
 }
 
 export function resetAssistant() {
@@ -333,13 +332,12 @@ export async function handleAssistantAction(action, button) {
     modal('小宣模型设置', settingsForm(), true);
     return true;
   }
-  if (action === 'assistant-remove-settings') {
-    if (settings?.source === 'browser') {
-      clearBrowserModel(S.me.id);
-      settings = await api('/api/assistant/settings');
-      $('#dialog')?.close();
-      notify('本机配置已清除，已恢复服务器模式');
-      renderAssistantWorkspace();
+  if (action === 'assistant-remove-settings' || action === 'assistant-remove-browser-settings') {
+    if (settings?.source === 'browser' || action === 'assistant-remove-browser-settings') {
+      modal(
+        '删除账号直连配置',
+        `<form data-form="assistant-browser-settings-delete"><div class="notice">将删除当前账号在所有设备共用的直连 Key、地址和模型设置，并恢复原有服务器模式。历史对话不会删除；已发出的模型请求不受影响。</div>${formEnd('确认删除配置')}</form>`,
+      );
       return true;
     }
     modal(
@@ -433,10 +431,10 @@ async function submitQuestion(data) {
   streamingAnswer = '';
   streamingStatus = '正在连接模型…';
   const request = new AbortController();
-  const localConfig = settings?.source === 'browser' ? browserModel(S.me.id) : null;
   currentRequest = request;
   renderAssistantWorkspace();
   try {
+    const localConfig = settings?.source === 'browser' ? await browserModel(request.signal) : null;
     const result = await apiStream(
       '/api/assistant/chat',
       {
@@ -444,7 +442,7 @@ async function submitQuestion(data) {
         conversationId: activeConversation.id,
         context: entryContext || { view: 'assistant' },
         stream: true,
-        ...(localConfig ? { transport: 'browser', browserModel: localConfig.model } : {}),
+        ...(localConfig ? { transport: 'browser', browserRevision: localConfig.revision } : {}),
       },
       (event) => {
         if (event.type === 'browser-provider-request') {
@@ -524,31 +522,16 @@ export async function submitAssistantForm(form, data) {
         : {}),
     };
     const localMode = data.transport === 'browser';
-    let localConfig;
-    if (localMode) {
-      localConfig = saveBrowserModel(S.me.id, data, settings?.browserOrigins);
-      // Explicit allowlist: the personal Key and provider address never enter the workspace request.
-      settings = withBrowserModel(
-        await api('/api/assistant/settings', 'PUT', {
-          preferencesOnly: true,
-          answerStyle: payload.answerStyle,
-          customInstructions: payload.customInstructions,
-          shareMaterials: payload.shareMaterials,
-          shareLiveData: payload.shareLiveData,
-          shareHistory: payload.shareHistory,
-        }),
-        S.me.id,
-      );
-    } else {
-      if (settings?.source === 'browser' && !String(data.apiKey || '').trim())
-        throw Error('切换到服务器模式时，请重新填写要交给服务器保存的 Key');
-      settings = await api('/api/assistant/settings', 'PUT', payload);
-      clearBrowserModel(S.me.id);
-    }
+    if (!localMode && settings?.source === 'browser' && !String(data.apiKey || '').trim())
+      throw Error('切换到服务器模式时，请重新填写用于服务器请求的 Key');
+    settings = await api('/api/assistant/settings', 'PUT', payload);
+    clearBrowserModel(S.me.id);
+    const keyInput = form.querySelector?.('[name="apiKey"]');
+    if (keyInput) keyInput.value = '';
     let connection;
     try {
       connection = localMode
-        ? await testBrowserModel(localConfig)
+        ? await testBrowserModel(await browserModel())
         : await api('/api/assistant/settings/test', 'POST', {});
     } catch (error) {
       throw Error(`设置已保存，但连接测试失败：${error.message}`);
@@ -558,8 +541,15 @@ export async function submitAssistantForm(form, data) {
     renderAssistantWorkspace();
     return;
   }
-  if (type === 'assistant-settings-delete') {
-    settings = await api('/api/assistant/settings', 'DELETE', {});
+  if (type === 'assistant-settings-delete' || type === 'assistant-browser-settings-delete') {
+    settings = await api(
+      type === 'assistant-browser-settings-delete'
+        ? '/api/assistant/browser-settings'
+        : '/api/assistant/settings',
+      'DELETE',
+      {},
+    );
+    clearBrowserModel(S.me.id);
     $('#dialog')?.close();
     notify('个人模型设置已删除');
     renderAssistantWorkspace();

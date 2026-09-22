@@ -1,6 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { createBrowserRelay } from '../assistant-browser-relay.mjs';
-import { encryptAssistantApiKey } from '../assistant-credentials.mjs';
+import { encryptAssistantApiKey, decryptAssistantApiKey } from '../assistant-credentials.mjs';
 import {
   assistantInstructions,
   knowledgeSources,
@@ -154,22 +154,57 @@ export function createAssistantRoutes({
     });
   materialIndexJobs?.schedule();
 
+  const browserFor = (userId) =>
+    get('SELECT * FROM assistant_browser_settings WHERE user_id=?', userId);
+  function browserBase(value) {
+    const base = str(value, '请求地址', 500).replace(/\/+$/, '');
+    let url;
+    try {
+      url = new URL(base);
+    } catch {
+      fail(400, '请求地址无效');
+    }
+    if (
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      !browserOrigins.includes(url.origin)
+    )
+      fail(400, '该 HTTPS 模型地址尚未获准本机直连，请联系部长检查浏览器连接白名单');
+    return base;
+  }
+
   function publicSettings(user) {
     const personal = get('SELECT * FROM assistant_provider_settings WHERE user_id=?', user.id);
-    const source = personal ? 'personal' : sharedProviderEnabled ? 'server' : 'none';
+    const browser = browserFor(user.id);
+    const activeBrowser = browser?.enabled ? browser : null;
+    const source = activeBrowser
+      ? 'browser'
+      : personal
+        ? 'personal'
+        : sharedProviderEnabled
+          ? 'server'
+          : 'none';
     return {
       hasPersonalConfig: Boolean(personal),
-      hasApiKey: Boolean(personal?.api_key_ciphertext),
+      hasApiKey: Boolean(activeBrowser?.api_key_ciphertext || personal?.api_key_ciphertext),
+      hasBrowserConfig: Boolean(browser),
       hasSharedConfig: sharedProviderEnabled,
       browserOrigins,
-      baseUrl: personal?.base_url || baseUrl || 'https://api.llm.ustc.edu.cn/v1',
-      model: personal?.model || model || 'deepseek-flash',
+      baseUrl:
+        activeBrowser?.base_url ||
+        personal?.base_url ||
+        baseUrl ||
+        'https://api.llm.ustc.edu.cn/v1',
+      model: activeBrowser?.model || personal?.model || model || 'deepseek-flash',
       source,
-      updatedAt: personal?.updated_at || null,
+      updatedAt: activeBrowser?.updated_at || personal?.updated_at || null,
       preferences: preferencesFor(user.id),
       personalUsage: personalUsageFor(user.id),
       usage:
-        source === 'personal'
+        source === 'personal' || source === 'browser'
           ? personalUsageFor(user.id)
           : source === 'server'
             ? sharedUsageForToday()
@@ -184,25 +219,61 @@ export function createAssistantRoutes({
   }
 
   return async function assistant({ path, method, req, res, user }) {
+    if (path === '/api/assistant/browser-credentials' && method === 'POST') {
+      await body(req, 1024);
+      const config = browserFor(user.id);
+      if (!config?.enabled) fail(409, '账号的直连配置已停用或删除，请刷新模型设置');
+      const baseUrl = browserBase(config.base_url);
+      let apiKey;
+      try {
+        apiKey = decryptAssistantApiKey(config.api_key_ciphertext, credentialKey);
+      } catch {
+        fail(503, '直连 Key 无法解密，请重新保存配置或联系管理员');
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      return { baseUrl, model: config.model, apiKey, revision: config.revision };
+    }
+    if (path === '/api/assistant/browser-settings' && method === 'DELETE') {
+      run('DELETE FROM assistant_browser_settings WHERE user_id=?', user.id);
+      return publicSettings(user);
+    }
     const browserResponse = path.match(/^\/api\/assistant\/browser-response\/([a-f0-9-]{36})$/i);
     if (browserResponse && method === 'POST')
       return browserRelay.receive(user.id, browserResponse[1], await body(req, 96 * 1024));
     if (path === '/api/assistant/settings' && method === 'GET') return publicSettings(user);
     if (path === '/api/assistant/settings' && method === 'PUT') {
       const input = await body(req, 8 * 1024);
-      const current = get('SELECT * FROM assistant_provider_settings WHERE user_id=?', user.id);
+      if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
+        fail(400, '请求方式无效');
+      const browserMode = input.transport === 'browser';
+      const current = browserMode
+        ? browserFor(user.id)
+        : get('SELECT * FROM assistant_provider_settings WHERE user_id=?', user.id);
       const currentPreferences = preferencesFor(user.id);
       const preferencesOnly = input.preferencesOnly === true;
       const suppliedApiKey =
         typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : '';
       if (suppliedApiKey && suppliedApiKey.length > 1000) fail(400, 'API Key 不能超过 1000 个字符');
-      if (preferencesOnly && suppliedApiKey) fail(400, '本机模式不应向服务器提交 API Key');
+      if (preferencesOnly && suppliedApiKey) fail(400, '仅更新偏好时不能提交 API Key');
+      if (
+        !preferencesOnly &&
+        !browserMode &&
+        input.transport === undefined &&
+        browserFor(user.id)?.enabled
+      )
+        fail(409, '账号已启用本机直连，请刷新后明确选择请求方式');
       const savingPersonalProvider = !preferencesOnly && Boolean(current || suppliedApiKey);
-      if (!preferencesOnly && !savingPersonalProvider && !sharedProviderEnabled)
+      if (!preferencesOnly && !savingPersonalProvider && (browserMode || !sharedProviderEnabled))
         fail(400, '当前没有可用的共享模型，请填写 API Key');
-      const nextBaseUrl = savingPersonalProvider ? str(input.baseUrl, '请求地址', 500) : baseUrl;
+      const nextBaseUrl = savingPersonalProvider
+        ? str(input.baseUrl, '请求地址', 500).replace(/\/+$/, '')
+        : baseUrl;
       const nextModel = savingPersonalProvider ? str(input.model, '模型名称', 120) : model;
-      if (savingPersonalProvider) {
+      if (savingPersonalProvider && browserMode) {
+        browserBase(nextBaseUrl);
+        if (!suppliedApiKey && current?.base_url !== nextBaseUrl)
+          fail(400, '更换直连地址时请重新填写 API Key');
+      } else if (savingPersonalProvider) {
         const endpoint = providerEndpoint(nextBaseUrl);
         await assertPublicProvider(endpoint, dnsLookup, allowedProviderHosts);
       }
@@ -224,7 +295,26 @@ export function createAssistantRoutes({
         true,
       );
       transaction(db, () => {
-        if (savingPersonalProvider)
+        if (savingPersonalProvider && browserMode)
+          run(
+            `INSERT INTO assistant_browser_settings (user_id,api_key_ciphertext,base_url,model,enabled,revision,updated_at)
+            VALUES (?,?,?,?,1,?,?) ON CONFLICT(user_id) DO UPDATE SET
+            api_key_ciphertext=excluded.api_key_ciphertext,base_url=excluded.base_url,model=excluded.model,
+            enabled=1,revision=excluded.revision,updated_at=excluded.updated_at`,
+            user.id,
+            encrypted,
+            nextBaseUrl,
+            nextModel,
+            id(),
+            updatedAt,
+          );
+        if (!preferencesOnly && !browserMode)
+          run(
+            'UPDATE assistant_browser_settings SET enabled=0,revision=? WHERE user_id=?',
+            id(),
+            user.id,
+          );
+        if (savingPersonalProvider && !browserMode)
           run(
             `INSERT INTO assistant_provider_settings
               (user_id,api_key_ciphertext,base_url,model,updated_at) VALUES (?,?,?,?,?)
@@ -260,6 +350,7 @@ export function createAssistantRoutes({
       return publicSettings(user);
     }
     if (path === '/api/assistant/settings/test' && method === 'POST') {
+      if (browserFor(user.id)?.enabled) fail(409, '账号已启用本机直连，请在当前设备测试连接');
       const provider = providerFor(user.id);
       if (provider.personal)
         await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
@@ -410,8 +501,13 @@ export function createAssistantRoutes({
     if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
       fail(400, '请求方式无效');
     if (browserProvider && !streaming) fail(400, '本机直连需要流式连接');
-    if (browserProvider && input.apiKey !== undefined)
-      fail(400, '本机模式不应向服务器提交 API Key');
+    if (browserProvider && input.apiKey !== undefined) fail(400, '对话请求不能包含 API Key');
+    const browserConfig = browserFor(user.id);
+    if (browserProvider) {
+      if (!browserConfig?.enabled || input.browserRevision !== browserConfig.revision)
+        fail(409, '账号的直连配置已变更，请重新发送问题');
+      browserBase(browserConfig.base_url);
+    } else if (browserConfig?.enabled) fail(409, '账号已启用本机直连，请刷新页面后重试');
     if (input.history !== undefined) historyFrom(input.history);
     const conversation = input.conversationId
       ? conversationFor(user.id, input.conversationId)
@@ -424,7 +520,7 @@ export function createAssistantRoutes({
     );
     const pageContext = pageContextFrom(input.context);
     const provider = browserProvider
-      ? { model: str(input.browserModel, '模型名称', 120), personal: true, source: 'personal' }
+      ? { model: browserConfig.model, personal: true, source: 'personal' }
       : providerFor(user.id);
     if (provider.personal && !browserProvider)
       await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);

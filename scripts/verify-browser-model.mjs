@@ -40,9 +40,14 @@ try {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('request', (request) => {
-    if (request.url().startsWith(base)) workspaceBodies.push(request.postData() || '');
+    if (request.url().startsWith(base))
+      workspaceBodies.push({
+        path: new URL(request.url()).pathname,
+        method: request.method(),
+        body: request.postData() || '',
+      });
   });
-  await page.route('https://campus-model.example.test/**', async (route) => {
+  const mockProvider = async (route) => {
     providerRequests++;
     assert.equal(route.request().headers().authorization, `Bearer ${browserKey}`);
     if (blocked) return route.abort('failed');
@@ -82,7 +87,8 @@ try {
         ? `data: ${JSON.stringify({ choices: [{ delta: { content: answer } }] })}\n\ndata: [DONE]\n\n`
         : JSON.stringify(response),
     });
-  });
+  };
+  await page.route('https://campus-model.example.test/**', mockProvider);
   await page.goto(base);
   await page.locator('[data-account="member-b"]').click();
   await page.locator('[data-action="assistant-open"]').first().click();
@@ -105,7 +111,12 @@ try {
   assert.equal(serverRequests, 0);
   assert.ok(providerRequests >= 2);
   assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM assistant_provider_settings').get().n, 0);
-  assert.ok(workspaceBodies.every((body) => !body.includes(browserKey)));
+  assert.ok(
+    workspaceBodies.every(
+      ({ path, method, body }) =>
+        (path === '/api/assistant/settings' && method === 'PUT') || !body.includes(browserKey),
+    ),
+  );
   await page.locator('#assistant-question').fill('当前协作台有什么值得关注的事情？');
   await page.locator('.assistant-form [type="submit"]').click();
   await page.waitForFunction(() => document.querySelectorAll('.copy-answer').length === 2);
@@ -115,6 +126,36 @@ try {
   assert.ok(
     (await page.locator('.assistant-provider-summary').textContent()).includes('本机校园网直连'),
   );
+  const stored = app.db
+    .prepare('SELECT * FROM assistant_browser_settings WHERE user_id=?')
+    .get('member-b');
+  assert.ok(stored && !stored.api_key_ciphertext.includes(browserKey));
+  assert.equal(
+    await page.evaluate(() =>
+      JSON.stringify({ ...localStorage, ...sessionStorage }).includes('browser-only-fixture'),
+    ),
+    false,
+  );
+  // An independent context represents another device: no shared cookies or storage.
+  const secondContext = await browser.newContext();
+  const second = await secondContext.newPage();
+  await second.route('https://campus-model.example.test/**', mockProvider);
+  await second.goto(base);
+  await second.locator('[data-account="member-b"]').click();
+  await second.locator('[data-action="assistant-open"]').first().click();
+  await second.locator('#assistant-question').waitFor();
+  assert.ok(
+    (await second.locator('.assistant-provider-summary').textContent()).includes('本机校园网直连'),
+  );
+  await second.locator('#assistant-question').fill('请写一句问候');
+  await second.locator('.assistant-form [type="submit"]').click();
+  await second.locator('.copy-answer').last().waitFor();
+  await second.waitForFunction(() => !document.querySelector('[data-action="assistant-stop"]'));
+  assert.ok(
+    (await second.locator('.assistant-conversation').textContent()).includes('从本机浏览器发出'),
+  );
+  assert.equal(serverRequests, 0);
+  await secondContext.close();
   blocked = true;
   await page.locator('#assistant-question').fill('请写一个校园故事');
   await page.locator('.assistant-form [type="submit"]').click();
@@ -129,7 +170,12 @@ try {
   await page.locator('.assistant-form .form-error').filter({ hasText: '已停止生成' }).waitFor();
   await pausedRoute.abort().catch(() => {});
   assert.equal(serverRequests, 0);
-  assert.ok(workspaceBodies.every((body) => !body.includes(browserKey)));
+  assert.ok(
+    workspaceBodies.every(
+      ({ path, method, body }) =>
+        (path === '/api/assistant/settings' && method === 'PUT') || !body.includes(browserKey),
+    ),
+  );
   await page.locator('[data-action="assistant-back"]').click();
   await page.locator('[data-action="nav"][data-view="account"]').click();
   await page.locator('[data-action="logout"]').click();
@@ -142,6 +188,18 @@ try {
     ),
     0,
   );
+  pauseProvider = false;
+  await page.locator('[data-account="member-b"]').click();
+  await page.locator('[data-action="assistant-open"]').first().click();
+  await page.locator('#assistant-question').waitFor();
+  assert.ok(
+    (await page.locator('.assistant-provider-summary').textContent()).includes('本机校园网直连'),
+  );
+  await page.locator('[data-action="assistant-settings"]').first().click();
+  await page.locator('[data-action="assistant-remove-settings"]').click();
+  await page.locator('#dialog [type="submit"]').click();
+  await page.waitForFunction(() => !document.querySelector('#dialog').open);
+  assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM assistant_browser_settings').get().n, 0);
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify(
@@ -151,14 +209,17 @@ try {
         serverRequests,
         checks: [
           'browser-origin-provider-call',
-          'no-key-in-workspace-requests',
-          'no-server-key-storage',
+          'key-only-in-explicit-settings-save',
+          'encrypted-account-key-storage',
+          'cross-device-account-sync',
+          'no-key-in-browser-storage',
+          'account-config-delete',
           'streaming-answer',
           'same-tab-reload',
           'cors-failure-no-fallback',
           'browser-tool-round',
           'cancel-pending-provider',
-          'logout-clears-key',
+          'logout-retains-account-config',
         ],
       },
       null,

@@ -71,6 +71,7 @@ test('browser chat works without any server model credentials or outbound provid
   const app = createApp({
     demo: true,
     database: ':memory:',
+    assistantCredentialKey: 'browser-test-encryption-key-32-chars',
     llmFetch: async () => {
       outbound++;
       throw Error('Server provider request forbidden');
@@ -97,7 +98,13 @@ test('browser chat works without any server model credentials or outbound provid
   const prefs = await fetch(base + '/api/assistant/settings', {
     method: 'PUT',
     headers,
-    body: JSON.stringify({ preferencesOnly: true, shareHistory: false }),
+    body: JSON.stringify({
+      transport: 'browser',
+      apiKey: 'fixture-key',
+      baseUrl: 'https://api.llm.ustc.edu.cn/v1',
+      model: 'test',
+      shareHistory: false,
+    }),
   });
   assert.equal(prefs.status, 200);
   assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM assistant_provider_settings').get().n, 0);
@@ -107,7 +114,8 @@ test('browser chat works without any server model credentials or outbound provid
     body: JSON.stringify({
       question: '我有哪些待办？',
       transport: 'browser',
-      browserModel: 'test',
+      browserRevision: app.db.prepare('SELECT revision FROM assistant_browser_settings').get()
+        .revision,
       stream: true,
     }),
   });

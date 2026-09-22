@@ -1,65 +1,15 @@
 import { api } from './api.js';
 
-const prefix = 'publicity.browser-model.';
-const cache = new Map();
-export function browserModel(userId) {
-  if (!userId) return null;
-  if (cache.has(userId)) return cache.get(userId);
-  try {
-    const value = JSON.parse(sessionStorage.getItem(prefix + userId) || 'null');
-    if (value) cache.set(userId, value);
-    return value;
-  } catch {
-    return null;
-  }
+// Credentials are fetched for one request and never persisted in browser storage.
+export async function browserModel(signal) {
+  return api('/api/assistant/browser-credentials', 'POST', {}, { signal });
 }
 export function clearBrowserModel(userId) {
-  cache.delete(userId);
   try {
-    sessionStorage.removeItem(prefix + userId);
+    sessionStorage.removeItem('publicity.browser-model.' + userId);
   } catch {
-    /* Memory-only sessions are supported. */
+    /* Legacy storage may be disabled. */
   }
-}
-export function saveBrowserModel(userId, input, allowedOrigins) {
-  const previous = browserModel(userId);
-  const baseUrl = String(input.baseUrl || '')
-    .trim()
-    .replace(/\/+$/, '');
-  const model = String(input.model || '').trim();
-  if (!model || model.length > 120) throw Error('请填写有效的模型名称');
-  const apiKey =
-    String(input.apiKey || '').trim() || (previous?.baseUrl === baseUrl ? previous.apiKey : '');
-  if (!apiKey || apiKey.length > 1000)
-    throw Error('请填写本机使用的个人 API Key；切换请求地址时需要重新填写');
-  const endpoint = endpointFor(baseUrl);
-  if (!allowedOrigins?.includes(endpoint.origin))
-    throw Error('该模型地址尚未获准本机直连，请联系部长将其加入浏览器连接白名单');
-  const config = { baseUrl, model, apiKey };
-  cache.set(userId, config);
-  try {
-    sessionStorage.setItem(prefix + userId, JSON.stringify(config));
-  } catch {
-    /* Keep in memory if storage is disabled. */
-  }
-  return config;
-}
-export function withBrowserModel(settings, userId) {
-  const local = browserModel(userId);
-  return local
-    ? {
-        ...settings,
-        source: 'browser',
-        model: local.model,
-        baseUrl: local.baseUrl,
-        usage: settings.personalUsage || {
-          totalTokens: 0,
-          requests: 0,
-          scope: 'personal',
-          dailyTokenLimit: null,
-        },
-      }
-    : settings;
 }
 function endpointFor(baseUrl) {
   let url;

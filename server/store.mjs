@@ -523,6 +523,19 @@ export function openStore(path) {
       PRAGMA user_version = 8;`);
     });
   }
+  if (schemaVersion < 9) {
+    transaction(db, () => {
+      db.exec(`CREATE TABLE IF NOT EXISTS assistant_browser_settings (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        api_key_ciphertext TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        model TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+        revision TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      ); PRAGMA user_version = 9;`);
+    });
+  }
   // Keep indexes that depend on migrated columns after every column migration.
   // Running this unconditionally also repairs a version-6 database if a prior
   // process stopped after changing the schema but before creating the index.
