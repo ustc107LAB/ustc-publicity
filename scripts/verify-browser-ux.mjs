@@ -62,25 +62,73 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('dialog', (dialog) => dialog.accept());
     await page.goto(base);
+    await page.screenshot({ path: join(dir, 'desktop-login.png'), fullPage: true });
     await page.locator('[data-account="minister"]').click();
     await page.locator('#cards .task-card').first().waitFor();
+    // Check the shared layout at phone, tablet and desktop sizes, including disclosure access.
+    for (const width of [320, 390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 960 });
+      assert.ok(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        `task hall should fit ${width}px`,
+      );
+      assert.equal(await page.locator('.mobile-brand').isVisible(), width <= 760);
+      assert.equal(await page.locator('.sidebar').isVisible(), width > 760);
+    }
+    assert.equal(await page.locator('.focus-items button:visible').count(), 2);
+    await page.locator('.focus-more summary').click();
+    assert.equal(await page.locator('.focus-items button:visible').count(), 3);
+    await page.locator('.focus-more summary').click();
+    await page.mouse.move(0, 0);
     await page.screenshot({ path: join(dir, 'desktop-home.png'), fullPage: true });
     await page.locator('[data-action="create"]').click();
-    await page.locator('#dialog [name="title"]').fill('Browser draft title');
+    for (const width of [320, 390, 1440]) {
+      await page.setViewportSize({ width, height: 960 });
+      assert.ok(
+        await page.locator('#dialog').evaluate((el) => el.scrollWidth <= el.clientWidth),
+        `task form should fit ${width}px`,
+      );
+      await page.screenshot({ path: join(dir, `task-form-${width}.png`) });
+    }
+    await page
+      .locator('#dialog [name="title"]')
+      .fill('Browser draft title · 网络安全宣传周科普推送与校园活动摄影协作任务（长标题验证）');
     await page.locator('#dialog [name="description"]').fill('Draft requirements');
     await page.locator('#dialog [name="slotName"]').fill('Writing');
     await page.locator('#dialog [data-action="add-slot"]').click();
     await page.locator('#dialog [name="slotName"]').nth(1).fill('Photography');
     await page.locator('#dialog header [data-action="close"]').click();
     await page.locator('[data-action="create"]').click();
-    assert.equal(await page.locator('#dialog [name="title"]').inputValue(), 'Browser draft title');
+    assert.equal(
+      await page.locator('#dialog [name="title"]').inputValue(),
+      'Browser draft title · 网络安全宣传周科普推送与校园活动摄影协作任务（长标题验证）',
+    );
     assert.equal(await page.locator('#dialog [name="slotName"]').count(), 2);
     await page.reload();
     await page.locator('[data-action="create"]').waitFor();
     await page.locator('[data-action="create"]').click();
-    assert.equal(await page.locator('#dialog [name="title"]').inputValue(), 'Browser draft title');
+    assert.equal(
+      await page.locator('#dialog [name="title"]').inputValue(),
+      'Browser draft title · 网络安全宣传周科普推送与校园活动摄影协作任务（长标题验证）',
+    );
     await page.locator('#dialog [type="submit"]').click();
-    await page.locator('h1').filter({ hasText: 'Browser draft title' }).waitFor();
+    await page
+      .locator('h1')
+      .filter({
+        hasText: 'Browser draft title · 网络安全宣传周科普推送与校园活动摄影协作任务（长标题验证）',
+      })
+      .waitFor();
+    for (const width of [320, 390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 960 });
+      const summary = await page.locator('.task-summary').boundingBox();
+      const body = await page.locator('.detail-body').boundingBox();
+      assert.ok(width > 1200 ? summary.x > body.x : summary.y < body.y);
+      assert.ok(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        `task detail should fit ${width}px`,
+      );
+    }
+    await page.screenshot({ path: join(dir, 'desktop-task.png'), fullPage: true });
     await page
       .locator('[data-action="edit-task"]')
       .evaluate((el) => (el.closest('details').open = true));
@@ -145,6 +193,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       'mobile page should not overflow',
     );
     await page.locator('.mobile-bottom-nav [data-view="all"]').click();
+    await page.locator('#cards').waitFor();
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
     await page.screenshot({ path: join(dir, 'mobile-home.png'), fullPage: true });
     await page.locator('#cards [data-action="task"]').first().click();
     await page.screenshot({ path: join(dir, 'mobile-task.png'), fullPage: true });
@@ -259,6 +311,13 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('#assistant-latest').click();
     await page.locator('.copy-answer').waitFor();
     await page.locator('.copy-answer').click();
+    await page.locator('[data-action="assistant-back"]').click();
+    await page.locator('[data-action="nav"][data-view="all"]').first().click();
+    await page.locator('#search').fill('不存在的任务 visual-empty');
+    await page.locator('#cards .empty').waitFor();
+    await page.screenshot({ path: join(dir, 'desktop-empty.png'), fullPage: true });
+    await page.locator('[data-action="clear-task-filter"]').click();
+    await page.locator('#cards .task-card').first().waitFor();
     assert.deepEqual(errors, []);
     console.log(
       JSON.stringify(
@@ -266,6 +325,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
           ok: true,
           dir,
           checks: [
+            'responsive-layout-320-390-768-1024-1440',
+            'priority-disclosure',
+            'form-width-and-detail-reading-order',
+            'empty-filter-recovery',
             'draft-close-restore',
             'draft-reload-restore',
             'dynamic-slots',

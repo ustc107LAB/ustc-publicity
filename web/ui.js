@@ -31,11 +31,17 @@ export function attachmentList(attachments = []) {
     .map((attachment) => {
       const file = `/api/attachments/${attachment.id}`,
         name = esc(attachment.original_name),
-        preview = canPreview(attachment.mime);
+        preview = canPreview(attachment.mime),
+        type =
+          attachment.mime === 'application/pdf'
+            ? 'PDF'
+            : attachment.mime?.startsWith('image/')
+              ? '图片'
+              : '文档';
       // Keep previews opt-in: these links do not request the original attachment
       // until the member clicks them, which avoids loading multi-megabyte images
       // while rendering a task or material list.
-      return `<div class="attachment"><div class="attachment-meta"><span class="attachment-name">${name}</span><span class="attachment-actions">${preview ? `<a href="${file}?preview=1" target="_blank" rel="noopener noreferrer">预览</a>` : ''}<a href="${file}">下载</a></span></div></div>`;
+      return `<div class="attachment"><div class="attachment-meta"><span class="attachment-name"><span class="file-type">${type}</span>${name}</span><span class="attachment-actions">${preview ? `<a href="${file}?preview=1" target="_blank" rel="noopener noreferrer">预览</a>` : ''}<a href="${file}">下载</a></span></div></div>`;
     })
     .join('')}</div>`;
 }

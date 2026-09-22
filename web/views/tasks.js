@@ -124,15 +124,18 @@ export function renderList() {
     ? ['全部', '未完成', '待提交', '待审核', '需修改', '已验收']
     : ['全部', '待认领', '进行中', '待审核', '已逾期', '已完成'];
   if (!filters.includes(S.filter)) S.filter = '全部';
+  const focusButtons = focus.map(
+    ({ task, claim, reason, action, review }) =>
+      `<button data-action="${review ? 'review-task' : 'task'}" data-id="${task.id}" ${claim?.id ? `data-claim="${claim.id}"` : ''}><span>${esc(task.title)} · ${esc(reason)}</span><strong>${action} →</strong></button>`,
+  );
+  if (isMinister(S.me) && S.registrations.length)
+    focusButtons.unshift(
+      `<button data-action="nav" data-view="team"><span>${S.registrations.length} 份注册申请</span><strong>审核成员 →</strong></button>`,
+    );
+  const focusBoard = focusButtons.length
+    ? `<section class="focus-board" aria-label="优先处理"><div><h2>优先处理</h2><p class="small">${manager ? '反馈成果，安排协作' : '先处理修改和临近截止的工作'}</p></div><div class="focus-items">${focusButtons.slice(0, 2).join('')}${focusButtons.length > 2 ? `<details class="focus-more"><summary>还有 ${focusButtons.length - 2} 项待办</summary>${focusButtons.slice(2).join('')}</details>` : ''}</div></section>`
+    : '<section class="focus-board focus-empty"><h2>暂时没有待办</h2><p class="small">可以浏览任务，找到适合你的下一份工作。</p></section>';
   $('#main').innerHTML =
-    `<div class="page-heading row wrap"><div><h1>${mine ? '我的工作' : S.view === 'managed' ? '我负责的任务' : '任务大厅'}</h1><p class="muted">${mine ? '按你的岗位进度查看和处理工作。' : '找到适合你的工作，清楚掌握每一步。'}</p></div>${manager ? '<div class="actions"><button data-action="nav" data-view="managed">我负责的任务</button><button class="primary" data-action="create">＋ 发布任务</button></div>' : ''}</div>${S.config.demo ? '<div class="notice">本机体验版 · 可切换部长、副部长和干事身份。</div>' : ''}<section class="focus-board"><div><h2>优先处理</h2><p class="small">${manager ? '先处理等待反馈的成果和人员安排' : '先处理需修改和临近截止的工作'}</p></div><div class="focus-items">${isMinister(S.me) && S.registrations.length ? `<button data-action="nav" data-view="team"><span>${S.registrations.length} 份注册申请</span><strong>审核成员</strong></button>` : ''}${
-      focus
-        .slice(0, 5)
-        .map(
-          ({ task, claim, reason, action, review }) =>
-            `<button data-action="${review ? 'review-task' : 'task'}" data-id="${task.id}" ${claim?.id ? `data-claim="${claim.id}"` : ''}><span>${esc(task.title)} · ${esc(reason)}</span><strong>${action} →</strong></button>`,
-        )
-        .join('') || '<p class="muted">暂时没有需要处理的工作，可以到任务大厅看看。</p>'
-    }</div></section><div class="metrics">${metrics.map(([n, title, view, filter, caption]) => `<button class="metric" data-action="metric" data-view="${view}" data-filter="${filter}"><span class="muted">${title}</span><strong class="value">${n}</strong><span class="caption">${caption}</span></button>`).join('')}</div><div class="toolbar"><div class="filters" aria-label="${mine ? '我的岗位状态' : '任务筛选'}">${filters.map((f) => `<button class="filter ${f === S.filter ? 'active' : ''}" data-action="filter" data-filter="${f}">${f}</button>`).join('')}</div><input id="search" class="search" aria-label="搜索任务" placeholder="搜索任务、说明或岗位…" value="${esc(S.query)}"></div><div class="row section-title"><h2>任务列表</h2><span class="small" id="result-count"></span></div><div id="cards" class="task-grid"></div>`;
+    `<div class="page-heading row wrap"><div><h1>${mine ? '我的工作' : S.view === 'managed' ? '我负责的任务' : '任务大厅'} ${S.config.demo ? '<span class="demo-indicator" title="可切换部长、副部长和干事身份">体验版</span>' : ''}</h1><p class="muted">${mine ? '按你的岗位进度查看和处理工作。' : '找到适合你的工作，清楚掌握每一步。'}</p></div>${manager ? '<div class="actions"><button data-action="nav" data-view="managed">我负责的任务</button><button class="primary" data-action="create">＋ 发布任务</button></div>' : ''}</div>${focusBoard}<div class="metrics">${metrics.map(([n, title, view, filter, caption]) => `<button class="metric" data-action="metric" data-view="${view}" data-filter="${filter}"><span class="muted">${title}</span><strong class="value">${n}</strong><span class="caption">${caption}</span></button>`).join('')}</div><div class="toolbar"><div class="filters" aria-label="${mine ? '我的岗位状态' : '任务筛选'}">${filters.map((f) => `<button class="filter ${f === S.filter ? 'active' : ''}" data-action="filter" data-filter="${f}">${f}</button>`).join('')}</div><input id="search" class="search" aria-label="搜索任务" placeholder="搜索任务、说明或岗位…" value="${esc(S.query)}"></div><div class="row section-title"><h2>任务列表</h2><span class="small" id="result-count"></span></div><div id="cards" class="task-grid"></div>`;
   renderCards();
 }
