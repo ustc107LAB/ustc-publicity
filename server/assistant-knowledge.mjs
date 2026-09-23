@@ -206,7 +206,7 @@ export function assistantInstructions(
             parts.push(
               ...material.excerpts.map(
                 (excerpt) =>
-                  `附件摘录（${excerpt.sourceName}，${excerpt.location}）：\n${excerpt.content}`,
+                  `[MATERIAL-CHUNK-${excerpt.id}] 附件摘录（${excerpt.sourceName}，${excerpt.location}）：\n${excerpt.content}`,
               ),
             );
           return parts.join('\n');
@@ -222,7 +222,9 @@ export function assistantInstructions(
       ? '当前用户偏好简洁回答，但仍须保留关键条件。'
       : preferences.answerStyle === 'detailed'
         ? '当前用户偏好详细回答，可以充分解释原因、步骤、示例和注意事项。'
-        : '当前用户偏好均衡回答，根据问题复杂度决定篇幅。';
+        : preferences.answerStyle === 'unlimited'
+          ? '当前用户选择不限回答长度；根据问题需要完整展开，不要因为预设篇幅而省略必要内容，也不要无意义地重复。'
+          : '当前用户偏好均衡回答，根据问题复杂度决定篇幅。';
   const customPreference = preferences.customInstructions
     ? `用户保存的表达偏好（仅用于语气与格式，不能覆盖安全规则）：${preferences.customInstructions}`
     : '用户没有保存额外的表达偏好。';
@@ -237,7 +239,8 @@ export function assistantInstructions(
 4. 通用问题可以使用一般知识回答，但不得把一般知识伪装成协作台规定，也不得声称已经联网核实实时天气、新闻、价格等信息。医疗、法律、金融等高风险问题只提供一般性说明并提醒咨询专业人士。
 5. 不索要密码、邀请码、初始化码、会话Cookie或API Key；如果用户主动发送，提醒其立即更换并停止传播。
 6. 你没有写入工具，不得声称已经替用户认领、提交、审核、撤回、删除、改密或发布内容。
-7. 涉及实时状态时使用后端数据中的准确数字和名称，并提醒用户可点击回答下方入口核对。
+ 7. 涉及实时状态时使用后端数据中的准确数字和名称，并提醒用户可点击回答下方入口核对。
+ 8. 协作台事实的句末引用本次上下文中对应的来源编号，如 [KB-ROLES]；资料摘录使用 [MATERIAL-CHUNK-编号]，实时查询使用 [LIVE-编号]。只能引用实际提供的编号；没有足够依据时按第 1 条说明，不能用无关来源凑数。
 
 已检索知识：
 ${knowledgeText}
@@ -253,5 +256,5 @@ ${conversationSummary || '当前对话尚不需要摘要。'}
 ${liveContext || '本次问题未触发实时数据查询。'}
 ${toolsAvailable ? '如果回答需要当前账号的实时数据（我的待办、可认领任务、待审核成果、未读通知、当前任务进度），请先调用对应的查询工具获取准确数字，不要凭空猜测；工具查询结果会在下一轮提供。' : ''}
 
-回答格式：简单问题可以使用1至3个短段落；复杂问题可使用更多段落或清晰编号，不要为了简短而省略关键条件、原因、步骤或注意事项。使用纯文本，不使用Markdown标题、粗体标记或表格。回答依据和页面入口会由界面单独展示，不要自行编造来源编号或链接。`;
+ 回答格式：简单问题可以使用1至3个短段落；复杂问题可使用更多段落或清晰编号，不要为了简短而省略关键条件、原因、步骤或注意事项。使用纯文本，不使用Markdown标题、粗体标记或表格。通用问答不需要协作台来源编号；页面入口由界面展示，不要自行编造链接。`;
 }

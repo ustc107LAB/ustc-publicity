@@ -44,25 +44,34 @@ async function requestModel(config, payload, signal) {
 }
 export async function testBrowserModel(config) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  const timer = setTimeout(() => controller.abort(), 30000);
   const started = Date.now();
   try {
-    const response = await requestModel(
-      config,
-      {
-        model: config.model,
-        messages: [{ role: 'user', content: '请只回答：连接成功' }],
-        max_tokens: 12,
-        stream: false,
-      },
-      controller.signal,
-    );
+    const payload = {
+      messages: [{ role: 'user', content: '请只回答：连接成功' }],
+      max_tokens: 32,
+      stream: true,
+    };
+    let response = await requestModel(config, payload, controller.signal);
+    if (response.status === 429 || response.status >= 500) {
+      await response.body?.cancel();
+      response = await requestModel(config, payload, controller.signal);
+    }
     if (!response.ok) throw Error(`模型返回 ${response.status}，请检查校园网、Key 权限和模型名称`);
-    const payload = await response.json();
-    if (!payload?.choices?.[0]?.message?.content) throw Error('模型没有返回有效回答');
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const result = await response.json();
+      if (result?.error || !Array.isArray(result?.choices) || result.choices.length === 0)
+        throw Error('模型响应格式无法识别');
+    } else if (contentType.includes('text/event-stream')) {
+      await response.body?.cancel();
+    } else {
+      throw Error('模型响应格式无法识别');
+    }
     return { latencyMs: Date.now() - started };
   } catch (error) {
-    if (error.name === 'AbortError') throw Error('本机连接测试超时，请确认电脑已连接校园网');
+    if (error.name === 'AbortError')
+      throw Error('本机连接检测 30 秒内未完成；设置已保存，可重试检测或直接提问');
     if (error instanceof TypeError)
       throw Error('浏览器无法直连，请确认校园网及 API 的跨域许可（CORS）；不会自动改用服务器');
     throw error;

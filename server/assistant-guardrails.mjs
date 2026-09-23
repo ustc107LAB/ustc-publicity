@@ -11,6 +11,7 @@ export function createAssistantGuardrails({
   const limits = new Map();
   const inflight = new Map();
   let sharedReservedTokens = 0;
+  let unlimitedSharedInFlight = false;
 
   function rateLimit(userId) {
     const time = Date.now();
@@ -35,27 +36,34 @@ export function createAssistantGuardrails({
   }
 
   function reserveSharedBudget(messages, completionLimit, mayUseTools) {
+    if (unlimitedSharedInFlight) fail(429, '共享模型正在生成不限长度的回答，请稍后再试');
     const used = Number(sharedUsageForToday().totalTokens || 0);
     const promptCharacters = messages.reduce(
       (total, message) => total + String(message.content || '').length,
       0,
     );
-    const requested = Math.max(
+    const minimum = Math.max(
       4096,
       promptCharacters * 2 +
-        completionLimit +
+        (completionLimit ?? 0) +
         (mayUseTools
-          ? 60000 + Math.min(512, completionLimit) + JSON.stringify(toolDefinitions).length
+          ? 60000 + Math.min(512, completionLimit ?? 512) + JSON.stringify(toolDefinitions).length
           : 0),
     );
+    const unlimited = completionLimit === null;
+    const requested = unlimited ? dailyTokenLimit - used - sharedReservedTokens : minimum;
+    if (requested < minimum)
+      fail(429, '共享模型今天已达到 1000 万 token 额度，请填写个人 API Key 后继续使用');
     if (used + sharedReservedTokens + requested > dailyTokenLimit)
-      fail(429, '共享模型今天已达到 100 万 token 额度，请填写个人 API Key 后继续使用');
+      fail(429, '共享模型今天已达到 1000 万 token 额度，请填写个人 API Key 后继续使用');
     sharedReservedTokens += requested;
-    return requested;
+    if (unlimited) unlimitedSharedInFlight = true;
+    return { amount: requested, unlimited };
   }
 
-  function releaseSharedBudget(amount) {
-    sharedReservedTokens = Math.max(0, sharedReservedTokens - Number(amount || 0));
+  function releaseSharedBudget(reservation) {
+    sharedReservedTokens = Math.max(0, sharedReservedTokens - Number(reservation?.amount || 0));
+    if (reservation?.unlimited) unlimitedSharedInFlight = false;
   }
 
   return {

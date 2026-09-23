@@ -519,7 +519,7 @@ test('没有个人 Key 时使用共享模型，个人 Key 不受共享额度限�
   assert.equal(initial.body.source, 'server');
   assert.equal(initial.body.hasSharedConfig, true);
   assert.equal(initial.body.usage.scope, 'shared');
-  assert.equal(initial.body.usage.dailyTokenLimit, 1000000);
+  assert.equal(initial.body.usage.dailyTokenLimit, 10000000);
   assert.equal(
     (await f.call('/api/assistant/chat', { question: '测试共享模型' }, f.cookie)).status,
     200,
@@ -543,6 +543,29 @@ test('没有个人 Key 时使用共享模型，个人 Key 不受共享额度限�
       500000,
       500000,
       1000000,
+      'completed',
+      'shared',
+      new Date().toISOString(),
+    );
+  assert.equal(
+    (await f.call('/api/assistant/chat', { question: '用完 100 万后继续使用共享模型' }, f.cookie))
+      .status,
+    200,
+  );
+  f.app.db
+    .prepare(
+      `INSERT INTO assistant_usage
+        (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(
+      randomUUID(),
+      'member-b',
+      conversation.id,
+      'shared-model',
+      4500000,
+      4500000,
+      9000000,
       'completed',
       'shared',
       new Date().toISOString(),
@@ -571,7 +594,7 @@ test('没有个人 Key 时使用共享模型，个人 Key 不受共享额度限�
   assert.equal(removed.body.source, 'server');
   const limited = await f.call('/api/assistant/chat', { question: '再次使用共享模型' }, f.cookie);
   assert.equal(limited.status, 429);
-  assert.match(limited.body.error, /100 万 token/);
+  assert.match(limited.body.error, /1000 万 token/);
 });
 
 test('个人回答偏好和数据授权会限制上下文、调整长度并记录用量与反馈', async (t) => {
@@ -641,6 +664,44 @@ test('个人回答偏好和数据授权会限制上下文、调整长度并记�
   assert.equal(quality.status, 200);
   assert.equal(quality.body.feedback.negative, 1);
   assert.equal(quality.body.lowRatings[0].reason, '步骤还不够完整');
+
+  const unlimited = await f.call(
+    '/api/assistant/settings',
+    { preferencesOnly: true, answerStyle: 'unlimited' },
+    f.cookie,
+    'PUT',
+  );
+  assert.equal(unlimited.status, 200);
+  assert.equal(unlimited.body.preferences.answerStyle, 'unlimited');
+  const longerAnswer = await f.call('/api/assistant/chat', { question: '请展开说明' }, f.cookie);
+  assert.equal(longerAnswer.status, 200);
+  assert.equal(Object.hasOwn(upstream, 'max_tokens'), false);
+  assert.match(upstream.messages[0].content, /不限回答长度/);
+});
+
+test('共享模型也能选择不限长度，最终请求不附加单次 token 上限', async (t) => {
+  let upstream;
+  const f = await fixture({
+    llmApiKey: 'shared-test-key',
+    llmFetch: async (_url, options) => {
+      upstream = JSON.parse(options.body);
+      return contentResponse('完整回答。');
+    },
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+  const saved = await f.call(
+    '/api/assistant/settings',
+    { transport: 'server', answerStyle: 'unlimited' },
+    f.cookie,
+    'PUT',
+  );
+  assert.equal(saved.status, 200);
+  const answer = await f.call('/api/assistant/chat', { question: '请完整解释这个问题' }, f.cookie);
+  assert.equal(answer.status, 200);
+  assert.equal(Object.hasOwn(upstream, 'max_tokens'), false);
 });
 
 test('个人模型地址在保存时检查 DNS 且连通测试区分凭据错误', async (t) => {
@@ -681,7 +742,7 @@ test('个人模型地址在保存时检查 DNS 且连通测试区分凭据错误
   assert.match(tested.body.error, /API Key/);
 });
 
-test('较早消息形成对话摘要且共享模型每日 100 万 token 上限会阻止继续调用', async (t) => {
+test('较早消息形成对话摘要且共享模型每日 1000 万 token 上限会阻止继续调用', async (t) => {
   let prompt = '';
   let calls = 0;
   const f = await fixture({
@@ -746,7 +807,7 @@ test('较早消息形成对话摘要且共享模型每日 100 万 token 上限�
       'model',
       500000,
       500000,
-      1000000,
+      10000000,
       'completed',
       'shared',
       timestamp,

@@ -1,5 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { createBrowserRelay } from '../assistant-browser-relay.mjs';
+import { testProviderConnection } from '../assistant-connection.mjs';
+import { answerSources } from '../assistant-evidence.mjs';
 import { encryptAssistantApiKey, decryptAssistantApiKey } from '../assistant-credentials.mjs';
 import {
   assistantInstructions,
@@ -35,14 +37,14 @@ import { isMinister } from '../permissions.mjs';
 const MAX_HISTORY_MESSAGES = 12;
 const MAX_MESSAGE_CHARS = 1600;
 const MAX_COMPLETION_TOKENS = 2000;
-const SHARED_DAILY_TOKEN_LIMIT = 1000000;
+const SHARED_DAILY_TOKEN_LIMIT = 10000000;
 const UUID = /^[a-f0-9-]{36}$/i;
 const WORKSPACE_TERMS =
   /协作台|宣传部|任务大厅|我的工作|工作资料|岗位|认领|成果|审核|邀请码|成员与账号|副部长|部长|附件|工时/;
 const GENERAL_REQUEST = /(?:帮我|请).{0,4}(?:写一|写个|写份|写段|润色|改写|翻译|计算|起草|取名)/;
 const LIVE_TOOL_HINT =
   /当前|现在|今天|还有|多少|哪些|有没有|未读|待办|待审核|可认领|缺|进度|截止|通知|消息|提醒/;
-const ANSWER_STYLES = new Set(['concise', 'balanced', 'detailed']);
+const ANSWER_STYLES = new Set(['concise', 'balanced', 'detailed', 'unlimited']);
 const CONTEXT_VIEWS = new Set([
   'all',
   'mine',
@@ -354,46 +356,7 @@ export function createAssistantRoutes({
       const provider = providerFor(user.id);
       if (provider.personal)
         await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
-      const started = Date.now();
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15000);
-      let response;
-      try {
-        response = await fetchImpl(provider.endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${provider.apiKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: provider.model,
-            messages: [{ role: 'user', content: '请只回答：连接成功' }],
-            max_tokens: 12,
-            temperature: 0,
-            stream: false,
-          }),
-          signal: controller.signal,
-        });
-      } catch (error) {
-        if (controller.signal.aborted) fail(504, '连接测试超过 15 秒，请检查请求地址或稍后重试');
-        fail(502, '无法连接模型服务，请检查请求地址和网络状态');
-      } finally {
-        clearTimeout(timeout);
-      }
-      if (!response.ok) {
-        if ([401, 403].includes(response.status)) fail(400, 'API Key 无效或没有调用权限');
-        if (response.status === 404) fail(400, '请求地址或模型名称不存在');
-        if (response.status === 429) fail(400, '模型服务额度不足或请求过于频繁');
-        fail(400, `模型服务返回错误（${response.status}）`);
-      }
-      let payload;
-      try {
-        payload = await response.json();
-      } catch {
-        fail(502, '模型服务返回了无法识别的内容');
-      }
-      completionText(payload);
-      return { ok: true, latencyMs: Date.now() - started, model: provider.model };
+      return testProviderConnection(provider, fetchImpl);
     }
     if (path === '/api/assistant/material-index' && method === 'GET') {
       if (!isMinister(user)) fail(403, '仅部长可查看资料索引状态');
@@ -557,11 +520,13 @@ export function createAssistantRoutes({
         assistantContext.sources.length === 0 &&
         LIVE_TOOL_HINT.test(question);
       const completionLimit =
-        preferences.answerStyle === 'detailed'
-          ? 3200
-          : preferences.answerStyle === 'concise'
-            ? 1200
-            : MAX_COMPLETION_TOKENS;
+        preferences.answerStyle === 'unlimited'
+          ? null
+          : preferences.answerStyle === 'detailed'
+            ? 3200
+            : preferences.answerStyle === 'concise'
+              ? 1200
+              : MAX_COMPLETION_TOKENS;
       const buildMessages = (liveContext, toolsAvailable) => [
         {
           role: 'system',
@@ -662,7 +627,7 @@ export function createAssistantRoutes({
             model: provider.model,
             messages: toolRoundMessages,
             temperature: mode === 'general' ? 0.5 : 0.2,
-            max_tokens: Math.min(512, completionLimit),
+            max_tokens: Math.min(512, completionLimit ?? 512),
             stream: false,
             tools: ASSISTANT_TOOL_DEFINITIONS,
           });
@@ -708,7 +673,7 @@ export function createAssistantRoutes({
             model: provider.model,
             messages: finalMessages,
             temperature: mode === 'general' ? 0.5 : 0.2,
-            max_tokens: completionLimit,
+            ...(completionLimit === null ? {} : { max_tokens: completionLimit }),
             stream: streaming,
             ...(streaming ? { stream_options: { include_usage: true } } : {}),
           };
@@ -779,11 +744,14 @@ export function createAssistantRoutes({
               },
             ],
       );
-      const sources = dedupeSources([
-        ...assistantContext.sources,
-        ...materialSources,
-        ...knowledgeSources(knowledge),
-      ]);
+      const sources = answerSources(
+        answer,
+        dedupeSources([
+          ...assistantContext.sources,
+          ...materialSources,
+          ...knowledgeSources(knowledge),
+        ]),
+      );
       const actions = materials.length
         ? [
             ...assistantContext.actions,

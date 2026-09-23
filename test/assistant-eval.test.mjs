@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { retrieveKnowledge } from '../server/assistant-knowledge.mjs';
 import { detectAssistantIntents } from '../server/assistant-tools.mjs';
+import { answerSources } from '../server/assistant-evidence.mjs';
 
 const knowledgeCases = [
   ['协作台可以做什么？', 'KB-OVERVIEW'],
@@ -73,4 +74,22 @@ test(`小宣意图问题集覆盖 ${intentCases.length} 条状态与通用问法
   for (const [question, context, expected] of intentCases) {
     assert.deepEqual(detectAssistantIntents(question, context), expected, question);
   }
+});
+
+test('回答只把实际引用的来源标为引用，未引用时如实保留检索参考', () => {
+  const candidates = [
+    { id: 'KB-ROLES', title: '权限规则' },
+    { id: 'KB-BACKUP', title: '备份规则' },
+  ];
+  assert.deepEqual(answerSources('干事无权审核。[KB-ROLES]', candidates), [
+    { ...candidates[0], cited: true },
+  ]);
+  assert.deepEqual(
+    answerSources('请查看协作台。', candidates),
+    candidates.map((source) => ({ ...source, cited: false })),
+  );
+  assert.deepEqual(
+    answerSources('错误编号 [KB-UNKNOWN]', candidates),
+    candidates.map((source) => ({ ...source, cited: false })),
+  );
 });

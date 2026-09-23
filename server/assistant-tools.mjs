@@ -377,7 +377,7 @@ export function collectAssistantContext(database, user, question, pageContext = 
       (item, index, list) => list.findIndex((candidate) => candidate.href === item.href) === index,
     ),
     liveContext: Object.keys(data).length
-      ? `查询时间：${generatedAt}\n${JSON.stringify(data)}`
+      ? `查询时间：${generatedAt}\n来源编号：${sources.map((item) => `[${item.id}] ${item.title}`).join('；')}\n${JSON.stringify(data)}`
       : '',
   };
 }
@@ -488,7 +488,7 @@ export function runAssistantToolCalls(database, user, toolCalls, pageContext = {
       (item, index, list) => list.findIndex((candidate) => candidate.href === item.href) === index,
     ),
     liveContext: Object.keys(data).length
-      ? `查询时间：${generatedAt}\n${JSON.stringify(data)}`
+      ? `查询时间：${generatedAt}\n来源编号：${sources.map((item) => `[${item.id}] ${item.title}`).join('；')}\n${JSON.stringify(data)}`
       : '',
   };
 }

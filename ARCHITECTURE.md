@@ -4,9 +4,9 @@
 
 ## 后端
 
-小宣支持两种模型传输方式。服务器模式保持原有调用链；浏览器模式由 `server/assistant-browser-relay.mjs` 为每次上游调用生成临时请求编号，经 NDJSON 发送给当前账号的浏览器，`web/browser-model.js` 添加仅存在当前标签页的 Key 并直连模型，再按序回传响应片段。服务器不接收该 Key、不建立模型连接；保留权限裁剪、只读工具、会话保存与限流。回传端点验证所属账号、请求编号、序号、单片/累计大小，完成、取消、断线或超时即清理请求。客户端返回的模型内容与用量均不属于可信计费数据。
+小宣支持服务器请求与浏览器直连。浏览器直连配置按账号保存在 `assistant_browser_settings`，Key 在数据库中加密；保存设置时服务器接收 Key，之后仅向已登录的所属账号通过无缓存端点返回解密后的配置，浏览器只在当前请求的内存中使用，不写入浏览器存储。真正的模型请求从浏览器发出，聊天请求和回传内容不包含 Key，服务器不为直连模式建立模型连接。`server/assistant-browser-relay.mjs` 为每次上游调用生成临时请求编号，经 NDJSON 发送给当前账号的浏览器，再按序接收响应片段。仍保留权限裁剪、只读工具、会话保存与限流；回传端点验证所属账号、请求编号、序号、单片/累计大小，完成、取消、断线或超时即清理请求。客户端返回的模型内容与用量均不属于可信计费数据。
 
-本机配置按账号存入 sessionStorage（不可用时仅存内存），退出或换账号清除。浏览器模型地址须通过 `ASSISTANT_BROWSER_ORIGINS` 明确白名单，默认学校 API；HTTP CSP 仅将这些 HTTPS 来源加入 connect-src，其他脚本、样式、跨站提交边界不变。此配置不绕过模型服务的 CORS。`preferencesOnly` 只保存回答/共享偏好，不修改既有服务器模型凭证。现有数据库结构不变。
+浏览器模型地址须通过 `ASSISTANT_BROWSER_ORIGINS` 明确白名单，默认学校 API；HTTP CSP 仅将这些 HTTPS 来源加入 connect-src，其他脚本、样式、跨站提交边界不变。此配置不绕过模型服务的 CORS。`preferencesOnly` 只保存回答/共享偏好，不修改既有服务器模型凭证。版本 9 迁移新增按账号保存的直连配置；版本 10 重建偏好表的风格约束并保留已有偏好；旧版 sessionStorage 项仅在客户端清理。
 
 | 文件                                                          | 职责                                                                   |
 | ------------------------------------------------------------- | ---------------------------------------------------------------------- |
@@ -34,6 +34,8 @@
 | `server/assistant-material-index.mjs`、`server/assistant-material-worker.mjs` | 工作资料 Worker 解析、分段、FTS5 候选及混合检索              |
 | `server/assistant-material-jobs.mjs`                          | 工作资料索引任务串行调度，避免重复构建和阻塞请求                       |
 | `server/assistant-knowledge.mjs`、`server/assistant-tools.mjs` | 结构化规则检索、只读实时意图与按当前用户权限过滤的数据工具            |
+| `server/assistant-evidence.mjs`                              | 区分回答明确引用的来源和仅被检索到的参考资料                           |
+| `server/assistant-connection.mjs`                            | 使用流式模型请求检测连接，并对临时错误重试一次                         |
 | `server/routes/notifications.mjs`、`server/notifications.mjs` | 站内通知查询、已读状态、删除已读通知和去重写入                         |
 | `server/deadline-reminders.mjs`                               | 独立后台截止提醒扫描，不依赖成员打开任务列表                           |
 | `server/observability.mjs`                                    | 请求指标、慢请求/错误结构化日志与请求 ID                               |
@@ -63,8 +65,10 @@
 | `web/actions/material-actions.js` | 工作资料新增、修改、删除与附件表单操作                                        |
 | `web/actions/account-actions.js`  | 个人资料/头像、邀请码复制、注册审核、账号管理、密码、导出和备份操作           |
 | `web/actions/assistant-actions.js` | 小宣全屏会话、个人设置、流式回答、停止/重试、来源、追问、反馈与质量概况      |
+| `web/views/assistant-settings.js` | 小宣模型设置表单与资料索引状态的渲染                                    |
 | `web/browser-tools.js`            | 可选浏览器工具接口；不支持时跳过                                              |
 | `web/style.css`                   | 排版、组件与响应式样式                                                        |
+| `web/assistant-workspace.css`     | 小宣全屏工作区及其手机布局                                                    |
 
 依赖方向为状态及 UI 工具 → 页面渲染 → 导航 → 操作事件 → 启动入口。页面使用 `data-action` 和 `data-form` 交给统一事件处理。新增网页模块后，必须在 `server/web-assets.mjs` 中加入精确白名单，禁止改为任意路径读取。
 
@@ -78,7 +82,7 @@
 - Excel 列或日期逻辑：`routes/reports.mjs`；只涉及文件编码才修改 `xlsx.mjs`。
 - 站内通知触发与去重：`routes/task-management.mjs`、`routes/task-claims.mjs`、`deadline-reminders.mjs`、`notifications.mjs`；只允许通知所有者读取/标记已读。后台定时生成 48/24 小时截止提醒，读取任务列表时也会补偿执行一次；删除已读通知不物理删除行，而是写入 `deleted_at`，从而保留 `dedupe_key` 唯一约束，避免已删除提醒再次出现。前端仅在登录且页面可见时每 30 秒读取通知摘要，不发送浏览器或跨设备推送。
 - 完整备份下载：`routes/backups.mjs`、`backup-service.mjs`；离线恢复：`scripts/restore-backup.mjs`。可通过 `AUTO_BACKUP_*` 配置定时备份和本地保留数量；外部异地同步仍由部署环境负责。恢复脚本必须在服务停止后运行，并保留自动生成的回滚目录。
-- 小宣智能助手：`routes/assistant.mjs` 仅保留 HTTP 路由与请求编排；会话/用量、上游协议、保护边界和资料任务分别由 `assistant-conversations.mjs`、`assistant-provider.mjs`、`assistant-guardrails.mjs`、`assistant-material-jobs.mjs` 维护。`assistant-credentials.mjs` 解密当前成员的个人 API Key，没有个人配置时回退到服务器共享模型。保存设置和每次请求前都会检查个人 HTTPS 主机，拒绝解析到本机或私网的地址；部署方还可设置 `ASSISTANT_ALLOWED_HOSTS` 精确限制上游主机。每名成员可分别决定是否把工作资料、只读实时数据和历史会话加入请求。协作台模式下，`assistant-knowledge.mjs` 检索结构化规则和命中的资料片段；`assistant-tools.mjs` 先用确定性意图处理待办、通知、空缺、审核队列和当前任务，模糊实时问题再向模型注册只读 tools。模型返回 tool_calls 时，后端以登录用户身份执行固定参数化查询，把结果注入系统提示后第二轮生成最终回答；模型不支持或忽略 tools 时也会另起无工具回答轮，不接受规划轮的未核验文本。模型不能生成 SQL，也没有写入工具。实时结果按既有权限裁剪，接口返回确定性来源和页面入口。没有协作台意图的问题进入通用问答模式，不查询数据库。会话和反馈按账号保存；较早消息生成确定性摘要，最近消息原样保留。流式请求先用 NDJSON 状态事件立即打开响应，再把上游 Chat Completions SSE 的正文 delta 原样逐段转发；浏览器可中止请求。请求在上游正文尚未转发前遇到 429/5xx 会自动重试一次，同一账号最多两个进行中的提问。普通、简洁、详细三档的单次生成上限分别为 2000、1200、3200 token；用量优先采用模型返回的 usage，缺失时按字符估算，多轮调用累加。个人 Key 不设站内每日上限；共享 Key 采用全站每日 100 万 token 上限，并在并发请求发出前做保守额度预留。每条成功回答会保存上下文相关的追问建议。
+- 小宣智能助手：`routes/assistant.mjs` 仅保留 HTTP 路由与请求编排；会话/用量、上游协议、保护边界和资料任务分别由 `assistant-conversations.mjs`、`assistant-provider.mjs`、`assistant-guardrails.mjs`、`assistant-material-jobs.mjs` 维护。`assistant-credentials.mjs` 解密当前成员的个人 API Key，没有个人配置时回退到服务器共享模型。保存设置和每次请求前都会检查个人 HTTPS 主机，拒绝解析到本机或私网的地址；部署方还可设置 `ASSISTANT_ALLOWED_HOSTS` 精确限制上游主机。每名成员可分别决定是否把工作资料、只读实时数据和历史会话加入请求。协作台模式下，`assistant-knowledge.mjs` 检索结构化规则和命中的资料片段；`assistant-tools.mjs` 先用确定性意图处理待办、通知、空缺、审核队列和当前任务，模糊实时问题再向模型注册只读 tools。模型返回 tool_calls 时，后端以登录用户身份执行固定参数化查询，把结果注入系统提示后第二轮生成最终回答；模型不支持或忽略 tools 时也会另起无工具回答轮，不接受规划轮的未核验文本。模型不能生成 SQL，也没有写入工具。实时结果按既有权限裁剪，接口返回确定性来源和页面入口。没有协作台意图的问题进入通用问答模式，不查询数据库。会话和反馈按账号保存；较早消息生成确定性摘要，最近消息原样保留。流式请求先用 NDJSON 状态事件立即打开响应，再把上游 Chat Completions SSE 的正文 delta 原样逐段转发；浏览器可中止请求。请求在上游正文尚未转发前遇到 429/5xx 会自动重试一次，同一账号最多两个进行中的提问。普通、简洁、详细三档的单次生成上限分别为 2000、1200、3200 token；“不限长度”档不向最终生成请求传 `max_tokens`，内部工具规划轮仍保留 512 token 上限。共享模型选用不限长度时独占预留当日剩余额度，避免并发请求突破额度门槛；用量优先采用模型返回的 usage，缺失时按字符估算，多轮调用累加。个人 Key 不设站内每日上限；共享 Key 采用全站每日 1000 万 token 上限，并在并发请求发出前做保守额度预留。每条成功回答会保存上下文相关的追问建议。
 - 页面样式：对应 `views/` 模块和 `style.css`。
 
 学号唯一、账号审核、权限和名额限制必须由后端保证。访问职务为 `minister`、`vice_minister`、`staff`；历史 `admin` 账号迁移为部长，其余账号保留为干事，部长可在账号管理中任命副部长。个人资料仅能由当前已登录用户修改；头像记录关联 `users.avatar_attachment_id`，下载接口只向已登录成员返回头像文件。任务以“全部岗位验收通过”为结项条件；已结项任务不可改动或撤回，撤回任务也不可恢复写入。任务负责人可删除当前无人认领的岗位；状态为 `withdrawn` 的已取消或已退出认领不占用岗位。撤回时未完成认领统一转为 `withdrawn` 且标记 `cancelled_by_task=1`；部长仅能取消尚未提交成果的认领，标记 `cancelled_by_manager=1`。两者均从在手统计中排除而不丢失历史记录。任务附件最多 5 个，由任务负责人或部长随活动任务新增、移除，撤回后仍保留并向全部已审核成员开放。审核记录关联审核用户，任务详情与 Excel 均显示审核人员；待审核或退回修改中的成果仅提交人、任务负责人和部长可读取，验收通过的版本及其附件向全部已审核成员开放。工作资料分为 `requirement`、`example` 两类，必须至少包含一个链接或附件，且仅部长可写入；其附件向所有已审核成员开放下载。账号删除分为停用和永久清除两阶段：停用会保留工作记录，成员仍有 `active`、`submitted` 或 `revision` 认领时拒绝执行；永久清除仅允许用于已停用的非部长账号，并要求文字确认，随后删除其账号、认领、成果、审核、通知、注册审核和个人操作记录。公共任务、工作资料及仍被引用的附件转交给执行操作的部长；被删除审核所影响的最新成果回到 `submitted`，避免伪造审核归属或破坏共享内容。保留现有数据库和网页接口的兼容迁移；任务状态、撤回标记、任务附件关联及头像字段迁移会保留历史记录。旧用户名登录与持初始化码的旧首次设置仍兼容；旧用户名注册已关闭。新注册必须填写学号及确认密码；填写正确一次性邀请码的注册会自动成为干事，未填写的邀请码申请进入待审核。所有会话签发和鉴权均检查账号状态，不能以客户端传入职务绕过状态检查。

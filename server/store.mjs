@@ -126,7 +126,7 @@ export function openStore(path) {
     );
     CREATE TABLE IF NOT EXISTS assistant_preferences (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-      answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed')),
+      answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed','unlimited')),
       custom_instructions TEXT NOT NULL DEFAULT '',
       share_materials INTEGER NOT NULL DEFAULT 1 CHECK(share_materials IN (0,1)),
       share_live_data INTEGER NOT NULL DEFAULT 1 CHECK(share_live_data IN (0,1)),
@@ -417,7 +417,7 @@ export function openStore(path) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS assistant_preferences (
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-        answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed')),
+        answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed','unlimited')),
         custom_instructions TEXT NOT NULL DEFAULT '',
         share_materials INTEGER NOT NULL DEFAULT 1 CHECK(share_materials IN (0,1)),
         share_live_data INTEGER NOT NULL DEFAULT 1 CHECK(share_live_data IN (0,1)),
@@ -534,6 +534,33 @@ export function openStore(path) {
         revision TEXT NOT NULL,
         updated_at TEXT NOT NULL
       ); PRAGMA user_version = 9;`);
+    });
+  }
+  if (schemaVersion < 10) {
+    transaction(db, () => {
+      const definition = db
+        .prepare(
+          "SELECT sql FROM sqlite_master WHERE type='table' AND name='assistant_preferences'",
+        )
+        .get()?.sql;
+      if (!definition?.includes("'unlimited'")) {
+        db.exec(`CREATE TABLE assistant_preferences_v10 (
+          user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed','unlimited')),
+          custom_instructions TEXT NOT NULL DEFAULT '',
+          share_materials INTEGER NOT NULL DEFAULT 1 CHECK(share_materials IN (0,1)),
+          share_live_data INTEGER NOT NULL DEFAULT 1 CHECK(share_live_data IN (0,1)),
+          share_history INTEGER NOT NULL DEFAULT 1 CHECK(share_history IN (0,1)),
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO assistant_preferences_v10
+          (user_id,answer_style,custom_instructions,share_materials,share_live_data,share_history,updated_at)
+        SELECT user_id,answer_style,custom_instructions,share_materials,share_live_data,share_history,updated_at
+        FROM assistant_preferences;
+        DROP TABLE assistant_preferences;
+        ALTER TABLE assistant_preferences_v10 RENAME TO assistant_preferences;`);
+      }
+      db.exec('PRAGMA user_version = 10');
     });
   }
   // Keep indexes that depend on migrated columns after every column migration.

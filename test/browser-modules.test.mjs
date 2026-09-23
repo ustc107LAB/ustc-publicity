@@ -87,6 +87,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
       '#toast',
       '#assistant-question',
       '#assistant-stream-output',
+      '#assistant-reader-status',
       '.assistant-page-conversation',
       '.assistant-workspace',
     ].map((key) => [key, { innerHTML: '', textContent: '', scrollHeight: 100 }]),
@@ -183,7 +184,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#app').innerHTML, /个人配置/);
   const assistantForm = { dataset: { form: 'assistant' } };
   await submitAssistantForm(assistantForm, { question: '有哪些任务可以认领？' });
-  assert.match(nodes.get('#app').innerHTML, /回答依据/);
+  assert.match(nodes.get('#app').innerHTML, /本轮检索参考/);
   assert.match(nodes.get('#app').innerHTML, /实时 · 任务大厅实时空缺/);
   assert.match(nodes.get('#app').innerHTML, /data-action="assistant-navigate"/);
   assert.match(nodes.get('#app').innerHTML, /data-action="assistant-follow-up"/);

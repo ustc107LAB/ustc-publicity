@@ -157,7 +157,7 @@ test('version 8 migration preserves existing records and creates account credent
     db.exec('DROP TABLE assistant_browser_settings; PRAGMA user_version=8');
     db.close();
     db = openStore(path);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 9);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
     assert.deepEqual(db.prepare('SELECT * FROM users ORDER BY id').all(), users);
     assert.deepEqual(db.prepare('SELECT * FROM tasks ORDER BY id').all(), tasks);
     assert.equal(
@@ -174,6 +174,55 @@ test('version 8 migration preserves existing records and creates account credent
     db.close();
     db = openStore(path);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM assistant_browser_settings').get().n, 0);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally {
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('version 9 preferences migrate to unlimited without losing saved choices', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'publicity-preferences-migration-'));
+  const path = join(dir, 'fixture.sqlite');
+  let db;
+  try {
+    db = openStore(path);
+    seedDemo(db);
+    db.exec(`DROP TABLE assistant_preferences;
+      CREATE TABLE assistant_preferences (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed')),
+        custom_instructions TEXT NOT NULL DEFAULT '',
+        share_materials INTEGER NOT NULL DEFAULT 1 CHECK(share_materials IN (0,1)),
+        share_live_data INTEGER NOT NULL DEFAULT 1 CHECK(share_live_data IN (0,1)),
+        share_history INTEGER NOT NULL DEFAULT 1 CHECK(share_history IN (0,1)),
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO assistant_preferences VALUES
+        ('member-b','detailed','先给结论',0,1,0,'2026-09-01T00:00:00Z');
+      PRAGMA user_version=9;`);
+    db.close();
+    db = openStore(path);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 10);
+    assert.deepEqual(
+      { ...db.prepare('SELECT * FROM assistant_preferences').get() },
+      {
+        user_id: 'member-b',
+        answer_style: 'detailed',
+        custom_instructions: '先给结论',
+        share_materials: 0,
+        share_live_data: 1,
+        share_history: 0,
+        updated_at: '2026-09-01T00:00:00Z',
+      },
+    );
+    db.prepare(
+      "UPDATE assistant_preferences SET answer_style='unlimited' WHERE user_id='member-b'",
+    ).run();
+    assert.equal(
+      db.prepare('SELECT answer_style FROM assistant_preferences').get().answer_style,
+      'unlimited',
+    );
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   } finally {
     db?.close();
