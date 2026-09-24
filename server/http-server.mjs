@@ -11,6 +11,7 @@ function acceptsMultipart(path, method) {
     (method === 'POST' && path === '/api/tasks') ||
     (method === 'PUT' && /^\/api\/tasks\/[a-f0-9-]{36}$/.test(path)) ||
     (method === 'POST' && path === '/api/materials') ||
+    (method === 'POST' && path === '/api/assistant/chat') ||
     (method === 'PUT' && /^\/api\/materials\/[a-f0-9-]{36}$/.test(path)) ||
     (method === 'PUT' && path === '/api/profile')
   );

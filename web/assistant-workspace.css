@@ -349,6 +349,72 @@
   outline: 0;
   box-shadow: none;
 }
+.assistant-attachment-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 9px 3px 0;
+  color: #718399;
+  font-size: 12px;
+}
+.assistant-attach-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 6px 11px;
+  border: 1px solid #ccd7e5;
+  border-radius: 9px;
+  color: #305784;
+  background: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.assistant-attach-button:focus-within {
+  outline: 2px solid #4967bc;
+  outline-offset: 2px;
+}
+.assistant-attach-button input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+}
+.assistant-selected-files,
+.assistant-message-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.assistant-selected-files {
+  margin: 7px 3px 0;
+}
+.assistant-selected-file,
+.assistant-message-files a,
+.assistant-message-files span {
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid #d9e4f2;
+  border-radius: 8px;
+  color: #305784;
+  background: #f4f7fc;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.assistant-selected-file button {
+  margin-left: 6px;
+  border: 0;
+  color: #526a86;
+  background: transparent;
+  cursor: pointer;
+}
+.assistant-message-files a:hover {
+  text-decoration: underline;
+}
 .assistant-privacy-note {
   margin: 7px 4px 0;
   color: #8391a1;

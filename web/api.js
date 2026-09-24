@@ -69,11 +69,12 @@ function xhrApi(path, method, data, { signal, onUploadProgress }) {
 }
 
 export async function apiStream(path, data, onEvent, { signal } = {}) {
+  const formData = typeof FormData !== 'undefined' && data instanceof FormData;
   const response = await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+    headers: formData ? {} : { 'Content-Type': 'application/json' },
+    body: formData ? data : JSON.stringify(data),
     signal,
   });
   if (!response.ok) {

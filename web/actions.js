@@ -33,6 +33,7 @@ import {
 import {
   handleAssistantAction,
   resetAssistant,
+  selectAssistantFiles,
   submitAssistantForm,
 } from './actions/assistant-actions.js';
 import {
@@ -422,7 +423,10 @@ export function registerEvents() {
   document.addEventListener('change', async (event) => {
     const target = event.target;
     try {
-      if (target.type === 'file') renderSelectedFiles(target.closest('form'));
+      if (target.type === 'file') {
+        if (target.closest('form')?.dataset.form === 'assistant') selectAssistantFiles(target);
+        else renderSelectedFiles(target.closest('form'));
+      }
       if (target.id === 'material-audience') {
         S.materialAudience = target.value;
         renderMaterialResults();

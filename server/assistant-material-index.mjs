@@ -101,7 +101,7 @@ function statusError(error) {
   return '无法解析该文件的文字内容';
 }
 
-function parseInWorker(path, extension) {
+export function parseInWorker(path, extension) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./assistant-material-worker.mjs', import.meta.url), {
       workerData: { path, extension },

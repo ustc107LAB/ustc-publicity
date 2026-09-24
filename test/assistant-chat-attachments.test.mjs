@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { parseOffice } from 'officeparser';
+import { createApp } from '../server/app.mjs';
+
+const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+async function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'publicity-chat-attachments-'));
+  const uploadDir = join(dir, 'uploads');
+  const calls = [];
+  let providerStatus = 200;
+  const app = createApp({
+    demo: true,
+    uploadDir,
+    llmApiKey: 'test-only-key',
+    llmFetch: async (_url, options) => {
+      calls.push(JSON.parse(options.body));
+      if (providerStatus !== 200)
+        return new Response('{}', {
+          status: providerStatus,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: '我已读取可提取的文字。' } }] }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      );
+    },
+  });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  t.after(async () => {
+    await new Promise((resolve) => app.server.close(resolve));
+    app.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function login(account) {
+    const response = await fetch(base + '/api/web/demo', {
+      method: 'POST',
+      headers: { Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account }),
+    });
+    assert.equal(response.status, 200);
+    return response.headers.get('set-cookie').split(';')[0];
+  }
+  async function request(path, cookie, { method = 'GET', data } = {}) {
+    const isForm = data instanceof FormData;
+    const response = await fetch(base + path, {
+      method,
+      headers: {
+        Cookie: cookie,
+        ...(method === 'GET' ? {} : { Origin: base }),
+        ...(data && !isForm ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: data ? (isForm ? data : JSON.stringify(data)) : undefined,
+    });
+    const type = response.headers.get('content-type') || '';
+    const body = type.includes('ndjson')
+      ? (await response.text())
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+      : type.includes('json')
+        ? await response.json()
+        : await response.arrayBuffer();
+    return { status: response.status, body };
+  }
+  return {
+    app,
+    calls,
+    uploadDir,
+    login,
+    request,
+    setProviderStatus: (status) => (providerStatus = status),
+  };
+}
+
+function chatForm(question, attachments) {
+  const form = new FormData();
+  form.append('payload', JSON.stringify({ question, stream: true }));
+  for (const { bytes, mime, name } of attachments)
+    form.append('attachments', new Blob([bytes], { type: mime }), name);
+  return form;
+}
+
+test('小宣读取文档附件、保存原件、按账号限制下载，并在追问中复用摘录', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.login('member-b');
+  const other = await f.login('minister');
+  const source = await parseOffice(Buffer.from('# 校对要求\n发布前必须检查标题中的错别字。'), {
+    fileType: 'md',
+  });
+  const document = await source.to('docx');
+  const answer = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('请总结这份附件', [
+      { bytes: document.value, mime: docxMime, name: '校对要求.docx' },
+    ]),
+  });
+  assert.equal(answer.status, 200);
+  const done = answer.body.find((event) => event.type === 'done');
+  assert.equal(done.attachments.length, 1);
+  assert.match(f.calls.at(-1).messages.at(-1).content, /检查标题中的错别字/);
+  assert.equal(f.calls.at(-1).messages.at(-1).content.includes('test-only-key'), false);
+  const fileId = done.attachments[0].id;
+  const conversation = await f.request(
+    '/api/assistant/conversations/' + done.conversationId,
+    owner,
+  );
+  assert.equal(conversation.body.messages[0].content, '请总结这份附件');
+  assert.equal(conversation.body.messages[0].attachments[0].id, fileId);
+  assert.equal((await f.request('/api/attachments/' + fileId, owner)).status, 200);
+  assert.equal((await f.request('/api/attachments/' + fileId, other)).status, 403);
+
+  const followup = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: { question: '标题要检查什么？', conversationId: done.conversationId },
+  });
+  assert.equal(followup.status, 200);
+  assert.match(
+    f.calls
+      .at(-1)
+      .messages.map((item) => item.content)
+      .join('\n'),
+    /错别字/,
+  );
+  assert.equal(
+    (
+      await f.request('/api/assistant/conversations/' + done.conversationId, owner, {
+        method: 'DELETE',
+        data: {},
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await f.request('/api/attachments/' + fileId, owner)).status, 404);
+  assert.equal(readdirSync(f.uploadDir).filter((name) => name.endsWith('.docx')).length, 0);
+});
+
+test('小宣可收图片并明确不识图；无效文档拒绝且清除临时文件', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.login('member-b');
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  const image = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('这张图片写了什么？', [{ bytes: png, mime: 'image/png', name: '截图.png' }]),
+  });
+  assert.equal(image.status, 200);
+  assert.match(f.calls.at(-1).messages.at(-1).content, /暂不进行 OCR 或识图/);
+
+  const fileOnly = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('', [{ bytes: png, mime: 'image/png', name: '单独附件.png' }]),
+  });
+  assert.equal(fileOnly.status, 200);
+  assert.match(f.calls.at(-1).messages.at(-1).content, /请概述我上传的附件/);
+
+  const tooMany = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm(
+      '检查数量',
+      Array.from({ length: 6 }, (_, index) => ({
+        bytes: png,
+        mime: 'image/png',
+        name: `截图-${index}.png`,
+      })),
+    ),
+  });
+  assert.equal(tooMany.status, 400);
+  assert.match(tooMany.body.error, /最多提交 5 个附件/);
+
+  const tooLarge = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('检查大小', [
+      {
+        bytes: Buffer.concat([png, Buffer.alloc(10 * 1024 * 1024)]),
+        mime: 'image/png',
+        name: '过大的截图.png',
+      },
+    ]),
+  });
+  assert.equal(tooLarge.status, 413);
+
+  const beforeFailure = f.app.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n;
+  f.setProviderStatus(401);
+  const failed = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('模型失败时不保存', [{ bytes: png, mime: 'image/png', name: '失败.png' }]),
+  });
+  assert.equal(failed.status, 200);
+  assert.ok(failed.body.some((event) => event.type === 'error'));
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n, beforeFailure);
+  f.setProviderStatus(200);
+
+  const invalid = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('读这个文档', [
+      { bytes: Buffer.from('not a docx'), mime: docxMime, name: '损坏.docx' },
+    ]),
+  });
+  assert.equal(invalid.status, 400);
+  assert.match(invalid.body.error, /文件内容与扩展名不匹配/);
+  assert.deepEqual(readdirSync(join(f.uploadDir, '.pending')), []);
+});

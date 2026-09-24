@@ -14,6 +14,12 @@ import {
   runAssistantToolCalls,
 } from '../assistant-tools.mjs';
 import { materialIndexStatus, retrieveIndexedMaterials } from '../assistant-material-index.mjs';
+import { chatAttachmentPrompt, prepareChatAttachments } from '../assistant-chat-attachments.mjs';
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_MULTIPART_UPLOAD_BYTES,
+  createAttachmentService,
+} from '../attachments.mjs';
 import {
   assertPublicProvider,
   completionText,
@@ -29,7 +35,7 @@ import {
   MAX_STORED_MESSAGES,
 } from '../assistant-conversations.mjs';
 import { createAssistantGuardrails } from '../assistant-guardrails.mjs';
-import { body } from '../http-body.mjs';
+import { body, isMultipart, multipart } from '../http-body.mjs';
 import { id, now, transaction } from '../store.mjs';
 import { fail, str } from '../validation.mjs';
 import { isMinister } from '../permissions.mjs';
@@ -126,7 +132,9 @@ export function createAssistantRoutes({
   requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   credentialKey = '',
   browserOrigins = [],
+  uploadDir,
 } = {}) {
+  const attachmentService = createAttachmentService({ run, uploadDir });
   const conversations = createAssistantConversationStore({ get, all, run });
   const browserRelay = createBrowserRelay();
   const {
@@ -218,6 +226,38 @@ export function createAssistantRoutes({
   function enabled(value, fallback) {
     if (value === undefined) return fallback;
     return value === true || value === 1 || value === '1' || value === 'true' || value === 'on';
+  }
+
+  async function readChatInput(req) {
+    if (!isMultipart(req)) return { input: await body(req, 16 * 1024), uploaded: [] };
+    const parsed = await multipart(req, {
+      uploadDir,
+      maxBytes: MAX_MULTIPART_UPLOAD_BYTES,
+      maxFileBytes: MAX_ATTACHMENT_BYTES,
+      maxFields: 1,
+      maxFieldBytes: 16 * 1024,
+    });
+    try {
+      if (typeof parsed.fields.payload !== 'string') fail(400, '对话请求格式无效');
+      const input = JSON.parse(parsed.fields.payload);
+      if (!input || typeof input !== 'object' || Array.isArray(input))
+        fail(400, '对话请求格式无效');
+      return { input, uploaded: parsed.files };
+    } catch (error) {
+      await attachmentService.removeIncomingUploads(parsed.files);
+      if (error.status) throw error;
+      fail(400, '对话请求格式无效');
+    }
+  }
+
+  function chatFilesForConversation(conversationId) {
+    return all(
+      `SELECT a.* FROM assistant_message_attachments ma
+       JOIN assistant_messages m ON m.id=ma.message_id
+       JOIN attachments a ON a.id=ma.attachment_id
+       WHERE m.conversation_id=?`,
+      conversationId,
+    );
   }
 
   return async function assistant({ path, method, req, res, user }) {
@@ -437,7 +477,16 @@ export function createAssistantRoutes({
     }
     if (conversationMatch && method === 'DELETE') {
       const conversation = conversationFor(user.id, conversationMatch[1]);
-      run('DELETE FROM assistant_conversations WHERE id=? AND user_id=?', conversation.id, user.id);
+      const files = chatFilesForConversation(conversation.id);
+      transaction(db, () => {
+        run(
+          'DELETE FROM assistant_conversations WHERE id=? AND user_id=?',
+          conversation.id,
+          user.id,
+        );
+        for (const file of files) run('DELETE FROM attachments WHERE id=?', file.id);
+      });
+      await attachmentService.removeFiles(files);
       return { ok: true };
     }
 
@@ -451,409 +500,477 @@ export function createAssistantRoutes({
     }
     if (path === '/api/assistant/history' && method === 'DELETE') {
       const conversation = latestConversation(user.id);
-      if (conversation)
-        run('DELETE FROM assistant_messages WHERE conversation_id=?', conversation.id);
+      if (conversation) {
+        const files = chatFilesForConversation(conversation.id);
+        transaction(db, () => {
+          run('DELETE FROM assistant_messages WHERE conversation_id=?', conversation.id);
+          for (const file of files) run('DELETE FROM attachments WHERE id=?', file.id);
+        });
+        await attachmentService.removeFiles(files);
+      }
       return { ok: true };
     }
 
     if (path !== '/api/assistant/chat' || method !== 'POST') return;
-    const input = await body(req, 16 * 1024);
-    const question = str(input.question, '问题', 800);
-    const streaming = input.stream === true;
-    const browserProvider = input.transport === 'browser';
-    if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
-      fail(400, '请求方式无效');
-    if (browserProvider && !streaming) fail(400, '本机直连需要流式连接');
-    if (browserProvider && input.apiKey !== undefined) fail(400, '对话请求不能包含 API Key');
-    const browserConfig = browserFor(user.id);
-    if (browserProvider) {
-      if (!browserConfig?.enabled || input.browserRevision !== browserConfig.revision)
-        fail(409, '账号的直连配置已变更，请重新发送问题');
-      browserBase(browserConfig.base_url);
-    } else if (browserConfig?.enabled) fail(409, '账号已启用本机直连，请刷新页面后重试');
-    if (input.history !== undefined) historyFrom(input.history);
-    const conversation = input.conversationId
-      ? conversationFor(user.id, input.conversationId)
-      : latestConversation(user.id) || createConversation(user.id);
-    const preferences = preferencesFor(user.id);
-    const { history, summary } = conversationContext(
-      user.id,
-      conversation.id,
-      preferences.shareHistory,
-    );
-    const pageContext = pageContextFrom(input.context);
-    const provider = browserProvider
-      ? { model: browserConfig.model, personal: true, source: 'personal' }
-      : providerFor(user.id);
-    if (provider.personal && !browserProvider)
-      await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
-    rateLimit(user.id);
-    acquireInflight(user.id);
-    let sharedReservation = 0;
+    const { input, uploaded } = await readChatInput(req);
     try {
-      const candidateMaterials = preferences.shareMaterials
-        ? retrieveIndexedMaterials({ all }, question)
-        : [];
-      const explicitGeneralRequest =
-        GENERAL_REQUEST.test(question) &&
-        !WORKSPACE_TERMS.test(question) &&
-        candidateMaterials.length === 0;
-      const materials = explicitGeneralRequest ? [] : candidateMaterials;
-      const knowledge = explicitGeneralRequest ? [] : retrieveKnowledge(question);
-      const emptyContext = { intents: [], data: {}, sources: [], actions: [], liveContext: '' };
-      let mode =
-        !explicitGeneralRequest &&
-        (knowledge.length || materials.length || WORKSPACE_TERMS.test(question))
-          ? 'workspace'
-          : 'general';
-      let assistantContext =
-        preferences.shareLiveData && !explicitGeneralRequest
-          ? collectAssistantContext({ get, all }, user, question, pageContext)
-          : emptyContext;
-      if (assistantContext.sources.length) mode = 'workspace';
-      // Known intents use deterministic, permission-filtered queries immediately.
-      // Tools are reserved for ambiguous live-data questions that still need routing.
-      const allowTools =
-        !explicitGeneralRequest &&
-        preferences.shareLiveData &&
-        mode === 'workspace' &&
-        assistantContext.sources.length === 0 &&
-        LIVE_TOOL_HINT.test(question);
-      const completionLimit =
-        preferences.answerStyle === 'unlimited'
-          ? null
-          : preferences.answerStyle === 'detailed'
-            ? 3200
-            : preferences.answerStyle === 'concise'
-              ? 1200
-              : MAX_COMPLETION_TOKENS;
-      const buildMessages = (liveContext, toolsAvailable) => [
-        {
-          role: 'system',
-          content: assistantInstructions(user, {
-            knowledge,
-            materials,
-            liveContext,
-            mode,
-            preferences,
-            conversationSummary: summary,
-            toolsAvailable,
-          }),
-        },
-        ...history,
-        { role: 'user', content: question },
-      ];
-      if (!provider.personal)
-        sharedReservation = reserveSharedBudget(
-          buildMessages(assistantContext.liveContext, allowTools),
-          completionLimit,
-          allowTools,
-        );
-
-      const controller = new AbortController();
-      const effectiveTimeout =
-        Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
-          ? requestTimeoutMs
-          : DEFAULT_REQUEST_TIMEOUT_MS;
-      const timeout = setTimeout(() => controller.abort(), effectiveTimeout);
-      let clientDisconnected = false;
-      let streamStarted = false;
-      const abortForDisconnect = () => {
-        if (!res.writableEnded) {
-          clientDisconnected = true;
-          controller.abort();
-        }
-      };
-      if (streaming) res.once('close', abortForDisconnect);
-      let answer;
-      const usageTotal = { prompt: 0, completion: 0 };
-      const recordUsage = (usage, messages, answerText = '') => {
-        const value = usage || estimatedTokens(messages, answerText);
-        usageTotal.prompt += value.prompt;
-        usageTotal.completion += value.completion;
-      };
-      const beginStream = () => {
-        if (streamStarted || res.destroyed || res.writableEnded) return;
-        res.statusCode = 200;
-        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store, no-transform');
-        res.setHeader('X-Accel-Buffering', 'no');
-        res.socket?.setNoDelay?.(true);
-        res.flushHeaders?.();
-        streamStarted = true;
-      };
-      const writeStatus = (message) => {
-        if (!streaming) return;
-        beginStream();
-        writeAssistantEvent(res, { type: 'status', message });
-      };
-      const callProvider = async (payload, attempt = 0) => {
-        const response = browserProvider
-          ? await browserRelay.request({
-              userId: user.id,
-              payload,
-              signal: controller.signal,
-              emit: (event) => writeAssistantEvent(res, event),
-            })
-          : await fetchImpl(provider.endpoint, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${provider.apiKey}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify(payload),
-              signal: controller.signal,
-            });
-        // One retry for transient provider errors. Even streaming requests are safe
-        // to retry here because response bytes have not been forwarded to the client.
-        if (!response.ok && (response.status === 429 || response.status >= 500) && attempt < 1) {
-          try {
-            await response.body?.cancel?.();
-          } catch {
-            // Some test doubles and providers expose no cancellable response body.
-          }
-          await new Promise((resolve) => setTimeout(resolve, 800));
-          return callProvider(payload, attempt + 1);
-        }
-        return response;
-      };
+      const question = str(
+        input.question || (uploaded.length ? '请概述我上传的附件。' : ''),
+        '问题',
+        800,
+      );
+      const streaming = input.stream === true;
+      const browserProvider = input.transport === 'browser';
+      if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
+        fail(400, '请求方式无效');
+      if (browserProvider && !streaming) fail(400, '本机直连需要流式连接');
+      if (browserProvider && input.apiKey !== undefined) fail(400, '对话请求不能包含 API Key');
+      const browserConfig = browserFor(user.id);
+      if (browserProvider) {
+        if (!browserConfig?.enabled || input.browserRevision !== browserConfig.revision)
+          fail(409, '账号的直连配置已变更，请重新发送问题');
+        browserBase(browserConfig.base_url);
+      } else if (browserConfig?.enabled) fail(409, '账号已启用本机直连，请刷新页面后重试');
+      if (input.history !== undefined) historyFrom(input.history);
+      const conversation = input.conversationId
+        ? conversationFor(user.id, input.conversationId)
+        : latestConversation(user.id) || createConversation(user.id);
+      const preferences = preferencesFor(user.id);
+      const { history, summary } = conversationContext(
+        user.id,
+        conversation.id,
+        preferences.shareHistory,
+      );
+      const pageContext = pageContextFrom(input.context);
+      const provider = browserProvider
+        ? { model: browserConfig.model, personal: true, source: 'personal' }
+        : providerFor(user.id);
+      if (provider.personal && !browserProvider)
+        await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
+      rateLimit(user.id);
+      acquireInflight(user.id);
+      let sharedReservation = 0;
       try {
-        writeStatus('正在理解问题…');
-        let finalMessages;
-        if (allowTools) {
-          writeStatus('正在查询协作台实时数据…');
-          const toolRoundMessages = buildMessages('', true);
-          const toolResponse = await callProvider({
-            model: provider.model,
-            messages: toolRoundMessages,
-            temperature: mode === 'general' ? 0.5 : 0.2,
-            max_tokens: Math.min(512, completionLimit ?? 512),
-            stream: false,
-            tools: ASSISTANT_TOOL_DEFINITIONS,
-          });
-          let toolPayload = null;
-          if (toolResponse.ok) {
-            try {
-              toolPayload = await toolResponse.json();
-            } catch {
-              toolPayload = null;
-            }
-          }
-          const toolCalls = Array.isArray(toolPayload?.choices?.[0]?.message?.tool_calls)
-            ? toolPayload.choices[0].message.tool_calls
-            : [];
-          const planningAnswer =
-            typeof toolPayload?.choices?.[0]?.message?.content === 'string'
-              ? toolPayload.choices[0].message.content.trim()
-              : '';
-          if (toolPayload) recordUsage(usageFrom(toolPayload), toolRoundMessages, planningAnswer);
-          if (toolCalls.length) {
-            assistantContext = runAssistantToolCalls({ get, all }, user, toolCalls, pageContext);
-            if (assistantContext.sources.length) mode = 'workspace';
-            writeStatus('已取得实时数据，正在整理…');
-            finalMessages = buildMessages(assistantContext.liveContext, false);
-          } else {
-            // Never trust a plain planning-round answer for a live-data question.
-            // If tools are unsupported or ignored, answer in a separate grounded round.
-            finalMessages = buildMessages(assistantContext.liveContext, false);
-          }
-        } else {
-          finalMessages = buildMessages(assistantContext.liveContext, false);
-        }
-
-        if (answer === undefined) {
-          writeStatus(
-            materials.length
-              ? '正在结合工作资料生成回答…'
-              : assistantContext.sources.length
-                ? '正在结合实时数据生成回答…'
-                : '正在生成回答…',
+        const preparedAttachments = await prepareChatAttachments(uploaded);
+        const attachmentPrompt = chatAttachmentPrompt(preparedAttachments);
+        const candidateMaterials = preferences.shareMaterials
+          ? retrieveIndexedMaterials({ all }, question)
+          : [];
+        const explicitGeneralRequest =
+          GENERAL_REQUEST.test(question) &&
+          !WORKSPACE_TERMS.test(question) &&
+          candidateMaterials.length === 0;
+        const materials = explicitGeneralRequest ? [] : candidateMaterials;
+        const knowledge = explicitGeneralRequest ? [] : retrieveKnowledge(question);
+        const emptyContext = { intents: [], data: {}, sources: [], actions: [], liveContext: '' };
+        let mode =
+          !explicitGeneralRequest &&
+          (knowledge.length || materials.length || WORKSPACE_TERMS.test(question))
+            ? 'workspace'
+            : 'general';
+        let assistantContext =
+          preferences.shareLiveData && !explicitGeneralRequest
+            ? collectAssistantContext({ get, all }, user, question, pageContext)
+            : emptyContext;
+        if (assistantContext.sources.length) mode = 'workspace';
+        // Known intents use deterministic, permission-filtered queries immediately.
+        // Tools are reserved for ambiguous live-data questions that still need routing.
+        const allowTools =
+          !explicitGeneralRequest &&
+          preferences.shareLiveData &&
+          mode === 'workspace' &&
+          assistantContext.sources.length === 0 &&
+          LIVE_TOOL_HINT.test(question);
+        const completionLimit =
+          preferences.answerStyle === 'unlimited'
+            ? null
+            : preferences.answerStyle === 'detailed'
+              ? 3200
+              : preferences.answerStyle === 'concise'
+                ? 1200
+                : MAX_COMPLETION_TOKENS;
+        const buildMessages = (liveContext, toolsAvailable) => [
+          {
+            role: 'system',
+            content: assistantInstructions(user, {
+              knowledge,
+              materials,
+              liveContext,
+              mode,
+              preferences,
+              conversationSummary: summary,
+              toolsAvailable,
+            }),
+          },
+          ...history,
+          { role: 'user', content: question + attachmentPrompt },
+        ];
+        if (!provider.personal)
+          sharedReservation = reserveSharedBudget(
+            buildMessages(assistantContext.liveContext, allowTools),
+            completionLimit,
+            allowTools,
           );
-          const payload = {
-            model: provider.model,
-            messages: finalMessages,
-            temperature: mode === 'general' ? 0.5 : 0.2,
-            ...(completionLimit === null ? {} : { max_tokens: completionLimit }),
-            stream: streaming,
-            ...(streaming ? { stream_options: { include_usage: true } } : {}),
-          };
-          let response = await callProvider(payload);
-          if (!response.ok && response.status === 400 && payload.stream_options) {
-            delete payload.stream_options;
-            response = await callProvider(payload);
+
+        const controller = new AbortController();
+        const effectiveTimeout =
+          Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
+            ? requestTimeoutMs
+            : DEFAULT_REQUEST_TIMEOUT_MS;
+        const timeout = setTimeout(() => controller.abort(), effectiveTimeout);
+        let clientDisconnected = false;
+        let streamStarted = false;
+        const abortForDisconnect = () => {
+          if (!res.writableEnded) {
+            clientDisconnected = true;
+            controller.abort();
           }
-          if (!response.ok) {
-            console.error('Assistant provider returned status:', response.status);
-            fail(502, `模型服务返回错误（${response.status}），请检查 API Key、请求地址和模型名称`);
-          }
-          if (streaming) {
-            const completed = await streamingCompletion(response, (content) =>
-              writeAssistantEvent(res, { type: 'delta', content }),
-            );
-            answer = completed.answer;
-            recordUsage(completed.usage, finalMessages, answer);
-          } else {
-            let payloadJson;
+        };
+        if (streaming) res.once('close', abortForDisconnect);
+        let answer;
+        const usageTotal = { prompt: 0, completion: 0 };
+        const recordUsage = (usage, messages, answerText = '') => {
+          const value = usage || estimatedTokens(messages, answerText);
+          usageTotal.prompt += value.prompt;
+          usageTotal.completion += value.completion;
+        };
+        const beginStream = () => {
+          if (streamStarted || res.destroyed || res.writableEnded) return;
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store, no-transform');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.socket?.setNoDelay?.(true);
+          res.flushHeaders?.();
+          streamStarted = true;
+        };
+        const writeStatus = (message) => {
+          if (!streaming) return;
+          beginStream();
+          writeAssistantEvent(res, { type: 'status', message });
+        };
+        const callProvider = async (payload, attempt = 0) => {
+          const response = browserProvider
+            ? await browserRelay.request({
+                userId: user.id,
+                payload,
+                signal: controller.signal,
+                emit: (event) => writeAssistantEvent(res, event),
+              })
+            : await fetchImpl(provider.endpoint, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${provider.apiKey}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(payload),
+                signal: controller.signal,
+              });
+          // One retry for transient provider errors. Even streaming requests are safe
+          // to retry here because response bytes have not been forwarded to the client.
+          if (!response.ok && (response.status === 429 || response.status >= 500) && attempt < 1) {
             try {
-              payloadJson = await response.json();
+              await response.body?.cancel?.();
             } catch {
-              fail(502, '模型服务返回了无法识别的内容');
+              // Some test doubles and providers expose no cancellable response body.
             }
-            answer = completionText(payloadJson);
-            recordUsage(usageFrom(payloadJson), finalMessages, answer);
+            await new Promise((resolve) => setTimeout(resolve, 800));
+            return callProvider(payload, attempt + 1);
           }
-        }
-      } catch (error) {
-        const message = controller.signal.aborted
-          ? `小宣思考超过 ${Math.ceil(effectiveTimeout / 1000)} 秒，请再次尝试`
-          : error?.status
-            ? error.message
-            : '暂时无法连接当前模型，请检查个人模型设置后重试';
-        if (streamStarted) {
-          if (!clientDisconnected) {
-            writeAssistantEvent(res, { type: 'error', error: message });
-            res.end();
+          return response;
+        };
+        try {
+          writeStatus('正在理解问题…');
+          let finalMessages;
+          if (allowTools) {
+            writeStatus('正在查询协作台实时数据…');
+            const toolRoundMessages = buildMessages('', true);
+            const toolResponse = await callProvider({
+              model: provider.model,
+              messages: toolRoundMessages,
+              temperature: mode === 'general' ? 0.5 : 0.2,
+              max_tokens: Math.min(512, completionLimit ?? 512),
+              stream: false,
+              tools: ASSISTANT_TOOL_DEFINITIONS,
+            });
+            let toolPayload = null;
+            if (toolResponse.ok) {
+              try {
+                toolPayload = await toolResponse.json();
+              } catch {
+                toolPayload = null;
+              }
+            }
+            const toolCalls = Array.isArray(toolPayload?.choices?.[0]?.message?.tool_calls)
+              ? toolPayload.choices[0].message.tool_calls
+              : [];
+            const planningAnswer =
+              typeof toolPayload?.choices?.[0]?.message?.content === 'string'
+                ? toolPayload.choices[0].message.content.trim()
+                : '';
+            if (toolPayload) recordUsage(usageFrom(toolPayload), toolRoundMessages, planningAnswer);
+            if (toolCalls.length) {
+              assistantContext = runAssistantToolCalls({ get, all }, user, toolCalls, pageContext);
+              if (assistantContext.sources.length) mode = 'workspace';
+              writeStatus('已取得实时数据，正在整理…');
+              finalMessages = buildMessages(assistantContext.liveContext, false);
+            } else {
+              // Never trust a plain planning-round answer for a live-data question.
+              // If tools are unsupported or ignored, answer in a separate grounded round.
+              finalMessages = buildMessages(assistantContext.liveContext, false);
+            }
+          } else {
+            finalMessages = buildMessages(assistantContext.liveContext, false);
           }
-          return { __handled: true };
+
+          if (answer === undefined) {
+            writeStatus(
+              materials.length
+                ? '正在结合工作资料生成回答…'
+                : assistantContext.sources.length
+                  ? '正在结合实时数据生成回答…'
+                  : '正在生成回答…',
+            );
+            const payload = {
+              model: provider.model,
+              messages: finalMessages,
+              temperature: mode === 'general' ? 0.5 : 0.2,
+              ...(completionLimit === null ? {} : { max_tokens: completionLimit }),
+              stream: streaming,
+              ...(streaming ? { stream_options: { include_usage: true } } : {}),
+            };
+            let response = await callProvider(payload);
+            if (!response.ok && response.status === 400 && payload.stream_options) {
+              delete payload.stream_options;
+              response = await callProvider(payload);
+            }
+            if (!response.ok) {
+              console.error('Assistant provider returned status:', response.status);
+              fail(
+                502,
+                `模型服务返回错误（${response.status}），请检查 API Key、请求地址和模型名称`,
+              );
+            }
+            if (streaming) {
+              const completed = await streamingCompletion(response, (content) =>
+                writeAssistantEvent(res, { type: 'delta', content }),
+              );
+              answer = completed.answer;
+              recordUsage(completed.usage, finalMessages, answer);
+            } else {
+              let payloadJson;
+              try {
+                payloadJson = await response.json();
+              } catch {
+                fail(502, '模型服务返回了无法识别的内容');
+              }
+              answer = completionText(payloadJson);
+              recordUsage(usageFrom(payloadJson), finalMessages, answer);
+            }
+          }
+        } catch (error) {
+          const message = controller.signal.aborted
+            ? `小宣思考超过 ${Math.ceil(effectiveTimeout / 1000)} 秒，请再次尝试`
+            : error?.status
+              ? error.message
+              : '暂时无法连接当前模型，请检查个人模型设置后重试';
+          if (streamStarted) {
+            if (!clientDisconnected) {
+              writeAssistantEvent(res, { type: 'error', error: message });
+              res.end();
+            }
+            return { __handled: true };
+          }
+          if (controller.signal.aborted) fail(504, message);
+          if (error?.status) throw error;
+          console.error('Assistant provider request failed:', error?.message || error);
+          fail(502, message);
+        } finally {
+          clearTimeout(timeout);
+          if (browserProvider) controller.abort();
+          if (streaming) res.off('close', abortForDisconnect);
         }
-        if (controller.signal.aborted) fail(504, message);
-        if (error?.status) throw error;
-        console.error('Assistant provider request failed:', error?.message || error);
-        fail(502, message);
-      } finally {
-        clearTimeout(timeout);
-        if (browserProvider) controller.abort();
-        if (streaming) res.off('close', abortForDisconnect);
-      }
-      const materialSources = materials.flatMap((material) =>
-        material.excerpts?.length
-          ? material.excerpts.map((excerpt) => ({
-              id: `MATERIAL-CHUNK-${excerpt.id}`,
-              title: `${excerpt.sourceName} · ${excerpt.location}`,
-              kind: 'material',
-              updatedAt: material.updatedAt,
-              href: `/api/attachments/${excerpt.attachmentId}?preview=1`,
-            }))
-          : [
-              {
-                id: `MATERIAL-${material.id}`,
-                title: material.title,
+        const materialSources = materials.flatMap((material) =>
+          material.excerpts?.length
+            ? material.excerpts.map((excerpt) => ({
+                id: `MATERIAL-CHUNK-${excerpt.id}`,
+                title: `${excerpt.sourceName} · ${excerpt.location}`,
                 kind: 'material',
                 updatedAt: material.updatedAt,
-                href: '#materials',
-              },
-            ],
-      );
-      const sources = answerSources(
-        answer,
-        dedupeSources([
-          ...assistantContext.sources,
-          ...materialSources,
-          ...knowledgeSources(knowledge),
-        ]),
-      );
-      const actions = materials.length
-        ? [
-            ...assistantContext.actions,
-            { id: 'OPEN-MATERIALS', label: '查看工作资料', href: '#materials' },
-          ]
-        : assistantContext.actions;
-      const createdAt = now();
-      const title = conversation.title === '新对话' ? question.slice(0, 40) : conversation.title;
-      const userMessageId = id();
-      const assistantMessageId = id();
-      const followups = suggestedFollowups(question, mode, materials, assistantContext.intents);
-      const tokenEstimate = usageTotal;
-      transaction(db, () => {
-        run(
-          `INSERT INTO assistant_messages
-          (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
-          userMessageId,
-          conversation.id,
-          user.id,
-          'user',
-          question,
-          '[]',
-          '[]',
-          mode,
-          createdAt,
+                href: `/api/attachments/${excerpt.attachmentId}?preview=1`,
+              }))
+            : [
+                {
+                  id: `MATERIAL-${material.id}`,
+                  title: material.title,
+                  kind: 'material',
+                  updatedAt: material.updatedAt,
+                  href: '#materials',
+                },
+              ],
         );
-        run(
-          `INSERT INTO assistant_messages
-          (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
-          assistantMessageId,
-          conversation.id,
-          user.id,
-          'assistant',
+        const sources = answerSources(
           answer,
-          JSON.stringify(sources),
-          JSON.stringify(actions),
-          mode,
-          createdAt,
+          dedupeSources([
+            ...assistantContext.sources,
+            ...materialSources,
+            ...knowledgeSources(knowledge),
+          ]),
         );
-        followups.forEach((followup, position) =>
-          run(
-            'INSERT INTO assistant_followups (message_id,position,question) VALUES (?,?,?)',
-            assistantMessageId,
-            position,
-            followup,
-          ),
-        );
-        run(
-          `INSERT INTO assistant_usage
+        const actions = materials.length
+          ? [
+              ...assistantContext.actions,
+              { id: 'OPEN-MATERIALS', label: '查看工作资料', href: '#materials' },
+            ]
+          : assistantContext.actions;
+        const createdAt = now();
+        const title = conversation.title === '新对话' ? question.slice(0, 40) : conversation.title;
+        const userMessageId = id();
+        const assistantMessageId = id();
+        const followups = suggestedFollowups(question, mode, materials, assistantContext.intents);
+        const tokenEstimate = usageTotal;
+        let prunedFiles = [];
+        let storedFiles;
+        try {
+          storedFiles = await attachmentService.withUploadedAttachments(uploaded, user, (files) => {
+            transaction(db, () => {
+              run(
+                `INSERT INTO assistant_messages
+          (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+                userMessageId,
+                conversation.id,
+                user.id,
+                'user',
+                question,
+                '[]',
+                '[]',
+                mode,
+                createdAt,
+              );
+              attachmentService.persist(files);
+              files.forEach((file, position) =>
+                run(
+                  `INSERT INTO assistant_message_attachments
+             (message_id,attachment_id,position,context_text) VALUES (?,?,?,?)`,
+                  userMessageId,
+                  file.id,
+                  position,
+                  preparedAttachments[position].contextText,
+                ),
+              );
+              run(
+                `INSERT INTO assistant_messages
+          (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+                assistantMessageId,
+                conversation.id,
+                user.id,
+                'assistant',
+                answer,
+                JSON.stringify(sources),
+                JSON.stringify(actions),
+                mode,
+                createdAt,
+              );
+              followups.forEach((followup, position) =>
+                run(
+                  'INSERT INTO assistant_followups (message_id,position,question) VALUES (?,?,?)',
+                  assistantMessageId,
+                  position,
+                  followup,
+                ),
+              );
+              run(
+                `INSERT INTO assistant_usage
           (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at)
          VALUES (?,?,?,?,?,?,?,?,?,?)`,
-          id(),
-          user.id,
-          conversation.id,
-          provider.model,
-          tokenEstimate.prompt,
-          tokenEstimate.completion,
-          tokenEstimate.prompt + tokenEstimate.completion,
-          'completed',
-          provider.source,
-          createdAt,
-        );
-        run(
-          'UPDATE assistant_conversations SET title=?,updated_at=? WHERE id=? AND user_id=?',
-          title,
-          createdAt,
-          conversation.id,
-          user.id,
-        );
-        run(
-          `DELETE FROM assistant_messages WHERE conversation_id=? AND rowid NOT IN
+                id(),
+                user.id,
+                conversation.id,
+                provider.model,
+                tokenEstimate.prompt,
+                tokenEstimate.completion,
+                tokenEstimate.prompt + tokenEstimate.completion,
+                'completed',
+                provider.source,
+                createdAt,
+              );
+              run(
+                'UPDATE assistant_conversations SET title=?,updated_at=? WHERE id=? AND user_id=?',
+                title,
+                createdAt,
+                conversation.id,
+                user.id,
+              );
+              prunedFiles = all(
+                `SELECT a.* FROM assistant_message_attachments ma
+           JOIN assistant_messages m ON m.id=ma.message_id
+           JOIN attachments a ON a.id=ma.attachment_id
+           WHERE m.conversation_id=? AND m.rowid NOT IN
+           (SELECT rowid FROM assistant_messages WHERE conversation_id=?
+            ORDER BY created_at DESC,rowid DESC LIMIT ?)`,
+                conversation.id,
+                conversation.id,
+                MAX_STORED_MESSAGES,
+              );
+              run(
+                `DELETE FROM assistant_messages WHERE conversation_id=? AND rowid NOT IN
           (SELECT rowid FROM assistant_messages WHERE conversation_id=?
            ORDER BY created_at DESC,rowid DESC LIMIT ?)`,
-          conversation.id,
-          conversation.id,
-          MAX_STORED_MESSAGES,
-        );
-      });
-      const result = {
-        answer,
-        messageId: assistantMessageId,
-        sources,
-        actions,
-        followups,
-        conversationId: conversation.id,
-        conversationTitle: title,
-        usedLiveData: assistantContext.sources.length > 0,
-        usedMaterials: materials.length > 0,
-        mode,
-        usage: provider.personal ? personalUsageFor(user.id) : sharedUsageForToday(),
-      };
-      if (streaming) {
-        writeAssistantEvent(res, { type: 'done', ...result });
-        res.end();
-        return { __handled: true };
+                conversation.id,
+                conversation.id,
+                MAX_STORED_MESSAGES,
+              );
+              for (const file of prunedFiles) run('DELETE FROM attachments WHERE id=?', file.id);
+            });
+            return files;
+          });
+        } catch (error) {
+          console.error('Assistant conversation save failed:', error?.message || error);
+          if (streaming && res.headersSent) {
+            writeAssistantEvent(res, {
+              type: 'error',
+              error: '回答已生成，但对话保存失败，请重试',
+            });
+            res.end();
+            return { __handled: true };
+          }
+          throw error;
+        }
+        await attachmentService.removeFiles(prunedFiles);
+        const result = {
+          answer,
+          messageId: assistantMessageId,
+          userMessageId,
+          attachments: storedFiles.map(({ id, originalName, mime, size }) => ({
+            id,
+            original_name: originalName,
+            mime,
+            size,
+          })),
+          sources,
+          actions,
+          followups,
+          conversationId: conversation.id,
+          conversationTitle: title,
+          usedLiveData: assistantContext.sources.length > 0,
+          usedMaterials: materials.length > 0,
+          mode,
+          usage: provider.personal ? personalUsageFor(user.id) : sharedUsageForToday(),
+        };
+        if (streaming) {
+          writeAssistantEvent(res, { type: 'done', ...result });
+          res.end();
+          return { __handled: true };
+        }
+        return result;
+      } finally {
+        releaseSharedBudget(sharedReservation);
+        releaseInflight(user.id);
       }
-      return result;
     } finally {
-      releaseSharedBudget(sharedReservation);
-      releaseInflight(user.id);
+      await attachmentService.removeIncomingUploads(uploaded);
     }
   };
 }

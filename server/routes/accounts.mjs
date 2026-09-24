@@ -633,6 +633,8 @@ export function createAccountRoutes({
             target.student_id,
           );
 
+        run('DELETE FROM assistant_conversations WHERE user_id=?', target.id);
+
         const removedFiles = [];
         for (const attachment of ownedAttachments) {
           const deleted = run(

@@ -103,6 +103,7 @@ export function createApp({
       ...(llmDnsLookup ? { dnsLookup: llmDnsLookup } : {}),
       allowedProviderHosts: assistantAllowedHosts,
       materialIndexJobs,
+      uploadDir,
       requestTimeoutMs: llmTimeoutMs,
       credentialKey: assistantCredentialKey,
       browserOrigins,

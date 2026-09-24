@@ -22,6 +22,24 @@ function validConversationId(value) {
 }
 
 export function createAssistantConversationStore({ get, all, run }) {
+  function attachmentsForConversation(userId, conversationId) {
+    const byMessage = new Map();
+    for (const item of all(
+      `SELECT ma.message_id,a.id,a.original_name,a.mime,a.size,ma.context_text
+       FROM assistant_message_attachments ma
+       JOIN assistant_messages m ON m.id=ma.message_id
+       JOIN attachments a ON a.id=ma.attachment_id
+       WHERE m.user_id=? AND m.conversation_id=? ORDER BY m.rowid,ma.position`,
+      userId,
+      conversationId,
+    )) {
+      const values = byMessage.get(item.message_id) || [];
+      values.push(item);
+      byMessage.set(item.message_id, values);
+    }
+    return byMessage;
+  }
+
   function storedMessages(userId, selectedConversationId, limit = MAX_STORED_MESSAGES) {
     const messages = all(
       `SELECT id,role,content,sources_json,actions_json,mode,created_at,
@@ -47,10 +65,17 @@ export function createAssistantConversationStore({ get, all, run }) {
       values.push(item.question);
       followups.set(item.message_id, values);
     }
+    const attachments = attachmentsForConversation(userId, selectedConversationId);
     return messages.map((message) => ({
       id: message.id,
       role: message.role,
       content: message.content,
+      attachments: (attachments.get(message.id) || []).map(({ id, original_name, mime, size }) => ({
+        id,
+        original_name,
+        mime,
+        size,
+      })),
       sources: jsonArray(message.sources_json),
       actions: jsonArray(message.actions_json),
       followups: followups.get(message.id) || [],
@@ -177,9 +202,28 @@ export function createAssistantConversationStore({ get, all, run }) {
   function conversationContext(userId, selectedConversationId, allowHistory) {
     if (!allowHistory) return { history: [], summary: '' };
     const allMessages = storedMessages(userId, selectedConversationId, MAX_STORED_MESSAGES);
+    const attachments = attachmentsForConversation(userId, selectedConversationId);
+    let remainingAttachmentText = 12000;
+    const withAttachmentContext = (messages) => {
+      const result = messages.map(({ id, role, content }) => ({ id, role, content }));
+      for (const message of result.toReversed()) {
+        if (message.role !== 'user' || remainingAttachmentText <= 0) continue;
+        const files = attachments.get(message.id) || [];
+        const included = [];
+        for (const file of files) {
+          if (remainingAttachmentText <= 0) break;
+          const excerpt = file.context_text.slice(0, Math.min(3000, remainingAttachmentText));
+          remainingAttachmentText -= excerpt.length;
+          included.push(`附件：${file.original_name}\n${excerpt}`);
+        }
+        if (included.length)
+          message.content += `\n\n此前上传的附件摘录：\n${included.join('\n\n')}`;
+      }
+      return result.map(({ role, content }) => ({ role, content }));
+    };
     if (allMessages.length <= MAX_HISTORY_MESSAGES)
       return {
-        history: allMessages.map(({ role, content }) => ({ role, content })),
+        history: withAttachmentContext(allMessages),
         summary: '',
       };
     const recent = allMessages.slice(-MAX_HISTORY_MESSAGES);
@@ -203,7 +247,7 @@ export function createAssistantConversationStore({ get, all, run }) {
       now(),
     );
     return {
-      history: recent.map(({ role, content }) => ({ role, content })),
+      history: withAttachmentContext(recent),
       summary,
     };
   }

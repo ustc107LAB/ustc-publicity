@@ -48,7 +48,7 @@ function taskAttachmentFields(task = {}, copying = false) {
     existing = attachments.length
       ? `<section class="form-section"><h3>${copying ? '复制任务附件' : '现有任务附件'}</h3><p class="muted">${copying ? '默认随新任务复用，不会重复存储文件；取消勾选即可不复制。' : '勾选后会在保存时从本任务移除；被其他复制任务使用的文件仍会保留。'}</p>${attachments.map((attachment) => `<label class="check"><input type="checkbox" name="${copying ? 'reuseAttachments' : 'removeAttachments'}" value="${esc(attachment.id)}" ${copying ? 'checked' : ''}> ${copying ? '随新任务复用' : '移除'}：${esc(attachment.original_name)}</label>`).join('')}</section>`
       : '';
-  return `${existing}<label>上传任务附件（可选，最多 5 个）<input type="file" name="attachments" accept=".pdf,.docx,.png,.jpg,.jpeg,.gif,.webp" multiple></label><p class="muted">支持 PDF、DOCX、PNG、JPG/JPEG、GIF、WEBP；单个不超过 10 MB。任务总计最多保留 5 个附件，也可直接粘贴截图。</p><p class="small attach-hint" role="status"></p>`;
+  return `${existing}<label>上传任务附件（可选，最多 5 个）<input type="file" name="attachments" accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" multiple></label><p class="muted">支持 PDF、DOCX、PPTX、XLSX、PNG、JPG/JPEG、GIF、WEBP；单个不超过 10 MB。任务总计最多保留 5 个附件，也可直接粘贴截图。</p><p class="small attach-hint" role="status"></p>`;
 }
 
 function materialFields(task = {}) {
@@ -189,7 +189,7 @@ export async function handleTaskAction(action, button) {
       version = claim.submissions[0];
     modal(
       claim.status === 'revision' ? '修改并重新提交' : '提交成果',
-      `<form data-form="submit" data-id="${claim.id}">${claim.status === 'revision' && version?.review_note ? `<div class="review-note">修改要求：${esc(version.review_note)}</div>` : ''}${version?.attachments?.length ? '<p class="small">历史版本附件仍保留；本次成果的附件请重新选择。</p>' : ''}<div class="notice">文字说明和附件可以同时提交，也可以只提交其中一种；至少提供一种。支持 PDF、DOCX、PNG、JPG/JPEG、GIF、WEBP，单个附件不超过 10 MB。</div><label>完成说明（可选）<textarea name="note" maxlength="4000" placeholder="完成内容、修改说明、需要关注的问题…">${esc(version?.note || '')}</textarea></label><label>作品链接（可选）<input type="url" name="link" maxlength="2000" placeholder="https://…" value="${esc(version?.link || '')}"></label><p class="muted">链接、文字和附件可以一起提交。请确保负责该任务的部长或副部长有权限打开链接；验收通过后，成果会向所有已审核成员公开。</p><label>附件（可选，最多 5 个，支持直接粘贴截图）<input type="file" name="attachments" accept=".pdf,.docx,.png,.jpg,.jpeg,.gif,.webp" multiple></label><p class="small attach-hint" role="status"></p><label>累计实际工时（包含修改）<input type="number" name="hours" min="0.1" max="200" step="0.1" required value="${version?.hours || ''}"></label>${formEnd('提交审核')}</form>`,
+      `<form data-form="submit" data-id="${claim.id}">${claim.status === 'revision' && version?.review_note ? `<div class="review-note">修改要求：${esc(version.review_note)}</div>` : ''}${version?.attachments?.length ? '<p class="small">历史版本附件仍保留；本次成果的附件请重新选择。</p>' : ''}<div class="notice">文字说明和附件可以同时提交，也可以只提交其中一种；至少提供一种。支持 PDF、DOCX、PPTX、XLSX、PNG、JPG/JPEG、GIF、WEBP，单个附件不超过 10 MB。</div><label>完成说明（可选）<textarea name="note" maxlength="4000" placeholder="完成内容、修改说明、需要关注的问题…">${esc(version?.note || '')}</textarea></label><label>作品链接（可选）<input type="url" name="link" maxlength="2000" placeholder="https://…" value="${esc(version?.link || '')}"></label><p class="muted">链接、文字和附件可以一起提交。请确保负责该任务的部长或副部长有权限打开链接；验收通过后，成果会向所有已审核成员公开。</p><label>附件（可选，最多 5 个，支持直接粘贴截图）<input type="file" name="attachments" accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" multiple></label><p class="small attach-hint" role="status"></p><label>累计实际工时（包含修改）<input type="number" name="hours" min="0.1" max="200" step="0.1" required value="${version?.hours || ''}"></label>${formEnd('提交审核')}</form>`,
     );
     return true;
   }

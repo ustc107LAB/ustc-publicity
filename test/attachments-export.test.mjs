@@ -237,7 +237,7 @@ test('成果待审核时私有，验收通过后全体已审核成员可读取�
   );
 });
 
-test('任务与成果附件在后端拒绝 PPTX/XLSX，工作资料仍允许', async (t) => {
+test('任务、成果和工作资料都允许 PPTX/XLSX 附件', async (t) => {
   const f = await fixture(t),
     a = await f.request('/api/web/setup', admin),
     m = await approvedMember(f.request, a.cookie, { studentId: 'PB25331950' }),
@@ -250,42 +250,44 @@ test('任务与成果附件在后端拒绝 PPTX/XLSX，工作资料仍允许', a
         pptxMime +
         ';base64,' +
         Buffer.from([0x50, 0x4b, 3, 4, 0, 0, 0, 0]).toString('base64'),
+    },
+    xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    xlsx = {
+      name: 'table.xlsx',
+      type: xlsxMime,
+      data: Buffer.from([0x50, 0x4b, 3, 4, 0, 0, 0, 0]).toString('base64'),
     };
   const task = await f.request(
     '/api/tasks',
     {
       title: '任务附件类型限制',
-      description: 'PPTX 不允许作为任务附件',
+      description: 'PPTX 作为任务附件',
       deadline: new Date(Date.now() + 86400000).toISOString(),
       slots: [{ name: '资料', capacity: 1, hours: 1 }],
       attachments: [pptx],
     },
     a.cookie,
   );
-  assert.equal(task.status, 400);
-  const allowed = await f.request(
-    '/api/tasks',
-    {
-      title: '任务附件类型限制',
-      description: '正式任务',
-      deadline: new Date(Date.now() + 86400000).toISOString(),
-      slots: [{ name: '资料', capacity: 1, hours: 1 }],
-    },
-    a.cookie,
-  );
-  assert.equal(allowed.status, 200);
-  const detail = await f.request('/api/tasks/' + allowed.body.id, undefined, m.cookie);
+  assert.equal(task.status, 200);
+  const detail = await f.request('/api/tasks/' + task.body.id, undefined, m.cookie);
+  assert.equal(detail.body.attachments[0].original_name, 'slides.pptx');
   const claim = await f.request('/api/slots/' + detail.body.slots[0].id + '/claim', {}, m.cookie);
   assert.equal(claim.status, 200);
   const submitted = await f.request(
     '/api/claims/' + claim.body.id + '/submit',
-    { note: '附带 PPTX', hours: 1, attachments: [pptx] },
+    { note: '附带 XLSX', hours: 1, attachments: [xlsx] },
     m.cookie,
   );
-  assert.equal(submitted.status, 400);
+  assert.equal(submitted.status, 200);
   const material = await f.request(
     '/api/materials',
-    { category: 'example', title: '汇报模板', description: '', link: '', attachments: [pptx] },
+    {
+      category: 'example',
+      title: '汇报模板',
+      description: '',
+      link: '',
+      attachments: [pptx, xlsx],
+    },
     a.cookie,
   );
   assert.equal(material.status, 200);

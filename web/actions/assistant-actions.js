@@ -18,6 +18,7 @@ let settings = null;
 let pending = false;
 let lastError = '';
 let lastFailedQuestion = '';
+let selectedAssistantFiles = [];
 let streamingAnswer = '';
 let streamingStatus = '';
 let announcement = '';
@@ -68,6 +69,16 @@ function messageAvatar(role) {
 }
 
 function messageMarkup(message) {
+  const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+  const attachmentMarkup = attachments.length
+    ? `<div class="assistant-message-files">${attachments
+        .map((file) =>
+          file.id
+            ? `<a href="/api/attachments/${encodeURIComponent(file.id)}" target="_blank" rel="noopener">📎 ${esc(file.original_name)}</a>`
+            : `<span>📎 ${esc(file.original_name)}</span>`,
+        )
+        .join('')}</div>`
+    : '';
   const sources = Array.isArray(message.sources) ? message.sources : [];
   const actions = Array.isArray(message.actions)
     ? message.actions
@@ -106,7 +117,37 @@ function messageMarkup(message) {
     message.role === 'assistant' && message.id
       ? `<div class="assistant-feedback"><span>这个回答有帮助吗？</span><button type="button" class="${message.feedback?.rating === 'up' ? 'active' : ''}" data-action="assistant-feedback-up" data-id="${message.id}" aria-label="有帮助">👍</button><button type="button" class="${message.feedback?.rating === 'down' ? 'active' : ''}" data-action="assistant-feedback-down" data-id="${message.id}" aria-label="没帮助">👎</button></div>`
       : '';
-  return `<div class="assistant-message assistant-message-${message.role}">${messageAvatar(message.role)}<div class="assistant-message-body"><span class="assistant-message-author">${message.role === 'assistant' ? '小宣' : '我'}</span><p>${esc(message.content).replace(/\n/g, '<br>')}</p>${message.role === 'assistant' ? `<button class="ghost copy-answer" type="button" data-action="assistant-copy" data-index="${messages.indexOf(message)}">复制回答</button>` + generalNote + evidence + links + followups + feedback : ''}</div></div>`;
+  return `<div class="assistant-message assistant-message-${message.role}">${messageAvatar(message.role)}<div class="assistant-message-body"><span class="assistant-message-author">${message.role === 'assistant' ? '小宣' : '我'}</span><p>${esc(message.content).replace(/\n/g, '<br>')}</p>${attachmentMarkup}${message.role === 'assistant' ? `<button class="ghost copy-answer" type="button" data-action="assistant-copy" data-index="${messages.indexOf(message)}">复制回答</button>` + generalNote + evidence + links + followups + feedback : ''}</div></div>`;
+}
+
+function selectedFileMarkup() {
+  return selectedAssistantFiles
+    .map(
+      (file, index) =>
+        `<span class="assistant-selected-file">📎 ${esc(file.name)}<button type="button" data-action="assistant-remove-file" data-index="${index}" aria-label="移除附件 ${esc(file.name)}" ${pending ? 'disabled' : ''}>×</button></span>`,
+    )
+    .join('');
+}
+
+function refreshSelectedFiles() {
+  const list = $('.assistant-selected-files');
+  if (list) list.innerHTML = selectedFileMarkup();
+}
+
+export function selectAssistantFiles(input) {
+  const incoming = [...(input.files || [])];
+  input.value = '';
+  if (!incoming.length) return;
+  if (selectedAssistantFiles.length + incoming.length > 5)
+    throw Error('小宣每次提问最多上传 5 个附件');
+  for (const file of incoming) {
+    if (!/\.(pdf|docx|pptx|xlsx|png|jpe?g|gif|webp)$/i.test(file.name))
+      throw Error(`${file.name} 的文件格式不支持`);
+    if (!file.size || file.size > 10 * 1024 * 1024)
+      throw Error(`${file.name} 必须是非空文件，且不超过 10 MiB`);
+  }
+  selectedAssistantFiles = [...selectedAssistantFiles, ...incoming];
+  refreshSelectedFiles();
 }
 
 function conversationItem(conversation) {
@@ -153,7 +194,7 @@ function assistantWorkspaceMarkup() {
   const sendButton = pending
     ? '<button class="danger assistant-stop" type="button" data-action="assistant-stop">停止生成</button>'
     : `<button class="primary" type="submit" ${settings?.source === 'none' ? 'disabled' : ''}>发送</button>`;
-  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">${xiaoxuanPortrait()}</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${conversations.length ? conversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><button type="button" class="assistant-history-backdrop" data-action="assistant-toggle-history" aria-label="关闭对话记录"></button><main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录" aria-expanded="false">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${entryContext?.taskId ? `<div class="assistant-task-context">当前关联任务：<button data-action="assistant-navigate" data-hash="#task/${entryContext.taskId}">${esc(S.detail?.id === entryContext.taskId ? S.detail.title : '查看任务')}</button></div>` : ''}${configurationNotice}<div class="sr-only" id="assistant-reader-status" role="status" aria-live="polite" aria-atomic="true">${esc(announcement)}</div><div class="assistant-conversation assistant-page-conversation" role="log" aria-live="off">${conversation}${pendingMessage}</div><button type="button" id="assistant-latest" class="assistant-latest" data-action="assistant-latest" hidden>查看最新回答 ↓</button><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="输入问题，按发送与小宣对话" required ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(lastFailedQuestion)}</textarea>${sendButton}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div><p class="assistant-privacy-note">只向模型发送你允许的对话和协作台数据；${settings?.source === 'browser' ? '模型请求从本机浏览器发出，配置跟随账号同步，Key 在服务器加密保存；对话仍保存在协作台。' : '模型请求由服务器发出，个人 Key 在服务端加密保存。'}</p></form></main></div>`;
+  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">${xiaoxuanPortrait()}</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${conversations.length ? conversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><button type="button" class="assistant-history-backdrop" data-action="assistant-toggle-history" aria-label="关闭对话记录"></button><main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录" aria-expanded="false">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${entryContext?.taskId ? `<div class="assistant-task-context">当前关联任务：<button data-action="assistant-navigate" data-hash="#task/${entryContext.taskId}">${esc(S.detail?.id === entryContext.taskId ? S.detail.title : '查看任务')}</button></div>` : ''}${configurationNotice}<div class="sr-only" id="assistant-reader-status" role="status" aria-live="polite" aria-atomic="true">${esc(announcement)}</div><div class="assistant-conversation assistant-page-conversation" role="log" aria-live="off">${conversation}${pendingMessage}</div><button type="button" id="assistant-latest" class="assistant-latest" data-action="assistant-latest" hidden>查看最新回答 ↓</button><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="输入问题，或添加附件后发送" ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(lastFailedQuestion)}</textarea>${sendButton}</div><div class="assistant-attachment-controls"><label class="assistant-attach-button">＋ 添加附件<input type="file" name="attachments" accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" multiple ${pending || settings?.source === 'none' ? 'disabled' : ''}></label><span>最多 5 个，单个不超过 10 MiB；图片和扫描件暂不识别内容</span></div><div class="assistant-selected-files">${selectedFileMarkup()}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div><p class="assistant-privacy-note">只向模型发送你允许的对话、协作台数据和附件文字；附件原件保存在协作台；${settings?.source === 'browser' ? '模型请求从本机浏览器发出，配置跟随账号同步，Key 在服务器加密保存；对话仍保存在协作台。' : '模型请求由服务器发出，个人 Key 在服务端加密保存。'}</p></form></main></div>`;
 }
 
 function renderAssistantWorkspace() {
@@ -194,6 +235,7 @@ async function ensureConversation() {
 }
 
 export async function openAssistantWorkspace() {
+  selectedAssistantFiles = [];
   $('#app').innerHTML = '<div class="loading">正在打开小宣工作区…</div>';
   try {
     const [conversationResult, settingsResult] = await Promise.all([
@@ -227,6 +269,7 @@ export function resetAssistant() {
   pending = false;
   lastError = '';
   lastFailedQuestion = '';
+  selectedAssistantFiles = [];
   streamingAnswer = '';
   streamingStatus = '';
   announcement = '';
@@ -236,6 +279,11 @@ export function resetAssistant() {
 }
 
 export async function handleAssistantAction(action, button) {
+  if (action === 'assistant-remove-file') {
+    selectedAssistantFiles.splice(Number(button.dataset.index), 1);
+    refreshSelectedFiles();
+    return true;
+  }
   if (action === 'assistant-copy') {
     const message = messages[Number(button.dataset.index)];
     if (!message || message.role !== 'assistant') return true;
@@ -270,6 +318,7 @@ export async function handleAssistantAction(action, button) {
     return true;
   }
   if (action === 'assistant-new-conversation') {
+    selectedAssistantFiles = [];
     if (activeConversation && messages.length === 0) {
       entryContext = { view: 'assistant' };
       lastError = '';
@@ -297,6 +346,7 @@ export async function handleAssistantAction(action, button) {
     return true;
   }
   if (action === 'assistant-select-conversation') {
+    selectedAssistantFiles = [];
     await loadConversation(button.dataset.id);
     entryContext = { view: 'assistant' };
     lastError = '';
@@ -410,30 +460,48 @@ export async function handleAssistantAction(action, button) {
 }
 
 async function submitQuestion(data) {
-  const question = String(data.question || '').trim();
-  if (!question || pending || settings?.source === 'none') return;
+  const files = [...selectedAssistantFiles];
+  const question =
+    String(data.question || '').trim() || (files.length ? '请概述我上传的附件。' : '');
+  if (pending || settings?.source === 'none') return;
+  if (!question) {
+    lastError = '请输入问题或添加附件';
+    renderAssistantWorkspace();
+    return;
+  }
   if (!activeConversation) await ensureConversation();
-  messages.push({ role: 'user', content: question });
+  const userMessage = {
+    role: 'user',
+    content: question,
+    attachments: files.map((file) => ({ original_name: file.name })),
+  };
+  messages.push(userMessage);
   pending = true;
   lastError = '';
   lastFailedQuestion = '';
   streamingAnswer = '';
-  streamingStatus = '正在连接模型…';
+  streamingStatus = files.length ? '正在上传并读取附件…' : '正在连接模型…';
   announcement = streamingStatus;
   const request = new AbortController();
   currentRequest = request;
   renderAssistantWorkspace();
   try {
     const localConfig = settings?.source === 'browser' ? await browserModel(request.signal) : null;
+    const payload = {
+      question,
+      conversationId: activeConversation.id,
+      context: entryContext || { view: 'assistant' },
+      stream: true,
+      ...(localConfig ? { transport: 'browser', browserRevision: localConfig.revision } : {}),
+    };
+    const requestBody = files.length ? new FormData() : payload;
+    if (files.length) {
+      requestBody.append('payload', JSON.stringify(payload));
+      files.forEach((file) => requestBody.append('attachments', file, file.name));
+    }
     const result = await apiStream(
       '/api/assistant/chat',
-      {
-        question,
-        conversationId: activeConversation.id,
-        context: entryContext || { view: 'assistant' },
-        stream: true,
-        ...(localConfig ? { transport: 'browser', browserRevision: localConfig.revision } : {}),
-      },
+      requestBody,
       (event) => {
         if (event.type === 'browser-provider-request') {
           void relayBrowserModel(event, localConfig, request.signal);
@@ -467,6 +535,8 @@ async function submitQuestion(data) {
       },
       { signal: request.signal },
     );
+    userMessage.id = result.userMessageId;
+    userMessage.attachments = result.attachments || [];
     messages.push({
       id: result.messageId,
       role: 'assistant',
@@ -476,13 +546,19 @@ async function submitQuestion(data) {
       followups: result.followups,
       mode: result.mode,
     });
-    activeConversation = { ...activeConversation, title: result.conversationTitle };
+    activeConversation = {
+      ...activeConversation,
+      title: result.conversationTitle,
+      preview: result.answer,
+      updatedAt: new Date().toISOString(),
+    };
     conversations = [
       activeConversation,
       ...conversations.filter((item) => item.id !== activeConversation.id),
     ];
     if (result.usage && settings) settings.usage = result.usage;
     lastFailedQuestion = '';
+    selectedAssistantFiles = [];
     announcement = '小宣回答已完成';
   } catch (error) {
     if (messages.at(-1)?.role === 'user' && messages.at(-1)?.content === question) messages.pop();

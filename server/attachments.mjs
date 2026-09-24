@@ -9,10 +9,11 @@ export const MAX_ATTACHMENT_COUNT = 5;
 // Five 10 MiB files need about 66.7 MiB after Base64 encoding, plus JSON metadata.
 export const MAX_JSON_UPLOAD_BYTES = 70 * MB;
 export const MAX_MULTIPART_UPLOAD_BYTES = MAX_ATTACHMENT_COUNT * MAX_ATTACHMENT_BYTES + MB;
-// 任务与成果附件不含 PPTX/XLSX；工作资料允许全部类型。
 export const TASK_ATTACHMENT_EXTENSIONS = new Set([
   '.pdf',
   '.docx',
+  '.pptx',
+  '.xlsx',
   '.png',
   '.jpg',
   '.jpeg',
@@ -65,8 +66,7 @@ function attachmentMetadata({ name: rawName, type: rawType, size, firstBytes }, 
   const extension = extname(name).toLowerCase();
   const rule = attachmentRules[extension];
   if (!rule) fail(400, '只支持 PDF、DOCX、PPTX、XLSX、PNG、JPG/JPEG、GIF、WEBP 附件');
-  if (allow && !allow.has(extension))
-    fail(400, '任务与成果附件只支持 PDF、DOCX、PNG、JPG/JPEG、GIF、WEBP');
+  if (allow && !allow.has(extension)) fail(400, '此处不支持该附件格式');
   const mime =
     typeof rawType === 'string' && rawType.trim() ? rawType.trim().toLowerCase() : rule.mime;
   if (mime !== rule.mime) fail(400, `${extension.slice(1).toUpperCase()} 附件类型不匹配`);
@@ -75,6 +75,9 @@ function attachmentMetadata({ name: rawName, type: rawType, size, firstBytes }, 
   if (!Buffer.isBuffer(firstBytes) || !rule.magic(firstBytes))
     fail(400, `附件 ${name} 的文件内容与扩展名不匹配`);
   return { originalName: name, mime, extension, size };
+}
+export function validateUploadedAttachments(values, allow) {
+  return attachmentList(values).map((value) => attachmentMetadata(value, allow));
 }
 function attachmentInput(value, allow) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, '附件格式不正确');

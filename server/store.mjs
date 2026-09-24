@@ -563,6 +563,20 @@ export function openStore(path) {
       db.exec('PRAGMA user_version = 10');
     });
   }
+  if (schemaVersion < 11) {
+    transaction(db, () => {
+      db.exec(`CREATE TABLE IF NOT EXISTS assistant_message_attachments (
+        message_id TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
+        attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4),
+        context_text TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(message_id,attachment_id), UNIQUE(message_id,position)
+      );
+      CREATE INDEX IF NOT EXISTS idx_assistant_message_attachments_attachment
+        ON assistant_message_attachments(attachment_id);
+      PRAGMA user_version = 11;`);
+    });
+  }
   // Keep indexes that depend on migrated columns after every column migration.
   // Running this unconditionally also repairs a version-6 database if a prior
   // process stopped after changing the schema but before creating the index.
