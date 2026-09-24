@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">小宣 Q 版头像</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#4b86d8"/>
+      <stop offset="1" stop-color="#1c467d"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#ffe4a4"/>
+      <stop offset="1" stop-color="#f2ae55"/>
+    </linearGradient>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fffdf4"/>
+      <stop offset="1" stop-color="#ffeccd"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="62" fill="url(#sky)"/>
+  <circle cx="64" cy="64" r="58" fill="none" stroke="#ffffff" stroke-opacity=".35" stroke-width="2"/>
+  <path d="M19 37l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM107 28l1.5 4 4 1.5-4 1.5-1.5 4-1.5-4-4-1.5 4-1.5z" fill="#ffecaa"/>
+  <path d="M64 29V21" fill="none" stroke="#f4bc69" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="64" cy="18" r="7" fill="#ffdf83" stroke="#fff2c8" stroke-width="2"/>
+  <circle cx="25" cy="64" r="10" fill="url(#gold)" stroke="#fff0c8" stroke-width="3"/>
+  <circle cx="103" cy="64" r="10" fill="url(#gold)" stroke="#fff0c8" stroke-width="3"/>
+  <rect x="27" y="30" width="74" height="76" rx="27" fill="url(#gold)" stroke="#ffe9b6" stroke-width="3"/>
+  <rect x="34" y="40" width="60" height="56" rx="23" fill="url(#face)"/>
+  <path d="M43 43c5-8 14-12 21-12s16 4 21 12" fill="none" stroke="#fff0c8" stroke-width="3" stroke-linecap="round"/>
+  <ellipse cx="49" cy="67" rx="6" ry="9" fill="#243d61"/>
+  <ellipse cx="79" cy="67" rx="6" ry="9" fill="#243d61"/>
+  <circle cx="51" cy="64" r="2.4" fill="#fff"/>
+  <circle cx="81" cy="64" r="2.4" fill="#fff"/>
+  <ellipse cx="40" cy="80" rx="7" ry="4" fill="#f5a69d" opacity=".75"/>
+  <ellipse cx="88" cy="80" rx="7" ry="4" fill="#f5a69d" opacity=".75"/>
+  <path d="M57 80c3 5 11 5 14 0" fill="none" stroke="#af6259" stroke-width="3" stroke-linecap="round"/>
+  <path d="M49 104l15 7 15-7" fill="none" stroke="#ffe4a4" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M55 107l9 8 9-8" fill="#dfeeff" stroke="#a9c9ed" stroke-width="2" stroke-linejoin="round"/>
+</svg>

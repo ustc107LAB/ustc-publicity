@@ -4,6 +4,7 @@ export const assets = Object.freeze({
   '/style.css': 'style.css',
   '/assistant-workspace.css': 'assistant-workspace.css',
   '/favicon.svg': 'favicon.svg',
+  '/xiaoxuan-avatar.svg': 'xiaoxuan-avatar.svg',
   '/app.js': 'app.js',
   '/state.js': 'state.js',
   '/task-model.js': 'task-model.js',

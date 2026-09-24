@@ -40,9 +40,18 @@
 .assistant-history-brand .assistant-avatar {
   width: 42px;
   height: 42px;
-  font-size: 17px;
-  background: linear-gradient(145deg, #f0bf6d, #d68a31);
   box-shadow: 0 8px 22px rgba(4, 19, 35, 0.28);
+}
+.assistant-workspace .assistant-avatar {
+  overflow: hidden;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.assistant-workspace .assistant-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .assistant-history-brand div:last-child {
   min-width: 0;
@@ -233,7 +242,8 @@
 .assistant-page-conversation {
   width: min(920px, calc(100% - 48px));
   min-height: 0;
-  flex: 1;
+  max-height: none;
+  flex: 1 1 0;
   margin: 0 auto;
   padding: 32px 0 22px;
   border: 0;
@@ -242,9 +252,50 @@
   overflow-y: auto;
 }
 .assistant-page-conversation .assistant-message {
-  max-width: min(78%, 720px);
-  padding: 14px 16px;
-  box-shadow: 0 5px 18px rgba(28, 52, 78, 0.07);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(86%, 800px);
+}
+.assistant-page-conversation .assistant-message-user {
+  flex-direction: row-reverse;
+}
+.assistant-message-avatar {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid #d9e4f2;
+  border-radius: 50%;
+  color: #305784;
+  background: #eaf1fa;
+  font-size: 15px;
+  font-weight: 800;
+  box-shadow: 0 2px 8px rgba(28, 52, 78, 0.1);
+}
+.assistant-message-avatar-assistant {
+  border-color: #f1cd88;
+  background: #ffefd0;
+}
+.assistant-message-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.assistant-message-body {
+  min-width: 0;
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+}
+.assistant-message-user .assistant-message-body {
+  justify-items: end;
+}
+.assistant-message-body > p {
+  max-width: 100%;
+  box-shadow: 0 4px 16px rgba(28, 52, 78, 0.06);
 }
 .assistant-page-empty {
   min-height: 100%;
@@ -276,6 +327,7 @@
 }
 .assistant-page-form {
   width: min(920px, calc(100% - 48px));
+  flex: 0 0 auto;
   margin: 0 auto;
   padding: 12px 0 18px;
   background: transparent;
@@ -359,6 +411,12 @@
     padding-top: 18px;
   }
   .assistant-page-conversation .assistant-message {
-    max-width: 92%;
+    max-width: 100%;
+    gap: 8px;
+  }
+  .assistant-message-avatar {
+    width: 32px;
+    height: 32px;
+    flex-basis: 32px;
   }
 }
