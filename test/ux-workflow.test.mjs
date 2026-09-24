@@ -288,7 +288,7 @@ test('version 7 upgrade retains existing accounts, task records, materials and n
     );
     db.close();
     const upgraded = openStore(path);
-    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 11);
+    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 12);
     assert.deepEqual(upgraded.prepare('SELECT * FROM users ORDER BY id').all(), users);
     assert.deepEqual(upgraded.prepare('SELECT * FROM tasks ORDER BY id').all(), tasks);
     assert.equal(

@@ -2,6 +2,32 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBrowserRelay } from '../server/assistant-browser-relay.mjs';
 import { createApp } from '../server/app.mjs';
+import { hydrateBrowserImages } from '../web/browser-model.js';
+
+test("browser fills only this request's image references before calling the model", async () => {
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  const files = [
+    new File(['%PDF-'], 'note.pdf', { type: 'application/pdf' }),
+    new File([png], 'screen.png', { type: 'image/png' }),
+  ];
+  const payload = {
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '请看图' },
+          { type: 'image_url', image_url: { url: 'assistant-upload:1', detail: 'auto' } },
+        ],
+      },
+    ],
+  };
+  const hydrated = await hydrateBrowserImages(payload, files);
+  assert.equal(payload.messages[0].content[1].image_url.url, 'assistant-upload:1');
+  const url = hydrated.messages[0].content[1].image_url.url;
+  assert.ok(url.startsWith('data:image/png;base64,'));
+  assert.deepEqual(Buffer.from(url.split(',')[1], 'base64'), png);
+  await assert.rejects(hydrateBrowserImages(payload, files.slice(0, 1)), /图片附件不存在/);
+});
 
 test('browser relay enforces owner and sequence, streams chunks and removes completed requests', async () => {
   const relay = createBrowserRelay();
@@ -64,6 +90,21 @@ test('browser relay rejects disconnects, explicit failures and oversized fragmen
     await rejection;
     assert.throws(() => relay.receive('a', event.requestId, { sequence: 0 }), { status: 404 });
   }
+});
+
+test('browser relay gives a specific message when the selected image is unavailable', async () => {
+  const relay = createBrowserRelay();
+  let event;
+  const response = relay.request({
+    userId: 'a',
+    payload: {},
+    signal: new AbortController().signal,
+    emit: (value) => {
+      event = value;
+    },
+  });
+  relay.receive('a', event.requestId, { sequence: 0, failed: true, reason: 'image' });
+  await assert.rejects(response, /重新添加图片/);
 });
 
 test('browser chat works without any server model credentials or outbound provider fetch', async (t) => {

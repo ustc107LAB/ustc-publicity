@@ -143,11 +143,21 @@ export async function assertPublicProvider(endpoint, dnsLookup, allowedHosts = [
     fail(400, '请求地址解析到了本机或内网，已拒绝连接');
 }
 
+export function estimatedPromptUnits(messages) {
+  return messages.reduce((total, message) => {
+    if (!Array.isArray(message.content)) return total + String(message.content || '').length;
+    return (
+      total +
+      message.content.reduce(
+        (sum, part) => sum + (part.type === 'text' ? String(part.text || '').length : 20000),
+        0,
+      )
+    );
+  }, 0);
+}
+
 export function estimatedTokens(messages, answer = '') {
-  const promptChars = messages.reduce(
-    (total, message) => total + String(message.content || '').length,
-    0,
-  );
+  const promptChars = estimatedPromptUnits(messages);
   return {
     prompt: Math.max(1, Math.ceil(promptChars / 2.5)),
     completion: Math.max(1, Math.ceil(String(answer).length / 2.5)),

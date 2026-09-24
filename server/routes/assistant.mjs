@@ -14,7 +14,11 @@ import {
   runAssistantToolCalls,
 } from '../assistant-tools.mjs';
 import { materialIndexStatus, retrieveIndexedMaterials } from '../assistant-material-index.mjs';
-import { chatAttachmentPrompt, prepareChatAttachments } from '../assistant-chat-attachments.mjs';
+import {
+  chatMessageContent,
+  prepareChatAttachments,
+  providerPayloadWithImages,
+} from '../assistant-chat-attachments.mjs';
 import {
   MAX_ATTACHMENT_BYTES,
   MAX_MULTIPART_UPLOAD_BYTES,
@@ -336,6 +340,7 @@ export function createAssistantRoutes({
         500,
         true,
       );
+      const visionEnabled = enabled(input.visionEnabled, currentPreferences.visionEnabled);
       transaction(db, () => {
         if (savingPersonalProvider && browserMode)
           run(
@@ -371,17 +376,19 @@ export function createAssistantRoutes({
           );
         run(
           `INSERT INTO assistant_preferences
-            (user_id,answer_style,custom_instructions,share_materials,share_live_data,share_history,updated_at)
-           VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
+            (user_id,answer_style,custom_instructions,share_materials,share_live_data,share_history,vision_enabled,updated_at)
+           VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
             answer_style=excluded.answer_style,custom_instructions=excluded.custom_instructions,
             share_materials=excluded.share_materials,share_live_data=excluded.share_live_data,
-            share_history=excluded.share_history,updated_at=excluded.updated_at`,
+            share_history=excluded.share_history,vision_enabled=excluded.vision_enabled,
+            updated_at=excluded.updated_at`,
           user.id,
           answerStyle,
           customInstructions,
           enabled(input.shareMaterials, currentPreferences.shareMaterials) ? 1 : 0,
           enabled(input.shareLiveData, currentPreferences.shareLiveData) ? 1 : 0,
           enabled(input.shareHistory, currentPreferences.shareHistory) ? 1 : 0,
+          visionEnabled ? 1 : 0,
           updatedAt,
         );
       });
@@ -551,8 +558,16 @@ export function createAssistantRoutes({
       acquireInflight(user.id);
       let sharedReservation = 0;
       try {
-        const preparedAttachments = await prepareChatAttachments(uploaded);
-        const attachmentPrompt = chatAttachmentPrompt(preparedAttachments);
+        const preparedAttachments = await prepareChatAttachments(
+          uploaded,
+          preferences.visionEnabled,
+        );
+        const userContent = chatMessageContent(
+          question,
+          preparedAttachments,
+          preferences.visionEnabled,
+        );
+        const hasVisionImages = Array.isArray(userContent);
         const candidateMaterials = preferences.shareMaterials
           ? retrieveIndexedMaterials({ all }, question)
           : [];
@@ -600,10 +615,11 @@ export function createAssistantRoutes({
               preferences,
               conversationSummary: summary,
               toolsAvailable,
+              hasVisionImages,
             }),
           },
           ...history,
-          { role: 'user', content: question + attachmentPrompt },
+          { role: 'user', content: userContent },
         ];
         if (!provider.personal)
           sharedReservation = reserveSharedBudget(
@@ -649,6 +665,7 @@ export function createAssistantRoutes({
           beginStream();
           writeAssistantEvent(res, { type: 'status', message });
         };
+        const imageCache = new Map();
         const callProvider = async (payload, attempt = 0) => {
           const response = browserProvider
             ? await browserRelay.request({
@@ -663,7 +680,11 @@ export function createAssistantRoutes({
                   Authorization: `Bearer ${provider.apiKey}`,
                   'Content-Type': 'application/json',
                 },
-                body: JSON.stringify(payload),
+                body: JSON.stringify(
+                  hasVisionImages
+                    ? await providerPayloadWithImages(payload, uploaded, imageCache)
+                    : payload,
+                ),
                 signal: controller.signal,
               });
           // One retry for transient provider errors. Even streaming requests are safe
@@ -748,7 +769,9 @@ export function createAssistantRoutes({
               console.error('Assistant provider returned status:', response.status);
               fail(
                 502,
-                `模型服务返回错误（${response.status}），请检查 API Key、请求地址和模型名称`,
+                hasVisionImages && response.status === 400
+                  ? '模型服务拒绝了图片请求（400）；请确认模型和接口支持识图，或在模型设置中取消勾选'
+                  : `模型服务返回错误（${response.status}），请检查 API Key、请求地址和模型名称`,
               );
             }
             if (streaming) {

@@ -1,5 +1,63 @@
 import { api } from './api.js';
 
+const browserImageMime = new Map([
+  ['png', 'image/png'],
+  ['jpg', 'image/jpeg'],
+  ['jpeg', 'image/jpeg'],
+  ['gif', 'image/gif'],
+  ['webp', 'image/webp'],
+]);
+const imageDataCache = new WeakMap();
+
+async function imageDataUrl(file) {
+  const extension = String(file?.name || '')
+    .split('.')
+    .at(-1)
+    .toLowerCase();
+  const mime = browserImageMime.get(extension);
+  if (!mime || (file.type && file.type.toLowerCase() !== mime))
+    throw Error('图片附件格式与模型请求不匹配');
+  let cached = imageDataCache.get(file);
+  if (!cached) {
+    cached = file
+      .arrayBuffer()
+      .then((buffer) => {
+        const bytes = new Uint8Array(buffer);
+        const chunks = [];
+        for (let offset = 0; offset < bytes.length; offset += 32768)
+          chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 32768)));
+        return `data:${mime};base64,${btoa(chunks.join(''))}`;
+      })
+      .catch(() => {
+        throw Error('图片附件无法读取');
+      });
+    imageDataCache.set(file, cached);
+  }
+  return cached;
+}
+
+export async function hydrateBrowserImages(payload, files) {
+  const messages = await Promise.all(
+    payload.messages.map(async (message) => {
+      if (!Array.isArray(message.content)) return message;
+      const content = await Promise.all(
+        message.content.map(async (part) => {
+          const match = /^assistant-upload:([0-4])$/.exec(part.image_url?.url || '');
+          if (part.type !== 'image_url' || !match) return part;
+          const file = files[Number(match[1])];
+          if (!file) throw Error('本机图片附件不存在，请重新添加后发送');
+          return {
+            ...part,
+            image_url: { ...part.image_url, url: await imageDataUrl(file) },
+          };
+        }),
+      );
+      return { ...message, content };
+    }),
+  );
+  return { ...payload, messages };
+}
+
 // Credentials are fetched for one request and never persisted in browser storage.
 export async function browserModel(signal) {
   return api('/api/assistant/browser-credentials', 'POST', {}, { signal });
@@ -81,7 +139,7 @@ export async function testBrowserModel(config) {
 }
 
 // The backend supplies permission-filtered context and tools. Only this browser adds its Key.
-export async function relayBrowserModel(event, config, signal) {
+export async function relayBrowserModel(event, config, signal, files = []) {
   let sequence = 0;
   let reader;
   const send = (data) =>
@@ -93,7 +151,11 @@ export async function relayBrowserModel(event, config, signal) {
     );
   try {
     if (!/^[a-f0-9-]{36}$/i.test(event.requestId) || !config) throw Error('本机配置不可用');
-    const response = await requestModel(config, event.payload, signal);
+    const response = await requestModel(
+      config,
+      await hydrateBrowserImages(event.payload, files),
+      signal,
+    );
     if (!response.ok) {
       await send({
         status: response.status,
@@ -137,7 +199,10 @@ export async function relayBrowserModel(event, config, signal) {
     if (!signal.aborted) {
       // Do not forward provider errors, URLs, or keys to the workspace.
       try {
-        await send({ failed: true });
+        await send({
+          failed: true,
+          ...(error.message?.includes('图片附件') ? { reason: 'image' } : {}),
+        });
       } catch {
         /* The parent request may already be closed. */
       }

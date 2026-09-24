@@ -51,7 +51,11 @@ export function createBrowserRelay() {
     if (input.failed === true) {
       item.stop(
         Object.assign(
-          Error('本机直连失败，请确认校园网连接及模型接口的浏览器跨域设置；不会改用服务器请求'),
+          Error(
+            input.reason === 'image'
+              ? '本机图片附件无法读取，请重新添加图片后发送'
+              : '本机直连失败，请确认校园网连接及模型接口的浏览器跨域设置；不会改用服务器请求',
+          ),
           { status: 502 },
         ),
       );

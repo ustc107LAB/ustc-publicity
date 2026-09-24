@@ -577,6 +577,20 @@ export function openStore(path) {
       PRAGMA user_version = 11;`);
     });
   }
+  if (schemaVersion < 12) {
+    transaction(db, () => {
+      if (
+        !db
+          .prepare('PRAGMA table_info(assistant_preferences)')
+          .all()
+          .some((column) => column.name === 'vision_enabled')
+      )
+        db.exec(
+          'ALTER TABLE assistant_preferences ADD COLUMN vision_enabled INTEGER NOT NULL DEFAULT 0 CHECK(vision_enabled IN (0,1))',
+        );
+      db.exec('PRAGMA user_version = 12');
+    });
+  }
   // Keep indexes that depend on migrated columns after every column migration.
   // Running this unconditionally also repairs a version-6 database if a prior
   // process stopped after changing the schema but before creating the index.

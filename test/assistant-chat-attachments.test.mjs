@@ -161,6 +161,47 @@ test('小宣可收图片并明确不识图；无效文档拒绝且清除临时�
   assert.equal(fileOnly.status, 200);
   assert.match(f.calls.at(-1).messages.at(-1).content, /请概述我上传的附件/);
 
+  const enabled = await f.request('/api/assistant/settings', owner, {
+    method: 'PUT',
+    data: { transport: 'server', visionEnabled: true },
+  });
+  assert.equal(enabled.status, 200);
+  assert.equal(enabled.body.preferences.visionEnabled, true);
+  const visual = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('这张图里有什么？', [{ bytes: png, mime: 'image/png', name: '识图.png' }]),
+  });
+  assert.equal(visual.status, 200);
+  const visualContent = f.calls.at(-1).messages.at(-1).content;
+  assert.equal(visualContent[0].type, 'text');
+  assert.match(visualContent[0].text, /识图.png/);
+  assert.equal(visualContent[1].type, 'image_url');
+  assert.deepEqual(Buffer.from(visualContent[1].image_url.url.split(',')[1], 'base64'), png);
+  assert.ok(visualContent[1].image_url.url.startsWith('data:image/png;base64,'));
+  const visualConversation = visual.body.find((event) => event.type === 'done');
+  const followup = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: { question: '再说明一下', conversationId: visualConversation.conversationId },
+  });
+  assert.equal(followup.status, 200);
+  assert.equal(typeof f.calls.at(-1).messages.at(-1).content, 'string');
+  assert.ok(
+    f.calls
+      .at(-1)
+      .messages.some((message) => String(message.content).includes('后续追问不会自动重复发送原图')),
+  );
+  const disabled = await f.request('/api/assistant/settings', owner, {
+    method: 'PUT',
+    data: { transport: 'server', visionEnabled: false },
+  });
+  assert.equal(disabled.body.preferences.visionEnabled, false);
+  const textOnly = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('再看一张', [{ bytes: png, mime: 'image/png', name: '不识图.png' }]),
+  });
+  assert.equal(textOnly.status, 200);
+  assert.match(f.calls.at(-1).messages.at(-1).content, /暂不进行 OCR 或识图/);
+
   const tooMany = await f.request('/api/assistant/chat', owner, {
     method: 'POST',
     data: chatForm(
@@ -206,5 +247,25 @@ test('小宣可收图片并明确不识图；无效文档拒绝且清除临时�
   });
   assert.equal(invalid.status, 400);
   assert.match(invalid.body.error, /文件内容与扩展名不匹配/);
+  assert.deepEqual(readdirSync(join(f.uploadDir, '.pending')), []);
+});
+
+test('不支持图片的模型拒绝请求时提示关闭识图且不保存附件', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.login('member-b');
+  const saved = await f.request('/api/assistant/settings', owner, {
+    method: 'PUT',
+    data: { transport: 'server', visionEnabled: true },
+  });
+  assert.equal(saved.body.preferences.visionEnabled, true);
+  f.setProviderStatus(400);
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  const response = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('请读图', [{ bytes: png, mime: 'image/png', name: '不支持.png' }]),
+  });
+  assert.equal(response.status, 200);
+  assert.match(response.body.find((event) => event.type === 'error').error, /模型和接口支持识图/);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n, 0);
   assert.deepEqual(readdirSync(join(f.uploadDir, '.pending')), []);
 });

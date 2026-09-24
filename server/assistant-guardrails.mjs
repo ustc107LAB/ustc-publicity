@@ -1,4 +1,5 @@
 import { fail } from './validation.mjs';
+import { estimatedPromptUnits } from './assistant-provider.mjs';
 
 const REQUESTS_PER_MINUTE = 12;
 const MAX_INFLIGHT_PER_USER = 2;
@@ -38,10 +39,7 @@ export function createAssistantGuardrails({
   function reserveSharedBudget(messages, completionLimit, mayUseTools) {
     if (unlimitedSharedInFlight) fail(429, '共享模型正在生成不限长度的回答，请稍后再试');
     const used = Number(sharedUsageForToday().totalTokens || 0);
-    const promptCharacters = messages.reduce(
-      (total, message) => total + String(message.content || '').length,
-      0,
-    );
+    const promptCharacters = estimatedPromptUnits(messages);
     const minimum = Math.max(
       4096,
       promptCharacters * 2 +

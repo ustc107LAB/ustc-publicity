@@ -20,3 +20,25 @@ test('共享模型不限长度回答预留剩余额度，结束后释放并发�
   assert.equal(next.unlimited, false);
   guardrails.releaseSharedBudget(next);
 });
+
+test('共享识图请求会为图片预留额度而不按占位符长度估算', () => {
+  const guardrails = createAssistantGuardrails({
+    sharedUsageForToday: () => ({ totalTokens: 0 }),
+    toolDefinitions: [],
+    dailyTokenLimit: 10000000,
+  });
+  const reservation = guardrails.reserveSharedBudget(
+    [
+      {
+        content: [
+          { type: 'text', text: '请描述图片' },
+          { type: 'image_url', image_url: { url: 'assistant-upload:0' } },
+        ],
+      },
+    ],
+    2000,
+    false,
+  );
+  assert.ok(reservation.amount >= 40000);
+  guardrails.releaseSharedBudget(reservation);
+});

@@ -172,6 +172,7 @@ export function createAssistantConversationStore({ get, all, run }) {
       shareMaterials: saved ? Boolean(saved.share_materials) : true,
       shareLiveData: saved ? Boolean(saved.share_live_data) : true,
       shareHistory: saved ? Boolean(saved.share_history) : true,
+      visionEnabled: Boolean(saved?.vision_enabled),
     };
   }
 
