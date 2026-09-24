@@ -366,7 +366,7 @@ export async function handleAssistantAction(action, button) {
     return true;
   }
   if (action === 'assistant-settings') {
-    modal('小宣模型设置', settingsForm(settings), true);
+    modal('小宣模型设置', settingsForm(settings), true, 'dialog-assistant-settings');
     return true;
   }
   if (action === 'assistant-remove-settings' || action === 'assistant-remove-browser-settings') {

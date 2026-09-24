@@ -1,9 +1,9 @@
 import { attachDraft, saveDraft } from '../drafts.js';
 import { $, esc } from '../ui.js';
 
-export function modal(title, content, wide = false) {
+export function modal(title, content, wide = false, className = '') {
   const dialog = $('#dialog');
-  dialog.className = wide ? 'dialog-wide' : '';
+  dialog.className = [wide ? 'dialog-wide' : '', className].filter(Boolean).join(' ');
   dialog.innerHTML = `<header class="row"><h2 id="dialog-title">${title}</h2><button class="ghost" data-action="close" aria-label="关闭对话框">✕</button></header>${content}`;
   if (!dialog.open) dialog.showModal();
   const form = dialog.querySelector?.('form');

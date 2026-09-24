@@ -1637,6 +1637,22 @@ dialog header {
   padding-bottom: 16px;
   border-bottom: 1px solid var(--line);
 }
+dialog.dialog-assistant-settings[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+dialog.dialog-assistant-settings > header {
+  flex: 0 0 auto;
+  margin-bottom: 0;
+}
+dialog.dialog-assistant-settings > form {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: 22px;
+  overscroll-behavior: contain;
+}
 dialog form > .actions {
   justify-content: flex-end;
   border-top: 1px solid var(--line);
