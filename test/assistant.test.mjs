@@ -184,6 +184,52 @@ test('小宣流式返回增量内容并在完成后保存完整对话', async (t
   assert.equal(history.body.messages.at(-1).content, '第一段，第二段。');
 });
 
+test('流式回答隐藏拆分的内部引用，并保留可读来源与干净的历史记录', async (t) => {
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async () =>
+      new Response(
+        [
+          'data: {"choices":[{"delta":{"content":"任务大厅可查看岗位。[LIVE-"}}]}',
+          '',
+          'data: {"choices":[{"delta":{"content":"TASK-HALL][KB-"}}]}',
+          '',
+          'data: {"choices":[{"delta":{"content":"CLAIM] 请核对实时状态。"}}]}',
+          '',
+          'data: [DONE]',
+          '',
+        ].join('\n'),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+  const response = await fetch(f.base + '/api/assistant/chat', {
+    method: 'POST',
+    headers: { Cookie: f.cookie, Origin: f.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question: '任务大厅现在还有可认领岗位吗？', stream: true }),
+  });
+  assert.equal(response.status, 200);
+  const events = (await response.text())
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const streamed = events
+    .filter((event) => event.type === 'delta')
+    .map((event) => event.content)
+    .join('');
+  assert.doesNotMatch(streamed, /\[(?:LIVE|KB)-/);
+  assert.equal(events.at(-1).answer, '任务大厅可查看岗位。 请核对实时状态。');
+  assert.ok(events.at(-1).sources.some((item) => item.id === 'LIVE-TASK-HALL' && item.cited));
+  assert.ok(events.at(-1).sources.some((item) => item.id === 'KB-CLAIM' && item.cited));
+  const history = await f.call('/api/assistant/history', undefined, f.cookie);
+  assert.equal(history.body.messages.at(-1).content, events.at(-1).answer);
+  const conversations = await f.call('/api/assistant/conversations', undefined, f.cookie);
+  assert.equal(conversations.body.conversations[0].preview, events.at(-1).answer);
+});
+
 test('小宣在模型首段正文到达前先打开流式通道并返回阶段状态', async (t) => {
   let releaseProvider;
   let providerStarted;
@@ -778,9 +824,17 @@ test('较早消息形成对话摘要且共享模型每日 1000 万 token 上限�
         conversation.id,
         'member-b',
         index % 2 ? 'assistant' : 'user',
-        index === 0 ? '最早的重要要求是使用正式语气' : `历史消息${index}`,
+        index === 0
+          ? '最早的重要要求是使用正式语气'
+          : index === 13
+            ? '历史回答。[KB-CLAIM]'
+            : `历史消息${index}`,
         timestamp,
       );
+  const oldHistory = await f.call('/api/assistant/history', undefined, f.cookie);
+  assert.equal(oldHistory.body.messages.at(-1).content, '历史回答。');
+  const oldConversations = await f.call('/api/assistant/conversations', undefined, f.cookie);
+  assert.equal(oldConversations.body.conversations[0].preview, '历史回答。');
   const answer = await f.call(
     '/api/assistant/chat',
     { conversationId: conversation.id, question: '请继续' },
@@ -788,6 +842,7 @@ test('较早消息形成对话摘要且共享模型每日 1000 万 token 上限�
   );
   assert.equal(answer.status, 200);
   assert.match(prompt, /最早的重要要求是使用正式语气/);
+  assert.doesNotMatch(prompt, /\[KB-CLAIM\]/);
   assert.ok(
     f.app.db
       .prepare('SELECT summary FROM assistant_conversation_memory WHERE conversation_id=?')

@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { retrieveKnowledge } from '../server/assistant-knowledge.mjs';
 import { detectAssistantIntents } from '../server/assistant-tools.mjs';
-import { answerSources } from '../server/assistant-evidence.mjs';
+import {
+  answerSources,
+  cleanAssistantAnswer,
+  createAnswerPresentation,
+} from '../server/assistant-evidence.mjs';
 
 const knowledgeCases = [
   ['协作台可以做什么？', 'KB-OVERVIEW'],
@@ -92,4 +96,25 @@ test('回答只把实际引用的来源标为引用，未引用时如实保留�
     answerSources('错误编号 [KB-UNKNOWN]', candidates),
     candidates.map((source) => ({ ...source, cited: false })),
   );
+});
+
+test('内部引用编号不出现在回答中，普通方括号内容保持原样', () => {
+  const raw =
+    '目前还有岗位。[LIVE-TASK-HALL][KB-CLAIM] 详情见资料。[MATERIAL-CHUNK-27601838-9241-4338-b8b7-7ab802d3e488]\n请保留 [待确认]。';
+  assert.equal(cleanAssistantAnswer(raw), '目前还有岗位。 详情见资料。\n请保留 [待确认]。');
+  assert.equal(cleanAssistantAnswer('见摘录。[MATERIAL-CHUNK-编号]'), '见摘录。');
+  const presentation = createAnswerPresentation();
+  const chunks = [
+    '目前还有岗位。[LI',
+    'VE-TASK-HALL][KB-',
+    'CLAIM] 详情见资料。[MATERIAL-CHUNK-27601838-',
+    '9241-4338-b8b7-7ab802d3e488]\n请保留 [待确认]。',
+  ];
+  const streamed = chunks.map((chunk) => presentation.push(chunk)).join('');
+  assert.doesNotMatch(streamed, /\[(?:LIVE|KB|MATERIAL)-/);
+  assert.match(streamed, /\[待确认\]/);
+  assert.equal(presentation.finish(), cleanAssistantAnswer(raw));
+  const truncated = createAnswerPresentation();
+  assert.equal(truncated.push('还有空缺。[LIVE-'), '还有空缺。');
+  assert.equal(truncated.finish(), '还有空缺。');
 });

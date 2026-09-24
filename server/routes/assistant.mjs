@@ -1,7 +1,11 @@
 import { lookup } from 'node:dns/promises';
 import { createBrowserRelay } from '../assistant-browser-relay.mjs';
 import { testProviderConnection } from '../assistant-connection.mjs';
-import { answerSources } from '../assistant-evidence.mjs';
+import {
+  answerSources,
+  cleanAssistantAnswer,
+  createAnswerPresentation,
+} from '../assistant-evidence.mjs';
 import { encryptAssistantApiKey, decryptAssistantApiKey } from '../assistant-credentials.mjs';
 import {
   assistantInstructions,
@@ -644,6 +648,7 @@ export function createAssistantRoutes({
         };
         if (streaming) res.once('close', abortForDisconnect);
         let answer;
+        let rawAnswer;
         const usageTotal = { prompt: 0, completion: 0 };
         const recordUsage = (usage, messages, answerText = '') => {
           const value = usage || estimatedTokens(messages, answerText);
@@ -775,11 +780,14 @@ export function createAssistantRoutes({
               );
             }
             if (streaming) {
-              const completed = await streamingCompletion(response, (content) =>
-                writeAssistantEvent(res, { type: 'delta', content }),
-              );
-              answer = completed.answer;
-              recordUsage(completed.usage, finalMessages, answer);
+              const presentation = createAnswerPresentation();
+              const completed = await streamingCompletion(response, (content) => {
+                const visible = presentation.push(content);
+                if (visible) writeAssistantEvent(res, { type: 'delta', content: visible });
+              });
+              rawAnswer = completed.answer;
+              answer = presentation.finish();
+              recordUsage(completed.usage, finalMessages, rawAnswer);
             } else {
               let payloadJson;
               try {
@@ -787,9 +795,11 @@ export function createAssistantRoutes({
               } catch {
                 fail(502, '模型服务返回了无法识别的内容');
               }
-              answer = completionText(payloadJson);
-              recordUsage(usageFrom(payloadJson), finalMessages, answer);
+              rawAnswer = completionText(payloadJson);
+              answer = cleanAssistantAnswer(rawAnswer);
+              recordUsage(usageFrom(payloadJson), finalMessages, rawAnswer);
             }
+            if (!answer) fail(502, '小宣暂时没有生成有效回答');
           }
         } catch (error) {
           const message = controller.signal.aborted
@@ -833,7 +843,7 @@ export function createAssistantRoutes({
               ],
         );
         const sources = answerSources(
-          answer,
+          rawAnswer,
           dedupeSources([
             ...assistantContext.sources,
             ...materialSources,

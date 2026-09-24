@@ -1,4 +1,5 @@
 import { id, now } from './store.mjs';
+import { cleanAssistantAnswer } from './assistant-evidence.mjs';
 import { fail } from './validation.mjs';
 
 const MAX_HISTORY_MESSAGES = 12;
@@ -69,7 +70,8 @@ export function createAssistantConversationStore({ get, all, run }) {
     return messages.map((message) => ({
       id: message.id,
       role: message.role,
-      content: message.content,
+      content:
+        message.role === 'assistant' ? cleanAssistantAnswer(message.content) : message.content,
       attachments: (attachments.get(message.id) || []).map(({ id, original_name, mime, size }) => ({
         id,
         original_name,
@@ -102,19 +104,29 @@ export function createAssistantConversationStore({ get, all, run }) {
       `SELECT c.id,c.title,c.created_at AS createdAt,c.updated_at AS updatedAt,
         (SELECT content FROM assistant_messages m WHERE m.conversation_id=c.id
          ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1) AS preview,
+        (SELECT role FROM assistant_messages m WHERE m.conversation_id=c.id
+         ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1) AS previewRole,
         (SELECT COUNT(*) FROM assistant_messages m WHERE m.conversation_id=c.id) AS messageCount
        FROM assistant_conversations c WHERE c.user_id=?
        ORDER BY c.updated_at DESC,c.rowid DESC`,
       userId,
     );
     let blankConversationSeen = false;
-    return conversations.filter((conversation) => {
-      const disposableBlank = conversation.title === '新对话' && conversation.messageCount === 0;
-      if (!disposableBlank) return true;
-      if (blankConversationSeen) return false;
-      blankConversationSeen = true;
-      return true;
-    });
+    return conversations
+      .filter((conversation) => {
+        const disposableBlank = conversation.title === '新对话' && conversation.messageCount === 0;
+        if (!disposableBlank) return true;
+        if (blankConversationSeen) return false;
+        blankConversationSeen = true;
+        return true;
+      })
+      .map(({ previewRole, ...conversation }) => ({
+        ...conversation,
+        preview:
+          previewRole === 'assistant'
+            ? cleanAssistantAnswer(conversation.preview)
+            : conversation.preview,
+      }));
   }
 
   function reusableBlankConversation(userId) {
