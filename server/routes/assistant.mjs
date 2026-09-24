@@ -54,10 +54,10 @@ const MAX_COMPLETION_TOKENS = 2000;
 const SHARED_DAILY_TOKEN_LIMIT = 10000000;
 const UUID = /^[a-f0-9-]{36}$/i;
 const WORKSPACE_TERMS =
-  /协作台|宣传部|任务大厅|我的工作|工作资料|岗位|认领|成果|审核|邀请码|成员与账号|副部长|部长|附件|工时/;
+  /协作台|宣传部|任务大厅|我的工作|工作资料|工作总结|历史任务|岗位|认领|成果|审核|邀请码|成员与账号|副部长|部长|附件|工时/;
 const GENERAL_REQUEST = /(?:帮我|请).{0,4}(?:写一|写个|写份|写段|润色|改写|翻译|计算|起草|取名)/;
 const LIVE_TOOL_HINT =
-  /当前|现在|今天|还有|多少|哪些|有没有|未读|待办|待审核|可认领|缺|进度|截止|通知|消息|提醒/;
+  /当前|现在|今天|还有|多少|哪些|有没有|未读|待办|待审核|可认领|缺|进度|截止|通知|消息|提醒|历史|以前|过去|做过|干过|参与|工时|上传|成果|作品/;
 const ANSWER_STYLES = new Set(['concise', 'balanced', 'detailed', 'unlimited']);
 const CONTEXT_VIEWS = new Set([
   'all',
@@ -736,7 +736,13 @@ export function createAssistantRoutes({
                 : '';
             if (toolPayload) recordUsage(usageFrom(toolPayload), toolRoundMessages, planningAnswer);
             if (toolCalls.length) {
-              assistantContext = runAssistantToolCalls({ get, all }, user, toolCalls, pageContext);
+              assistantContext = runAssistantToolCalls(
+                { get, all },
+                user,
+                toolCalls,
+                pageContext,
+                question,
+              );
               if (assistantContext.sources.length) mode = 'workspace';
               writeStatus('已取得实时数据，正在整理…');
               finalMessages = buildMessages(assistantContext.liveContext, false);

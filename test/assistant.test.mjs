@@ -692,7 +692,6 @@ test('个人回答偏好和数据授权会限制上下文、调整长度并记�
   assert.equal(answer.body.usedLiveData, false);
   assert.ok(answer.body.followups.length > 0);
   assert.ok(answer.body.usage.totalTokens > 0);
-
   const feedback = await f.call(
     `/api/assistant/messages/${answer.body.messageId}/feedback`,
     { rating: 'down', reason: '步骤还不够完整' },
@@ -710,6 +709,22 @@ test('个人回答偏好和数据授权会限制上下文、调整长度并记�
   assert.equal(quality.status, 200);
   assert.equal(quality.body.feedback.negative, 1);
   assert.equal(quality.body.lowRatings[0].reason, '步骤还不够完整');
+  const hiddenHistory = await f.call(
+    '/api/assistant/chat',
+    { question: '我什么时间干了哪些任务？工时多少？' },
+    f.cookie,
+  );
+  assert.equal(hiddenHistory.status, 200);
+  assert.equal(hiddenHistory.body.usedLiveData, false);
+  assert.doesNotMatch(upstream.messages[0].content, /myHistory|LIVE-MY-HISTORY/);
+  const hiddenColleague = await f.call(
+    '/api/assistant/chat',
+    { question: '林同学上传了什么成果？' },
+    f.cookie,
+  );
+  assert.equal(hiddenColleague.status, 200);
+  assert.equal(hiddenColleague.body.usedLiveData, false);
+  assert.doesNotMatch(upstream.messages[0].content, /memberSubmissions|LIVE-MEMBER-SUBMISSIONS/);
 
   const unlimited = await f.call(
     '/api/assistant/settings',
@@ -1002,6 +1017,80 @@ test('小宣通用问答不读取当前任务或沿用上一轮协作台依据',
   assert.equal(writing.body.usedLiveData, false);
   assert.doesNotMatch(prompt, /LIVE-NOTIFICATIONS/);
   assert.ok(!prompt.includes(task.title));
+});
+
+test('小宣在模型上下文中提供本人历史工时与当前账号可见的同学成果', async (t) => {
+  let prompt = '';
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async (url, options) => {
+      prompt = JSON.parse(options.body).messages[0].content;
+      return contentResponse('已按权限查询。');
+    },
+  });
+  t.after(async () => {
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+  const slot = f.app.db.prepare('SELECT id FROM slots LIMIT 1').get();
+  const claimId = randomUUID();
+  const submissionId = randomUUID();
+  const attachmentId = randomUUID();
+  const timestamp = '2026-09-20T08:00:00.000Z';
+  f.app.db
+    .prepare(
+      'INSERT INTO claims (id,slot_id,user_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+    )
+    .run(claimId, slot.id, 'member-a', 'approved', timestamp, timestamp);
+  f.app.db
+    .prepare(
+      'INSERT INTO submissions (id,claim_id,version,note,link,hours,created_at) VALUES (?,?,?,?,?,?,?)',
+    )
+    .run(submissionId, claimId, 1, '已经交付迎新推送', '', 3.5, timestamp);
+  f.app.db
+    .prepare(
+      'INSERT INTO reviews (id,submission_id,user_id,decision,note,created_at) VALUES (?,?,?,?,?,?)',
+    )
+    .run(randomUUID(), submissionId, 'minister', 'approved', '', timestamp);
+  f.app.db
+    .prepare(
+      'INSERT INTO attachments (id,stored_name,original_name,mime,size,sha256,created_at,created_by) VALUES (?,?,?,?,?,?,?,?)',
+    )
+    .run(
+      attachmentId,
+      attachmentId,
+      '迎新推送.pdf',
+      'application/pdf',
+      42,
+      'f'.repeat(64),
+      timestamp,
+      'member-a',
+    );
+  f.app.db
+    .prepare(
+      'INSERT INTO submission_attachments (submission_id,attachment_id,position) VALUES (?,?,?)',
+    )
+    .run(submissionId, attachmentId, 0);
+
+  const memberAnswer = await f.call(
+    '/api/assistant/chat',
+    { question: '林同学上传了什么成果？' },
+    f.cookie,
+  );
+  assert.equal(memberAnswer.status, 200);
+  assert.match(prompt, /已经交付迎新推送/);
+  assert.match(prompt, /迎新推送\.pdf/);
+  assert.ok(memberAnswer.body.sources.some((source) => source.id === 'LIVE-MEMBER-SUBMISSIONS'));
+  const contributor = await f.call('/api/web/demo', { account: 'member-a' });
+  const historyAnswer = await f.call(
+    '/api/assistant/chat',
+    { question: '我什么时间干了哪些任务？工时多少？' },
+    contributor.cookie,
+  );
+  assert.equal(historyAnswer.status, 200);
+  assert.match(prompt, /"approvedHours":3\.5/);
+  assert.match(prompt, /"submittedAt":"2026-09-20T08:00:00\.000Z"/);
+  assert.ok(historyAnswer.body.sources.some((source) => source.id === 'LIVE-MY-HISTORY'));
 });
 
 test('小宣按登录成员权限查询实时待办并携带当前任务上下文', async (t) => {

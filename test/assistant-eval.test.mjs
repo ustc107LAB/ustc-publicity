@@ -21,6 +21,8 @@ const knowledgeCases = [
   ['提交成果必须填写哪些内容？', 'KB-SUBMISSION'],
   ['成果被退回后怎么重新提交？', 'KB-SUBMISSION'],
   ['历史审核意见会保留吗？', 'KB-SUBMISSION'],
+  ['我的历史任务可以查到吗？', 'KB-HISTORY'],
+  ['累计工时怎么算？', 'KB-HISTORY'],
   ['我能退出已经认领的岗位吗？', 'KB-WITHDRAWAL'],
   ['撤回任务以后还能恢复吗？', 'KB-WITHDRAWAL'],
   ['退出认领会释放名额吗？', 'KB-WITHDRAWAL'],
@@ -50,6 +52,10 @@ const knowledgeCases = [
 const taskId = '11111111-1111-4111-8111-111111111111';
 const intentCases = [
   ['我有哪些待办？', {}, ['my_work']],
+  ['我什么时间干了哪些任务？工时多少？', {}, ['my_history']],
+  ['我的历史任务有哪些？', {}, ['my_history']],
+  ['去年我有哪些任务？', {}, ['my_history']],
+  ['林同学上传了什么成果？', {}, ['member_submissions']],
   ['我的任务快到期了吗？', {}, ['my_work']],
   ['哪些成果被退回了？', {}, ['my_work']],
   ['我有多少条未读通知？', {}, ['notifications']],

@@ -385,6 +385,24 @@ async function submitForm(form) {
 
 export function registerEvents() {
   registerDraftEvents();
+  document.addEventListener('keydown', (event) => {
+    const target = event.target;
+    if (
+      target?.id !== 'assistant-question' ||
+      event.key !== 'Enter' ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      event.isComposing ||
+      event.keyCode === 229
+    )
+      return;
+    event.preventDefault();
+    const form = target.closest('form[data-form="assistant"]');
+    if (!form || target.disabled || form.dataset.busy || event.repeat) return;
+    form.requestSubmit();
+  });
   document.addEventListener('click', async (event) => {
     const button = event.target.closest('[data-action]');
     if (!button || button.disabled) return;

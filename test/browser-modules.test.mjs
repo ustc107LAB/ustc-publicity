@@ -167,6 +167,32 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#app').innerHTML, /class="assistant-workspace"/);
   assert.match(nodes.get('#app').innerHTML, /开启新对话/);
   assert.match(nodes.get('#app').innerHTML, /data-form="assistant"/);
+  assert.match(nodes.get('#app').innerHTML, /Enter 发送 · Shift\+Enter 换行/);
+  const keyboardForm = { dataset: { form: 'assistant' }, requestSubmit: () => sends++ };
+  const keyboardTarget = {
+    id: 'assistant-question',
+    disabled: false,
+    closest: () => keyboardForm,
+  };
+  const keyboardHandler = listeners.get('keydown')[0];
+  let sends = 0;
+  const keydown = (options = {}) => {
+    let prevented = false;
+    keyboardHandler({
+      target: keyboardTarget,
+      key: 'Enter',
+      preventDefault: () => (prevented = true),
+      ...options,
+    });
+    return prevented;
+  };
+  assert.equal(keydown(), true);
+  assert.equal(sends, 1);
+  assert.equal(keydown({ shiftKey: true }), false);
+  assert.equal(keydown({ isComposing: true }), false);
+  assert.equal(keydown({ keyCode: 229 }), false);
+  assert.equal(keydown({ repeat: true }), true);
+  assert.equal(sends, 1);
   const { handleAssistantAction, resetAssistant, submitAssistantForm } = await import(
     '../web/actions/assistant-actions.js'
   );

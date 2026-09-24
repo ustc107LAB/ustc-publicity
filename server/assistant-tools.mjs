@@ -1,4 +1,5 @@
 import { canManageTask, isMinister, isTaskManager } from './permissions.mjs';
+import { memberSubmissionHistory, myTaskHistory } from './assistant-history.mjs';
 
 const TOOL_TASK_ID = /^[a-f0-9-]{36}$/i;
 
@@ -9,6 +10,29 @@ export const ASSISTANT_TOOL_DEFINITIONS = Object.freeze([
       name: 'query_my_work',
       description: '查询当前登录成员自己的在手任务、待办、被退回修改和最近验收的工作',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'query_my_history',
+      description: '查询当前登录成员自己过去认领的任务、提交与验收时间、累计验收工时',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'query_member_submissions',
+      description: '按成员姓名、昵称或学号查询当前登录账号有权查看的成果提交记录与附件名称',
+      parameters: {
+        type: 'object',
+        properties: {
+          memberName: { type: 'string', description: '用户问题中明确提到的成员姓名、昵称或学号' },
+        },
+        required: ['memberName'],
+        additionalProperties: false,
+      },
     },
   },
   {
@@ -53,6 +77,10 @@ export const ASSISTANT_TOOL_DEFINITIONS = Object.freeze([
 const intentPatterns = Object.freeze({
   my_work:
     /我的.{0,4}(任务|工作|待办|认领)|我有.{0,4}(任务|工作|待办)|待办|被退回|需要修改|重新提交|快到期|即将截止/,
+  my_history:
+    /(?:我|本人|自己).{0,16}(?:做过|干过|干了|做了|参与过|参与了|历史|以前|过去|工时|累计|完成过)|(?:今年|去年|本月|上个?月|20\d{2}年).{0,12}(?:我|本人|自己).{0,12}(?:任务|工作|工时|成果)|历史任务|个人工时|累计工时|工作记录|工作总结/,
+  member_submissions:
+    /(?:上传|提交|交付).{0,6}(?:什么|哪些|哪份).{0,5}(?:成果|作品|附件)|(?:同学|成员).{0,12}(?:成果|作品)|(?:成果|作品).{0,8}(?:同学|成员)/,
   notifications:
     /(?:我的|有|多少|查看|最近|未读|协作台|站内).{0,6}(?:通知|消息|提醒)|(?:通知|消息|提醒).{0,6}(?:多少|未读|有哪些|查看)/,
   review_queue: /待审核|审核.{0,5}(成果|任务|几个|哪些)|谁.{0,4}(没提交|未提交)|还没提交/,
@@ -142,6 +170,17 @@ export function detectAssistantIntents(question, context = {}) {
   const intents = [];
   for (const [intent, pattern] of Object.entries(intentPatterns)) {
     if (pattern.test(question)) intents.push(intent);
+  }
+  if (
+    intents.includes('my_history') &&
+    !/(可认领|能认领|可以认领|空缺|剩余名额|还缺)/.test(question)
+  ) {
+    const availableIndex = intents.indexOf('available_tasks');
+    if (availableIndex >= 0) intents.splice(availableIndex, 1);
+  }
+  if (intents.includes('my_history') && !/(待办|进行中|现在|当前|还没)/.test(question)) {
+    const workIndex = intents.indexOf('my_work');
+    if (workIndex >= 0) intents.splice(workIndex, 1);
   }
   const refersToCurrentTask =
     context.taskId &&
@@ -330,6 +369,25 @@ export function collectAssistantContext(database, user, question, pageContext = 
     sources.push(source('LIVE-MY-WORK', '我的工作实时数据', '#mine', generatedAt));
     actions.push(action('OPEN-MY-WORK', '查看我的工作', '#mine'));
   }
+  if (intents.includes('my_history')) {
+    data.myHistory = myTaskHistory(database, user, question);
+    sources.push(source('LIVE-MY-HISTORY', '我的历史任务与验收工时', '#mine', generatedAt));
+    actions.push(action('OPEN-MY-HISTORY', '查看我的工作', '#mine'));
+  }
+  if (intents.includes('member_submissions')) {
+    data.memberSubmissions = memberSubmissionHistory(database, user, question);
+    sources.push(
+      source('LIVE-MEMBER-SUBMISSIONS', '当前账号可见的成员成果记录', '#all', generatedAt),
+    );
+    for (const result of data.memberSubmissions.records.slice(0, 4))
+      actions.push(
+        action(
+          `OPEN-MEMBER-RESULT-${result.taskId}`,
+          `查看任务：${result.task}`,
+          `#task/${result.taskId}`,
+        ),
+      );
+  }
   if (intents.includes('notifications')) {
     data.notifications = notifications(database, user);
     sources.push(source('LIVE-NOTIFICATIONS', '我的通知实时数据', '#notifications', generatedAt));
@@ -385,7 +443,14 @@ export function collectAssistantContext(database, user, question, pageContext = 
 // Executes one model-issued tool call against permission-scoped live data.
 // Returns { key, intent, data, source, action } or null when the call is unknown
 // or references an unreadable task.
-export function executeAssistantToolCall(database, user, name, args, pageContext = {}) {
+export function executeAssistantToolCall(
+  database,
+  user,
+  name,
+  args,
+  pageContext = {},
+  question = '',
+) {
   const generatedAt = new Date().toISOString();
   switch (name) {
     case 'query_my_work':
@@ -396,6 +461,31 @@ export function executeAssistantToolCall(database, user, name, args, pageContext
         source: source('LIVE-MY-WORK', '我的工作实时数据', '#mine', generatedAt),
         action: action('OPEN-MY-WORK', '查看我的工作', '#mine'),
       };
+    case 'query_my_history':
+      return {
+        key: 'myHistory',
+        intent: 'my_history',
+        data: myTaskHistory(database, user, question),
+        source: source('LIVE-MY-HISTORY', '我的历史任务与验收工时', '#mine', generatedAt),
+        action: action('OPEN-MY-HISTORY', '查看我的工作', '#mine'),
+      };
+    case 'query_member_submissions': {
+      const memberName = typeof args?.memberName === 'string' ? args.memberName.trim() : '';
+      if (!memberName || !question.includes(memberName)) return null;
+      const results = memberSubmissionHistory(database, user, question);
+      return {
+        key: 'memberSubmissions',
+        intent: 'member_submissions',
+        data: results,
+        source: source(
+          'LIVE-MEMBER-SUBMISSIONS',
+          '当前账号可见的成员成果记录',
+          '#all',
+          generatedAt,
+        ),
+        action: action('OPEN-TASK-HALL', '查看任务大厅', '#all'),
+      };
+    }
     case 'query_notifications':
       return {
         key: 'notifications',
@@ -456,7 +546,7 @@ export function executeAssistantToolCall(database, user, name, args, pageContext
 // Runs the tool calls of one model response and merges results into the same
 // shape collectAssistantContext returns, so the final prompt is identical to
 // the regex-routed path.
-export function runAssistantToolCalls(database, user, toolCalls, pageContext = {}) {
+export function runAssistantToolCalls(database, user, toolCalls, pageContext = {}, question = '') {
   const generatedAt = new Date().toISOString();
   const data = {};
   const sources = [];
@@ -473,7 +563,7 @@ export function runAssistantToolCalls(database, user, toolCalls, pageContext = {
     } catch {
       continue;
     }
-    const result = executeAssistantToolCall(database, user, name, args, pageContext);
+    const result = executeAssistantToolCall(database, user, name, args, pageContext, question);
     if (!result) continue;
     data[result.key] = result.data;
     sources.push(result.source);
