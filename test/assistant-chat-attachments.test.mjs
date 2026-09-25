@@ -4,9 +4,38 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseOffice } from 'officeparser';
+import { unzipSync, zipSync } from 'fflate';
 import { createApp } from '../server/app.mjs';
 
 const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const tinyPng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XKZkAAAAASUVORK5CYII=',
+  'base64',
+);
+
+async function docxWithImage() {
+  const source = await parseOffice(Buffer.from('# 活动图示\n请根据图中的信息说明安排。'), {
+    fileType: 'md',
+  });
+  const generated = await source.to('docx');
+  const parts = unzipSync(generated.value);
+  const document = Buffer.from(parts['word/document.xml']).toString('utf8');
+  parts['word/document.xml'] = Buffer.from(
+    document.replace(
+      '</w:body>',
+      '<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdImage"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body>',
+    ),
+  );
+  const relationships = Buffer.from(parts['word/_rels/document.xml.rels']).toString('utf8');
+  parts['word/_rels/document.xml.rels'] = Buffer.from(
+    relationships.replace(
+      '</Relationships>',
+      '<Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>',
+    ),
+  );
+  parts['word/media/image1.png'] = tinyPng;
+  return zipSync(parts);
+}
 
 async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'publicity-chat-attachments-'));
@@ -17,6 +46,7 @@ async function fixture(t) {
     demo: true,
     uploadDir,
     llmApiKey: 'test-only-key',
+    assistantCredentialKey: 'chat-image-test-encryption-key-32-chars',
     llmFetch: async (_url, options) => {
       calls.push(JSON.parse(options.body));
       if (providerStatus !== 200)
@@ -73,6 +103,7 @@ async function fixture(t) {
   }
   return {
     app,
+    base,
     calls,
     uploadDir,
     login,
@@ -81,9 +112,9 @@ async function fixture(t) {
   };
 }
 
-function chatForm(question, attachments) {
+function chatForm(question, attachments, extra = {}) {
   const form = new FormData();
-  form.append('payload', JSON.stringify({ question, stream: true }));
+  form.append('payload', JSON.stringify({ question, stream: true, ...extra }));
   for (const { bytes, mime, name } of attachments)
     form.append('attachments', new Blob([bytes], { type: mime }), name);
   return form;
@@ -248,6 +279,120 @@ test('小宣可收图片并明确不识图；无效文档拒绝且清除临时�
   assert.equal(invalid.status, 400);
   assert.match(invalid.body.error, /文件内容与扩展名不匹配/);
   assert.deepEqual(readdirSync(join(f.uploadDir, '.pending')), []);
+});
+
+test('小宣在识图开启后读取 DOCX 内嵌图片，同时保留正文与权限边界', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.login('member-b');
+  const document = await docxWithImage();
+  const files = [{ bytes: document, mime: docxMime, name: '活动图示.docx' }];
+  const before = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('图中有什么？', files),
+  });
+  assert.equal(before.status, 200);
+  assert.equal(typeof f.calls.at(-1).messages.at(-1).content, 'string');
+  await f.request('/api/assistant/settings', owner, {
+    method: 'PUT',
+    data: { transport: 'server', visionEnabled: true },
+  });
+  const answer = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('识别文档里的图片', files),
+  });
+  assert.equal(answer.status, 200);
+  const content = f.calls.at(-1).messages.at(-1).content;
+  assert.match(content[0].text, /活动图示/);
+  assert.match(content[0].text, /文档内 1 张图片已发送/);
+  assert.match(content[1].text, /内嵌图片 1/);
+  assert.equal(content[2].type, 'image_url');
+  assert.deepEqual(Buffer.from(content[2].image_url.url.split(',')[1], 'base64'), tinyPng);
+  const done = answer.body.find((event) => event.type === 'done');
+  const followup = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: { question: '请继续', conversationId: done.conversationId },
+  });
+  assert.equal(followup.status, 200);
+  assert.equal(typeof f.calls.at(-1).messages.at(-1).content, 'string');
+});
+
+test('本机直连只允许当前账号在当前模型请求中获取 DOCX 图片', async (t) => {
+  const f = await fixture(t);
+  const owner = await f.login('member-b');
+  const other = await f.login('minister');
+  const settings = await f.request('/api/assistant/settings', owner, {
+    method: 'PUT',
+    data: {
+      transport: 'browser',
+      baseUrl: 'https://api.llm.ustc.edu.cn/v1',
+      model: 'vision-test',
+      apiKey: 'browser-fixture-key',
+      visionEnabled: true,
+    },
+  });
+  assert.equal(settings.status, 200);
+  const revision = f.app.db
+    .prepare('SELECT revision FROM assistant_browser_settings LIMIT 1')
+    .get()?.revision;
+  assert.ok(revision);
+  const response = await fetch(f.base + '/api/assistant/chat', {
+    method: 'POST',
+    headers: { Cookie: owner, Origin: f.base },
+    body: chatForm(
+      '识别内嵌图片',
+      [{ bytes: await docxWithImage(), mime: docxMime, name: '图示.docx' }],
+      { transport: 'browser', browserRevision: revision },
+    ),
+  });
+  assert.equal(response.status, 200);
+  let buffer = '';
+  let requestId;
+  let completed;
+  for await (const chunk of response.body) {
+    buffer += new TextDecoder().decode(chunk);
+    let newline;
+    while ((newline = buffer.indexOf('\n')) >= 0) {
+      const event = JSON.parse(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      if (event.type === 'browser-provider-request') {
+        requestId = event.requestId;
+        assert.ok(
+          event.payload.messages
+            .at(-1)
+            .content.some((part) => part.image_url?.url === 'assistant-docx:0'),
+        );
+        const path = f.base + `/api/assistant/browser-image/${requestId}/0`;
+        assert.equal((await fetch(path, { headers: { Cookie: other } })).status, 404);
+        const image = await fetch(path, { headers: { Cookie: owner } });
+        assert.equal(image.status, 200);
+        assert.equal(image.headers.get('content-type'), 'image/png');
+        assert.deepEqual(Buffer.from(await image.arrayBuffer()), tinyPng);
+        const reply = await fetch(f.base + `/api/assistant/browser-response/${requestId}`, {
+          method: 'POST',
+          headers: { Cookie: owner, Origin: f.base, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sequence: 0,
+            status: 200,
+            contentType: 'application/json',
+            chunk: JSON.stringify({ choices: [{ message: { content: '我看到了图示。' } }] }),
+            done: true,
+          }),
+        });
+        assert.equal(reply.status, 200);
+      }
+      if (event.type === 'done') completed = event;
+    }
+  }
+  assert.equal(completed.answer, '我看到了图示。');
+  assert.equal(
+    (
+      await fetch(f.base + `/api/assistant/browser-image/${requestId}/0`, {
+        headers: { Cookie: owner },
+      })
+    ).status,
+    404,
+  );
+  assert.equal(f.calls.length, 0);
 });
 
 test('不支持图片的模型拒绝请求时提示关闭识图且不保存附件', async (t) => {

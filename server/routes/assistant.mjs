@@ -19,6 +19,7 @@ import {
 } from '../assistant-tools.mjs';
 import { materialIndexStatus, retrieveIndexedMaterials } from '../assistant-material-index.mjs';
 import {
+  chatEmbeddedImages,
   chatMessageContent,
   prepareChatAttachments,
   providerPayloadWithImages,
@@ -290,6 +291,12 @@ export function createAssistantRoutes({
     const browserResponse = path.match(/^\/api\/assistant\/browser-response\/([a-f0-9-]{36})$/i);
     if (browserResponse && method === 'POST')
       return browserRelay.receive(user.id, browserResponse[1], await body(req, 96 * 1024));
+    const browserImage = path.match(/^\/api\/assistant\/browser-image\/([a-f0-9-]{36})\/([0-7])$/i);
+    if (browserImage && method === 'GET') {
+      const image = browserRelay.image(user.id, browserImage[1], Number(browserImage[2]));
+      res.setHeader('Cache-Control', 'no-store');
+      return { __binary: image.bytes, mime: image.mime, filename: 'assistant-image', inline: true };
+    }
     if (path === '/api/assistant/settings' && method === 'GET') return publicSettings(user);
     if (path === '/api/assistant/settings' && method === 'PUT') {
       const input = await body(req, 8 * 1024);
@@ -566,6 +573,7 @@ export function createAssistantRoutes({
           uploaded,
           preferences.visionEnabled,
         );
+        const embeddedImages = chatEmbeddedImages(preparedAttachments);
         const userContent = chatMessageContent(
           question,
           preparedAttachments,
@@ -676,6 +684,7 @@ export function createAssistantRoutes({
             ? await browserRelay.request({
                 userId: user.id,
                 payload,
+                images: embeddedImages,
                 signal: controller.signal,
                 emit: (event) => writeAssistantEvent(res, event),
               })
@@ -687,7 +696,7 @@ export function createAssistantRoutes({
                 },
                 body: JSON.stringify(
                   hasVisionImages
-                    ? await providerPayloadWithImages(payload, uploaded, imageCache)
+                    ? await providerPayloadWithImages(payload, uploaded, embeddedImages, imageCache)
                     : payload,
                 ),
                 signal: controller.signal,

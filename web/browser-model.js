@@ -9,6 +9,14 @@ const browserImageMime = new Map([
 ]);
 const imageDataCache = new WeakMap();
 
+function bytesDataUrl(buffer, mime) {
+  const bytes = new Uint8Array(buffer);
+  const chunks = [];
+  for (let offset = 0; offset < bytes.length; offset += 32768)
+    chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 32768)));
+  return `data:${mime};base64,${btoa(chunks.join(''))}`;
+}
+
 async function imageDataUrl(file) {
   const extension = String(file?.name || '')
     .split('.')
@@ -21,13 +29,7 @@ async function imageDataUrl(file) {
   if (!cached) {
     cached = file
       .arrayBuffer()
-      .then((buffer) => {
-        const bytes = new Uint8Array(buffer);
-        const chunks = [];
-        for (let offset = 0; offset < bytes.length; offset += 32768)
-          chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 32768)));
-        return `data:${mime};base64,${btoa(chunks.join(''))}`;
-      })
+      .then((buffer) => bytesDataUrl(buffer, mime))
       .catch(() => {
         throw Error('图片附件无法读取');
       });
@@ -36,19 +38,42 @@ async function imageDataUrl(file) {
   return cached;
 }
 
-export async function hydrateBrowserImages(payload, files) {
+async function embeddedImageDataUrl(requestId, index, signal) {
+  if (!/^[a-f0-9-]{36}$/i.test(requestId || '')) throw Error('文档内图片附件请求无效');
+  const response = await fetch(`/api/assistant/browser-image/${requestId}/${index}`, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    signal,
+  });
+  const mime = String(response.headers.get('content-type') || '').split(';')[0];
+  if (!response.ok || ![...browserImageMime.values()].includes(mime))
+    throw Error('文档内图片附件无法读取');
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength > 10 * 1024 * 1024) throw Error('文档内图片附件过大');
+  return bytesDataUrl(bytes, mime);
+}
+
+export async function hydrateBrowserImages(payload, files, requestId, signal) {
   const messages = await Promise.all(
     payload.messages.map(async (message) => {
       if (!Array.isArray(message.content)) return message;
       const content = await Promise.all(
         message.content.map(async (part) => {
-          const match = /^assistant-upload:([0-4])$/.exec(part.image_url?.url || '');
-          if (part.type !== 'image_url' || !match) return part;
-          const file = files[Number(match[1])];
-          if (!file) throw Error('本机图片附件不存在，请重新添加后发送');
+          if (part.type !== 'image_url') return part;
+          const reference = part.image_url?.url || '';
+          const upload = /^assistant-upload:([0-4])$/.exec(reference);
+          const embedded = /^assistant-docx:([0-7])$/.exec(reference);
+          if (!upload && !embedded) return part;
+          const file = upload ? files[Number(upload[1])] : null;
+          if (upload && !file) throw Error('本机图片附件不存在，请重新添加后发送');
           return {
             ...part,
-            image_url: { ...part.image_url, url: await imageDataUrl(file) },
+            image_url: {
+              ...part.image_url,
+              url: upload
+                ? await imageDataUrl(file)
+                : await embeddedImageDataUrl(requestId, embedded[1], signal),
+            },
           };
         }),
       );
@@ -153,7 +178,7 @@ export async function relayBrowserModel(event, config, signal, files = []) {
     if (!/^[a-f0-9-]{36}$/i.test(event.requestId) || !config) throw Error('本机配置不可用');
     const response = await requestModel(
       config,
-      await hydrateBrowserImages(event.payload, files),
+      await hydrateBrowserImages(event.payload, files, event.requestId, signal),
       signal,
     );
     if (!response.ok) {

@@ -5,7 +5,7 @@ import { fail } from './validation.mjs';
 // is accepted here, and this transport never opens an outbound model connection.
 export function createBrowserRelay() {
   const pending = new Map();
-  function request({ userId, payload, signal, emit }) {
+  function request({ userId, payload, images = [], signal, emit }) {
     return new Promise((resolve, reject) => {
       if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
       const requestId = randomUUID();
@@ -27,6 +27,7 @@ export function createBrowserRelay() {
       const abort = () => stop(new DOMException('Aborted', 'AbortError'));
       pending.set(requestId, {
         userId,
+        images,
         sequence: 0,
         bytes: 0,
         started: false,
@@ -44,6 +45,12 @@ export function createBrowserRelay() {
       }
     });
   }
+  function image(userId, requestId, index) {
+    const item = pending.get(requestId);
+    const selected = item?.userId === userId ? item.images[index] : null;
+    if (!selected) fail(404, '本机图片请求已结束或不存在');
+    return selected;
+  }
   function receive(userId, requestId, input) {
     const item = pending.get(requestId);
     if (!item || item.userId !== userId) fail(404, '本机请求已结束或不存在');
@@ -53,7 +60,7 @@ export function createBrowserRelay() {
         Object.assign(
           Error(
             input.reason === 'image'
-              ? '本机图片附件无法读取，请重新添加图片后发送'
+              ? '本机图片附件无法读取，请重新添加附件后发送'
               : '本机直连失败，请确认校园网连接及模型接口的浏览器跨域设置；不会改用服务器请求',
           ),
           { status: 502 },
@@ -101,5 +108,5 @@ export function createBrowserRelay() {
     }
     return { ok: true };
   }
-  return { request, receive };
+  return { request, receive, image };
 }

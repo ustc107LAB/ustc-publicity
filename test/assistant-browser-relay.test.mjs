@@ -29,6 +29,46 @@ test("browser fills only this request's image references before calling the mode
   await assert.rejects(hydrateBrowserImages(payload, files.slice(0, 1)), /图片附件不存在/);
 });
 
+test('browser fetches DOCX pictures only for the active request', async () => {
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+  const relay = createBrowserRelay();
+  const controller = new AbortController();
+  let event;
+  const result = relay.request({
+    userId: 'owner',
+    payload: {
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'assistant-docx:0' } }],
+        },
+      ],
+    },
+    images: [{ bytes: png, mime: 'image/png' }],
+    signal: controller.signal,
+    emit: (value) => (event = value),
+  });
+  assert.throws(() => relay.image('other', event.requestId, 0), { status: 404 });
+  assert.deepEqual(relay.image('owner', event.requestId, 0).bytes, png);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (path, options) => {
+    assert.equal(path, `/api/assistant/browser-image/${event.requestId}/0`);
+    assert.equal(options.credentials, 'same-origin');
+    const image = relay.image('owner', event.requestId, 0);
+    return new Response(image.bytes, { headers: { 'Content-Type': image.mime } });
+  };
+  try {
+    const hydrated = await hydrateBrowserImages(event.payload, [], event.requestId);
+    const url = hydrated.messages[0].content[0].image_url.url;
+    assert.deepEqual(Buffer.from(url.split(',')[1], 'base64'), png);
+  } finally {
+    globalThis.fetch = originalFetch;
+    controller.abort();
+  }
+  await assert.rejects(result);
+  assert.throws(() => relay.image('owner', event.requestId, 0), { status: 404 });
+});
+
 test('browser relay enforces owner and sequence, streams chunks and removes completed requests', async () => {
   const relay = createBrowserRelay();
   const controller = new AbortController();
@@ -104,7 +144,7 @@ test('browser relay gives a specific message when the selected image is unavaila
     },
   });
   relay.receive('a', event.requestId, { sequence: 0, failed: true, reason: 'image' });
-  await assert.rejects(response, /重新添加图片/);
+  await assert.rejects(response, /重新添加附件/);
 });
 
 test('browser chat works without any server model credentials or outbound provider fetch', async (t) => {
