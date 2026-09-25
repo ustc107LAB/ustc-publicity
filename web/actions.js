@@ -31,6 +31,7 @@ import {
   continueReview,
 } from './actions/task-actions.js';
 import {
+  addAssistantFiles,
   handleAssistantAction,
   resetAssistant,
   selectAssistantFiles,
@@ -385,6 +386,46 @@ async function submitForm(form) {
 
 export function registerEvents() {
   registerDraftEvents();
+  const hasDraggedFiles = (event) => {
+    const types = event.dataTransfer?.types;
+    return Boolean(
+      types?.contains?.('Files') ||
+        [...(types || [])].includes('Files') ||
+        event.dataTransfer?.files?.length,
+    );
+  };
+  const assistantDropZone = (event) =>
+    S.view === 'assistant' && hasDraggedFiles(event)
+      ? event.target?.closest?.('.assistant-chat-panel')
+      : null;
+  document.addEventListener('dragenter', (event) => {
+    assistantDropZone(event)?.classList.add('assistant-drag-active');
+  });
+  document.addEventListener('dragover', (event) => {
+    const zone = assistantDropZone(event);
+    if (!zone) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    zone.classList.add('assistant-drag-active');
+  });
+  document.addEventListener('dragleave', (event) => {
+    const zone = assistantDropZone(event);
+    if (zone && (!event.relatedTarget || !zone.contains(event.relatedTarget)))
+      zone.classList.remove('assistant-drag-active');
+  });
+  document.addEventListener('drop', (event) => {
+    if (S.view !== 'assistant' || !hasDraggedFiles(event)) return;
+    event.preventDefault();
+    const zone = event.target?.closest?.('.assistant-chat-panel');
+    zone?.classList.remove('assistant-drag-active');
+    if (!zone) return;
+    try {
+      addAssistantFiles(event.dataTransfer.files);
+      $('#assistant-question')?.focus();
+    } catch (error) {
+      notify(error.message);
+    }
+  });
   document.addEventListener('keydown', (event) => {
     const target = event.target;
     if (

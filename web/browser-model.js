@@ -62,7 +62,7 @@ export async function hydrateBrowserImages(payload, files, requestId, signal) {
           if (part.type !== 'image_url') return part;
           const reference = part.image_url?.url || '';
           const upload = /^assistant-upload:([0-4])$/.exec(reference);
-          const embedded = /^assistant-docx:([0-7])$/.exec(reference);
+          const embedded = /^assistant-document:([0-7])$/.exec(reference);
           if (!upload && !embedded) return part;
           const file = upload ? files[Number(upload[1])] : null;
           if (upload && !file) throw Error('本机图片附件不存在，请重新添加后发送');

@@ -3,19 +3,20 @@ import { readFile } from 'node:fs/promises';
 import { validateUploadedAttachments } from './attachments.mjs';
 import { parseInWorker } from './assistant-material-index.mjs';
 import { extractDocxImagesInWorker } from './assistant-docx-images.mjs';
+import { renderScannedPdfPagesInWorker } from './assistant-pdf-pages.mjs';
 
 const readable = new Set(['.pdf', '.docx', '.pptx', '.xlsx']);
 const imageMime = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const imageReference = /^assistant-upload:([0-4])$/;
-const docxImageReference = /^assistant-docx:([0-7])$/;
+const documentImageReference = /^assistant-document:([0-7])$/;
 const MAX_FILE_TEXT = 6000;
 const MAX_TOTAL_TEXT = 30000;
 
 export async function prepareChatAttachments(files, visionEnabled = false) {
   const validated = validateUploadedAttachments(files);
   let remaining = MAX_TOTAL_TEXT;
-  let remainingEmbeddedImages = 8;
-  let remainingEmbeddedBytes = 20 * 1024 * 1024;
+  let remainingDocumentImages = 8;
+  let remainingDocumentBytes = 20 * 1024 * 1024;
   const prepared = [];
   for (const [index, file] of files.entries()) {
     const extension = extname(file.name).toLowerCase();
@@ -30,24 +31,46 @@ export async function prepareChatAttachments(files, visionEnabled = false) {
       });
       continue;
     }
-    let embeddedImages = [];
+    let documentImages = [];
     let imageNotice = '';
-    if (extension === '.docx' && visionEnabled) {
+    if (visionEnabled && (extension === '.docx' || extension === '.pdf')) {
       try {
-        const extracted = await extractDocxImagesInWorker(file.tempPath);
+        const extracted =
+          extension === '.docx'
+            ? await extractDocxImagesInWorker(file.tempPath)
+            : await renderScannedPdfPagesInWorker(
+                file.tempPath,
+                remainingDocumentImages,
+                remainingDocumentBytes,
+              );
         let omitted = extracted.omitted;
-        for (const image of extracted.images) {
-          if (remainingEmbeddedImages > 0 && image.bytes.length <= remainingEmbeddedBytes) {
-            embeddedImages.push(image);
-            remainingEmbeddedImages--;
-            remainingEmbeddedBytes -= image.bytes.length;
+        for (const [imageIndex, image] of extracted.images.entries()) {
+          if (remainingDocumentImages > 0 && image.bytes.length <= remainingDocumentBytes) {
+            documentImages.push({
+              ...image,
+              description: image.description || `内嵌图片 ${imageIndex + 1}`,
+            });
+            remainingDocumentImages--;
+            remainingDocumentBytes -= image.bytes.length;
           } else omitted++;
         }
-        if (embeddedImages.length)
-          imageNotice = `文档内 ${embeddedImages.length} 张图片已发送给本轮模型识别；后续追问不会自动重复发送图片。`;
-        if (omitted) imageNotice += `另有 ${omitted} 张图片因格式、数量或大小限制未发送。`;
+        if (documentImages.length)
+          imageNotice =
+            extension === '.pdf'
+              ? `扫描版 PDF 的第 ${documentImages.map((image) => image.pageNumber).join('、')} 页已发送给本轮模型识别；后续追问不会自动重复发送页面。`
+              : `文档内 ${documentImages.length} 张图片已发送给本轮模型识别；后续追问不会自动重复发送图片。`;
+        if (omitted)
+          imageNotice +=
+            extension === '.pdf'
+              ? `另有 ${omitted} 页扫描内容因数量或大小限制未发送。`
+              : `另有 ${omitted} 张图片因格式、数量或大小限制未发送。`;
+        if (extracted.unexamined)
+          imageNotice += `仅检查 PDF 前 40 页，后续 ${extracted.unexamined} 页未检查。`;
       } catch {
-        imageNotice = '文档内图片未能提取，本轮只读取可提取的文字。';
+        imageNotice =
+          extension === '.pdf'
+            ? 'PDF 页面未能渲染，本轮只读取可提取的文字。'
+            : '文档内图片未能提取，本轮只读取可提取的文字。';
       }
     }
     let chunks;
@@ -56,8 +79,10 @@ export async function prepareChatAttachments(files, visionEnabled = false) {
     } catch {
       prepared.push({
         file,
-        embeddedImages,
-        contextText: `这个文档未能提取文字，可能受密码保护或格式损坏；不能根据其正文回答。${imageNotice}`,
+        documentImages,
+        contextText: documentImages.length
+          ? `这个文档未能提取正文文字，请依据本轮发送的页面或图片回答。${imageNotice}`
+          : `这个文档未能提取文字，可能受密码保护或格式损坏；不能根据其正文回答。${imageNotice}`,
       });
       continue;
     }
@@ -68,8 +93,8 @@ export async function prepareChatAttachments(files, visionEnabled = false) {
     if (!text.trim()) {
       prepared.push({
         file,
-        embeddedImages,
-        contextText: `这个文档没有可提取的文字。${imageNotice || '扫描件暂不支持 OCR。'}`,
+        documentImages,
+        contextText: `这个文档没有可提取的文字。${imageNotice || (extension === '.pdf' ? (visionEnabled ? '没有找到可发送的扫描页面。' : '扫描版 PDF 需开启识图才能读取页面。') : '无法根据正文回答。')}`,
       });
       continue;
     }
@@ -78,7 +103,7 @@ export async function prepareChatAttachments(files, visionEnabled = false) {
     remaining -= excerpt.length;
     prepared.push({
       file,
-      embeddedImages,
+      documentImages,
       contextText:
         excerpt +
         (text.length > excerpt.length ? '\n[附件内容较长，本次只读取了前面的文字。]' : '') +
@@ -109,14 +134,14 @@ export function chatMessageContent(question, attachments, visionEnabled) {
           type: 'image_url',
           image_url: { url: `assistant-upload:${attachment.imageIndex}`, detail: 'auto' },
         });
-      for (const [imageIndex] of (attachment.embeddedImages || []).entries()) {
+      for (const image of attachment.documentImages || []) {
         imageParts.push({
           type: 'text',
-          text: `附件 ${attachmentIndex + 1}「${attachment.file.name}」内嵌图片 ${imageIndex + 1}：`,
+          text: `附件 ${attachmentIndex + 1}「${attachment.file.name}」${image.description}：`,
         });
         imageParts.push({
           type: 'image_url',
-          image_url: { url: `assistant-docx:${embeddedIndex++}`, detail: 'auto' },
+          image_url: { url: `assistant-document:${embeddedIndex++}`, detail: 'auto' },
         });
       }
     }
@@ -124,14 +149,14 @@ export function chatMessageContent(question, attachments, visionEnabled) {
   return imageParts.length ? [{ type: 'text', text }, ...imageParts] : text;
 }
 
-export function chatEmbeddedImages(attachments) {
-  return attachments.flatMap((attachment) => attachment.embeddedImages || []);
+export function chatDocumentImages(attachments) {
+  return attachments.flatMap((attachment) => attachment.documentImages || []);
 }
 
 export async function providerPayloadWithImages(
   payload,
   files,
-  embeddedImages = [],
+  documentImages = [],
   cache = new Map(),
 ) {
   const messages = await Promise.all(
@@ -142,8 +167,8 @@ export async function providerPayloadWithImages(
           if (part.type !== 'image_url') return part;
           const reference = part.image_url?.url || '';
           const upload = imageReference.exec(reference);
-          const embedded = docxImageReference.exec(reference);
-          if (!upload && !embedded) return part;
+          const document = documentImageReference.exec(reference);
+          if (!upload && !document) return part;
           let url = cache.get(reference);
           if (!url && upload) {
             const file = files[Number(upload[1])];
@@ -151,8 +176,8 @@ export async function providerPayloadWithImages(
             const mime = validateUploadedAttachments([file])[0].mime;
             if (!imageMime.has(mime)) throw Error('附件不是支持的图片格式');
             url = `data:${mime};base64,${(await readFile(file.tempPath)).toString('base64')}`;
-          } else if (!url && embedded) {
-            const image = embeddedImages[Number(embedded[1])];
+          } else if (!url && document) {
+            const image = documentImages[Number(document[1])];
             if (!image || !imageMime.has(image.mime)) throw Error('文档内图片不存在');
             url = `data:${image.mime};base64,${image.bytes.toString('base64')}`;
           }

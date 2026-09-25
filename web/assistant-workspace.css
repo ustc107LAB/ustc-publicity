@@ -167,11 +167,27 @@
   background: transparent;
 }
 .assistant-chat-panel {
+  position: relative;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: radial-gradient(circle at 88% 5%, rgba(229, 178, 92, 0.12), transparent 26%), #f8fafc;
+}
+.assistant-chat-panel.assistant-drag-active::after {
+  content: '松开以添加文件或图片';
+  position: absolute;
+  inset: 12px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  border: 2px dashed #4867bc;
+  border-radius: 18px;
+  color: #2c4e95;
+  background: rgba(238, 244, 255, 0.94);
+  font-size: 18px;
+  font-weight: 700;
+  pointer-events: none;
 }
 .assistant-chat-header {
   min-height: 78px;

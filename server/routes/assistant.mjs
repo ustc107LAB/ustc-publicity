@@ -19,7 +19,7 @@ import {
 } from '../assistant-tools.mjs';
 import { materialIndexStatus, retrieveIndexedMaterials } from '../assistant-material-index.mjs';
 import {
-  chatEmbeddedImages,
+  chatDocumentImages,
   chatMessageContent,
   prepareChatAttachments,
   providerPayloadWithImages,
@@ -573,7 +573,7 @@ export function createAssistantRoutes({
           uploaded,
           preferences.visionEnabled,
         );
-        const embeddedImages = chatEmbeddedImages(preparedAttachments);
+        const documentImages = chatDocumentImages(preparedAttachments);
         const userContent = chatMessageContent(
           question,
           preparedAttachments,
@@ -684,7 +684,7 @@ export function createAssistantRoutes({
             ? await browserRelay.request({
                 userId: user.id,
                 payload,
-                images: embeddedImages,
+                images: documentImages,
                 signal: controller.signal,
                 emit: (event) => writeAssistantEvent(res, event),
               })
@@ -696,7 +696,7 @@ export function createAssistantRoutes({
                 },
                 body: JSON.stringify(
                   hasVisionImages
-                    ? await providerPayloadWithImages(payload, uploaded, embeddedImages, imageCache)
+                    ? await providerPayloadWithImages(payload, uploaded, documentImages, imageCache)
                     : payload,
                 ),
                 signal: controller.signal,

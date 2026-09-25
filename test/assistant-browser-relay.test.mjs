@@ -40,7 +40,7 @@ test('browser fetches DOCX pictures only for the active request', async () => {
       messages: [
         {
           role: 'user',
-          content: [{ type: 'image_url', image_url: { url: 'assistant-docx:0' } }],
+          content: [{ type: 'image_url', image_url: { url: 'assistant-document:0' } }],
         },
       ],
     },

@@ -89,6 +89,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
       '#assistant-stream-output',
       '#assistant-reader-status',
       '.assistant-page-conversation',
+      '.assistant-selected-files',
       '.assistant-workspace',
     ].map((key) => [key, { innerHTML: '', textContent: '', scrollHeight: 100 }]),
   );
@@ -168,6 +169,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#app').innerHTML, /开启新对话/);
   assert.match(nodes.get('#app').innerHTML, /data-form="assistant"/);
   assert.match(nodes.get('#app').innerHTML, /Enter 发送 · Shift\+Enter 换行/);
+  assert.match(nodes.get('#app').innerHTML, /文件或图片可直接拖到聊天区/);
   const keyboardForm = { dataset: { form: 'assistant' }, requestSubmit: () => sends++ };
   const keyboardTarget = {
     id: 'assistant-question',
@@ -208,6 +210,45 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     },
   );
   assert.match(nodes.get('#app').innerHTML, /个人配置/);
+  const dragClasses = new Set();
+  const dropZone = {
+    classList: {
+      add: (name) => dragClasses.add(name),
+      remove: (name) => dragClasses.delete(name),
+    },
+    contains: () => false,
+  };
+  const dragTarget = {
+    closest: (selector) => (selector === '.assistant-chat-panel' ? dropZone : null),
+  };
+  const transfer = {
+    types: ['Files'],
+    files: [new File(['PDF'], '扫描资料.pdf', { type: 'application/pdf' })],
+  };
+  listeners.get('dragenter')[0]({ target: dragTarget, dataTransfer: transfer });
+  assert.ok(dragClasses.has('assistant-drag-active'));
+  let prevented = false;
+  listeners.get('dragover')[0]({
+    target: dragTarget,
+    dataTransfer: transfer,
+    preventDefault: () => (prevented = true),
+  });
+  assert.equal(prevented, true);
+  assert.equal(transfer.dropEffect, 'copy');
+  listeners.get('drop')[0]({
+    target: dragTarget,
+    dataTransfer: transfer,
+    preventDefault: () => (prevented = true),
+  });
+  assert.match(nodes.get('.assistant-selected-files').innerHTML, /扫描资料.pdf/);
+  assert.equal(dragClasses.has('assistant-drag-active'), false);
+  listeners.get('drop')[0]({
+    target: dragTarget,
+    dataTransfer: { types: ['Files'], files: [new File(['x'], '不支持.exe')] },
+    preventDefault() {},
+  });
+  assert.doesNotMatch(nodes.get('.assistant-selected-files').innerHTML, /不支持.exe/);
+  await handleAssistantAction('assistant-remove-file', { dataset: { index: '0' } });
   const assistantForm = { dataset: { form: 'assistant' } };
   await submitAssistantForm(assistantForm, { question: '有哪些任务可以认领？' });
   assert.match(nodes.get('#app').innerHTML, /本轮检索参考/);

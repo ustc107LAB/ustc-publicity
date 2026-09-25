@@ -29,6 +29,8 @@ const knowledgeCases = [
   ['附件最多可以上传几个？', 'KB-ATTACHMENTS'],
   ['支持哪些文件格式？', 'KB-ATTACHMENTS'],
   ['提交成果时可以直接粘贴截图吗？', 'KB-ATTACHMENTS'],
+  ['可以把文件拖到小宣聊天框吗？', 'KB-ATTACHMENTS'],
+  ['小宣能读扫描版 PDF 吗？', 'KB-ATTACHMENTS'],
   ['待审核成果其他干事能看到吗？', 'KB-VISIBILITY'],
   ['退回成果的可见范围是什么？', 'KB-VISIBILITY'],
   ['验收通过的作品谁能看？', 'KB-VISIBILITY'],

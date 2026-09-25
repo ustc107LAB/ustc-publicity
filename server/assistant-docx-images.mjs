@@ -138,6 +138,7 @@ export function extractDocxImagesInWorker(path) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./assistant-docx-image-worker.mjs', import.meta.url), {
       workerData: { path },
+      execArgv: [],
       resourceLimits: { maxOldGenerationSizeMb: 128 },
     });
     let settled = false;

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseOffice } from 'officeparser';
+import { createCanvas, loadImage, PDFDocument } from '@napi-rs/canvas';
 import { unzipSync, zipSync } from 'fflate';
 import { createApp } from '../server/app.mjs';
+import { renderScannedPdfPagesInWorker } from '../server/assistant-pdf-pages.mjs';
 
 const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const tinyPng = Buffer.from(
@@ -35,6 +37,25 @@ async function docxWithImage() {
   );
   parts['word/media/image1.png'] = tinyPng;
   return zipSync(parts);
+}
+
+async function scannedPdf(pages = 2) {
+  const scan = createCanvas(320, 450);
+  const context = scan.getContext('2d');
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, 320, 450);
+  context.fillStyle = '#1e2a42';
+  context.fillRect(40, 75, 240, 50);
+  context.fillStyle = '#ffffff';
+  context.font = '28px sans-serif';
+  context.fillText('SCAN', 105, 110);
+  const picture = await loadImage(scan.toBuffer('image/png'));
+  const document = new PDFDocument();
+  for (let index = 0; index < pages; index++) {
+    document.beginPage(320, 450).drawImage(picture, 0, 0, 320, 450);
+    document.endPage();
+  }
+  return document.close();
 }
 
 async function fixture(t) {
@@ -301,6 +322,9 @@ test('小宣在识图开启后读取 DOCX 内嵌图片，同时保留正文与�
     data: chatForm('识别文档里的图片', files),
   });
   assert.equal(answer.status, 200);
+  const instructions = f.calls.at(-1).messages[0].content;
+  assert.match(instructions, /本轮图片已随请求发送给模型/);
+  assert.match(instructions, /本轮实际附上的图片和 PDF 扫描页可根据可见内容回答/);
   const content = f.calls.at(-1).messages.at(-1).content;
   assert.match(content[0].text, /活动图示/);
   assert.match(content[0].text, /文档内 1 张图片已发送/);
@@ -316,7 +340,65 @@ test('小宣在识图开启后读取 DOCX 内嵌图片，同时保留正文与�
   assert.equal(typeof f.calls.at(-1).messages.at(-1).content, 'string');
 });
 
-test('本机直连只允许当前账号在当前模型请求中获取 DOCX 图片', async (t) => {
+test('扫描版 PDF 逐页渲染并在识图开启时交给模型，超出页数限制会注明', async (t) => {
+  const pdf = await scannedPdf();
+  const directory = mkdtempSync(join(tmpdir(), 'publicity-scanned-pdf-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'scan.pdf');
+  writeFileSync(path, pdf);
+  const limited = await renderScannedPdfPagesInWorker(path, 1);
+  assert.equal(limited.totalPages, 2);
+  assert.equal(limited.images.length, 1);
+  assert.equal(limited.omitted, 1);
+  assert.equal(limited.images[0].mime, 'image/png');
+  assert.deepEqual(limited.images[0].bytes.subarray(0, 8), tinyPng.subarray(0, 8));
+
+  const f = await fixture(t);
+  const owner = await f.login('member-b');
+  const files = [{ bytes: pdf, mime: 'application/pdf', name: '扫描材料.pdf' }];
+  const before = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('读一下扫描页', files),
+  });
+  assert.equal(before.status, 200);
+  assert.equal(typeof f.calls.at(-1).messages.at(-1).content, 'string');
+  assert.match(f.calls.at(-1).messages.at(-1).content, /需开启识图/);
+  await f.request('/api/assistant/settings', owner, {
+    method: 'PUT',
+    data: { transport: 'server', visionEnabled: true },
+  });
+  const answer = await f.request('/api/assistant/chat', owner, {
+    method: 'POST',
+    data: chatForm('识别每页内容', files),
+  });
+  assert.equal(answer.status, 200);
+  assert.match(f.calls.at(-1).messages[0].content, /本轮图片已随请求发送给模型/);
+  assert.match(
+    f.calls.at(-1).messages[0].content,
+    /本轮实际附上的图片和 PDF 扫描页可根据可见内容回答/,
+  );
+  const content = f.calls.at(-1).messages.at(-1).content;
+  assert.match(content[0].text, /第 1、2 页已发送/);
+  const pictures = content.filter((part) => part.type === 'image_url');
+  assert.equal(pictures.length, 2);
+  assert.ok(pictures.every((part) => part.image_url.url.startsWith('data:image/png;base64,')));
+  const rendered = await loadImage(Buffer.from(pictures[0].image_url.url.split(',')[1], 'base64'));
+  assert.ok(rendered.width >= 320);
+  assert.ok(rendered.height >= 450);
+  const inspected = createCanvas(rendered.width, rendered.height);
+  const pixels = inspected.getContext('2d');
+  pixels.drawImage(rendered, 0, 0);
+  const dark = pixels.getImageData(
+    Math.round(rendered.width * 0.2),
+    Math.round(rendered.height * 0.2),
+    1,
+    1,
+  ).data;
+  const white = pixels.getImageData(5, 5, 1, 1).data;
+  assert.ok(dark[0] < 100 && white[0] > 230);
+});
+
+test('本机直连只允许当前账号在当前模型请求中获取 DOCX 图片和 PDF 扫描页', async (t) => {
   const f = await fixture(t);
   const owner = await f.login('member-b');
   const other = await f.login('minister');
@@ -335,63 +417,69 @@ test('本机直连只允许当前账号在当前模型请求中获取 DOCX 图�
     .prepare('SELECT revision FROM assistant_browser_settings LIMIT 1')
     .get()?.revision;
   assert.ok(revision);
-  const response = await fetch(f.base + '/api/assistant/chat', {
-    method: 'POST',
-    headers: { Cookie: owner, Origin: f.base },
-    body: chatForm(
-      '识别内嵌图片',
-      [{ bytes: await docxWithImage(), mime: docxMime, name: '图示.docx' }],
-      { transport: 'browser', browserRevision: revision },
-    ),
-  });
-  assert.equal(response.status, 200);
-  let buffer = '';
-  let requestId;
-  let completed;
-  for await (const chunk of response.body) {
-    buffer += new TextDecoder().decode(chunk);
-    let newline;
-    while ((newline = buffer.indexOf('\n')) >= 0) {
-      const event = JSON.parse(buffer.slice(0, newline));
-      buffer = buffer.slice(newline + 1);
-      if (event.type === 'browser-provider-request') {
-        requestId = event.requestId;
-        assert.ok(
-          event.payload.messages
-            .at(-1)
-            .content.some((part) => part.image_url?.url === 'assistant-docx:0'),
-        );
-        const path = f.base + `/api/assistant/browser-image/${requestId}/0`;
-        assert.equal((await fetch(path, { headers: { Cookie: other } })).status, 404);
-        const image = await fetch(path, { headers: { Cookie: owner } });
-        assert.equal(image.status, 200);
-        assert.equal(image.headers.get('content-type'), 'image/png');
-        assert.deepEqual(Buffer.from(await image.arrayBuffer()), tinyPng);
-        const reply = await fetch(f.base + `/api/assistant/browser-response/${requestId}`, {
-          method: 'POST',
-          headers: { Cookie: owner, Origin: f.base, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sequence: 0,
-            status: 200,
-            contentType: 'application/json',
-            chunk: JSON.stringify({ choices: [{ message: { content: '我看到了图示。' } }] }),
-            done: true,
-          }),
-        });
-        assert.equal(reply.status, 200);
+  for (const file of [
+    { bytes: await docxWithImage(), mime: docxMime, name: '图示.docx' },
+    { bytes: await scannedPdf(), mime: 'application/pdf', name: '扫描材料.pdf' },
+  ]) {
+    const response = await fetch(f.base + '/api/assistant/chat', {
+      method: 'POST',
+      headers: { Cookie: owner, Origin: f.base },
+      body: chatForm('识别附件图片', [file], {
+        transport: 'browser',
+        browserRevision: revision,
+      }),
+    });
+    assert.equal(response.status, 200);
+    let buffer = '';
+    let requestId;
+    let completed;
+    for await (const chunk of response.body) {
+      buffer += new TextDecoder().decode(chunk);
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const event = JSON.parse(buffer.slice(0, newline));
+        buffer = buffer.slice(newline + 1);
+        if (event.type === 'browser-provider-request') {
+          requestId = event.requestId;
+          assert.ok(
+            event.payload.messages
+              .at(-1)
+              .content.some((part) => part.image_url?.url === 'assistant-document:0'),
+          );
+          const path = f.base + `/api/assistant/browser-image/${requestId}/0`;
+          assert.equal((await fetch(path, { headers: { Cookie: other } })).status, 404);
+          const image = await fetch(path, { headers: { Cookie: owner } });
+          assert.equal(image.status, 200);
+          assert.equal(image.headers.get('content-type'), 'image/png');
+          const bytes = Buffer.from(await image.arrayBuffer());
+          if (file.name.endsWith('.docx')) assert.deepEqual(bytes, tinyPng);
+          else assert.ok((await loadImage(bytes)).width >= 320);
+          const reply = await fetch(f.base + `/api/assistant/browser-response/${requestId}`, {
+            method: 'POST',
+            headers: { Cookie: owner, Origin: f.base, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sequence: 0,
+              status: 200,
+              contentType: 'application/json',
+              chunk: JSON.stringify({ choices: [{ message: { content: '我看到了图示。' } }] }),
+              done: true,
+            }),
+          });
+          assert.equal(reply.status, 200);
+        }
+        if (event.type === 'done') completed = event;
       }
-      if (event.type === 'done') completed = event;
     }
+    assert.equal(completed.answer, '我看到了图示。');
+    assert.equal(
+      (
+        await fetch(f.base + `/api/assistant/browser-image/${requestId}/0`, {
+          headers: { Cookie: owner },
+        })
+      ).status,
+      404,
+    );
   }
-  assert.equal(completed.answer, '我看到了图示。');
-  assert.equal(
-    (
-      await fetch(f.base + `/api/assistant/browser-image/${requestId}/0`, {
-        headers: { Cookie: owner },
-      })
-    ).status,
-    404,
-  );
   assert.equal(f.calls.length, 0);
 });
 
