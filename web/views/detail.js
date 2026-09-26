@@ -12,6 +12,19 @@ import {
   attachmentList,
 } from '../ui.js';
 
+function commentCard(comment, task) {
+  const anchor =
+    comment.anchorType === 'text'
+      ? `<p class="small">引用原文：“${esc(comment.anchorText)}”</p>`
+      : ['image', 'pdf'].includes(comment.anchorType)
+        ? `<p class="small">${comment.anchorType === 'pdf' ? `PDF 第 ${comment.anchorPage} 页` : '图片'} · 横向 ${comment.anchorX}% · 纵向 ${comment.anchorY}% ${comment.anchorAttachmentId ? `<button data-action="annotation-view" data-id="${esc(comment.id)}">查看位置</button>` : ''}</p>`
+        : '';
+  const canResolve =
+    comment.anchorType !== 'general' &&
+    (comment.submissionAuthorId === S.me.id || isMinister(S.me) || task.created_by === S.me.id);
+  return `<article class="task-comment"><div class="row wrap"><strong>${esc(comment.nickname || comment.name)}</strong><time class="small">${fmt(comment.createdAt)}</time></div>${comment.submissionId ? `<p class="small">${esc(comment.slotName)} · 第 ${comment.version} 版</p>` : ''}${anchor}<p class="text">${esc(comment.content)}</p>${comment.anchorType !== 'general' ? `<div class="row wrap"><span class="badge ${comment.resolvedAt ? 'done' : 'review'}">${comment.resolvedAt ? '已解决' : '待处理'}</span>${canResolve ? `<button data-action="annotation-status" data-id="${esc(comment.id)}" data-resolved="${comment.resolvedAt ? '0' : '1'}">${comment.resolvedAt ? '重新打开' : '标为已解决'}</button>` : ''}</div>` : ''}</article>`;
+}
+
 function renderDetail() {
   const task = S.detail,
     myWork = task.slots.flatMap((slot) =>
@@ -137,7 +150,7 @@ function renderDetail() {
       }
     }
   const discussion = `<section class="card task-discussion" id="task-discussion"><h2>任务讨论</h2><p class="small">围绕任务或具体成果版本留言；未验收版本仅提交人和任务负责人可见。</p>
-    <div class="task-comments">${(task.comments || []).map((comment) => `<article class="task-comment"><div class="row wrap"><strong>${esc(comment.nickname || comment.name)}</strong><time class="small">${fmt(comment.createdAt)}</time></div>${comment.submissionId ? `<p class="small">${esc(comment.slotName)} · 第 ${comment.version} 版</p>` : ''}<p class="text">${esc(comment.content)}</p></article>`).join('') || '<p class="muted">暂无留言</p>'}</div>
+    <div class="task-comments">${(task.comments || []).map((comment) => commentCard(comment, task)).join('') || '<p class="muted">暂无留言</p>'}</div>
     <form data-form="task-comment" data-id="${esc(task.id)}"><div class="split"><label>关联成果版本（可选）<select name="submissionId"><option value="">讨论整个任务</option>${versions.map((version) => `<option value="${esc(version.id)}">${esc(version.slotName)} · ${esc(version.author)} · 第 ${version.version} 版</option>`).join('')}</select></label><label>提醒成员（可选）<select name="recipientId"><option value="">无需提醒</option>${[
       ...participants,
     ]
@@ -147,6 +160,13 @@ function renderDetail() {
         '',
       )}</select></label></div><label>留言<textarea name="content" maxlength="1000" required placeholder="写下需要沟通的事项…"></textarea></label><div class="form-error" role="alert"></div><button type="submit" class="primary">发送留言</button></form></section>`;
   main.querySelector?.('.detail-body')?.insertAdjacentHTML('beforeend', discussion);
+  if (versions.length)
+    main
+      .querySelector?.('#task-discussion')
+      ?.insertAdjacentHTML(
+        'beforeend',
+        '<button data-action="annotation-new">添加定位意见</button>',
+      );
 }
 
 function renderClaim(claim, taskWithdrawn, canManage, canCancel) {

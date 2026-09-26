@@ -18,7 +18,7 @@ import {
   renderSemesterReport,
   downloadSemesterReport,
 } from './views/semester-report.js';
-import { currentWeekStart, shiftWeek } from './views/week.js';
+import { currentWeekStart, shiftWeek, downloadWeekCalendar } from './views/week.js';
 import { renderMaterialResults } from './views/materials.js';
 import {
   attachPastedImages,
@@ -93,6 +93,9 @@ async function finishLogin(user) {
     S.showcaseQuery = '';
     S.showcaseSemester = '';
     S.showcaseFeatured = false;
+    S.showcaseCategory = '';
+    S.showcaseTag = '';
+    S.showcaseFavorites = false;
     S.detail = null;
     S.listStates = {};
     S.reviewTask = null;
@@ -121,7 +124,7 @@ async function finishLogin(user) {
   startNotificationPolling();
 }
 
-async function click(action, button) {
+async function click(action, button, event) {
   if (action === 'auth') {
     S.auth = button.dataset.mode;
     renderAuth();
@@ -162,6 +165,15 @@ async function click(action, button) {
         ? currentWeekStart()
         : shiftWeek(S.weekStart || currentWeekStart(), Number(button.dataset.weeks));
     await navigate();
+    return;
+  }
+  if (action === 'semester-print') {
+    if (!S.semesterReport) throw Error('请先生成学期报告');
+    window.print();
+    return;
+  }
+  if (action === 'week-export') {
+    downloadWeekCalendar();
     return;
   }
   if (action === 'mobile-more') {
@@ -332,7 +344,7 @@ async function click(action, button) {
   }
   if (await handleAssistantAction(action, button)) return;
   if (await handleShowcaseAction(action, button)) return;
-  if (await handleTaskAction(action, button)) return;
+  if (await handleTaskAction(action, button, event)) return;
   if (handleMaterialAction(action, button)) return;
   if (await handleAccountAction(action, button)) {
     if (action === 'backup') notify('完整备份已开始下载，请妥善保存');
@@ -389,6 +401,9 @@ async function submitForm(form) {
       S.showcaseQuery = data.query?.trim() || '';
       S.showcaseSemester = data.semester || '';
       S.showcaseFeatured = data.featured === '1';
+      S.showcaseCategory = data.category || '';
+      S.showcaseTag = data.tag?.trim() || '';
+      S.showcaseFavorites = data.favorites === '1';
       await navigate();
       return;
     }
@@ -511,7 +526,7 @@ export function registerEvents() {
     if (button.closest?.('form')?._controller && !['cancel-upload'].includes(action)) return;
     button.disabled = true;
     try {
-      await click(action, button);
+      await click(action, button, event);
       if (['add-slot', 'remove-slot'].includes(action))
         saveDraft(button.closest?.('form') || $('#dialog').querySelector?.('form'));
     } catch (error) {

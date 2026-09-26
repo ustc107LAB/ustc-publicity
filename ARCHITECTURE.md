@@ -22,6 +22,7 @@
 | `server/tasks/list-page.mjs`、`server/tasks/dashboard.mjs`     | 任务列表的服务端筛选/游标分页及独立概览                              |
 | `server/routes/task-queries.mjs`                              | 任务列表、详情与截止提醒查询路由                                       |
 | `server/routes/task-handoffs.mjs`、`server/routes/task-templates.mjs` | 岗位前置/受阻、负责人交接与部门模板                        |
+| `server/routes/succession.mjs`                                  | 换届交接清单、接收确认与原子职务转移                                   |
 | `server/routes/task-comments.mjs`                             | 任务留言写入、成果版本可见权限与定向站内提醒                           |
 | `server/routes/showcase.mjs`                                  | 已验收成果检索、分页和发布记录维护                                     |
 | `server/routes/drafts.mjs`                                    | 当前账号的文字草稿读取、限量保存与删除                                 |
@@ -42,7 +43,7 @@
 | `server/assistant-knowledge.mjs`、`server/assistant-tools.mjs` | 结构化规则检索、只读实时意图与按当前用户权限过滤的数据工具            |
 | `server/assistant-evidence.mjs`                              | 区分回答明确引用的来源和仅被检索到的参考资料                           |
 | `server/assistant-connection.mjs`                            | 使用流式模型请求检测连接，并对临时错误重试一次                         |
-| `server/routes/notifications.mjs`、`server/notifications.mjs` | 站内通知查询、已读状态、删除已读通知和去重写入                         |
+| `server/routes/notifications.mjs`、`server/notifications.mjs` | 站内通知查询、已读状态、提醒偏好、删除已读通知和去重写入                         |
 | `server/deadline-reminders.mjs`                               | 独立后台截止提醒扫描，不依赖成员打开任务列表                           |
 | `server/observability.mjs`                                    | 请求指标、慢请求/错误结构化日志与请求 ID                               |
 | `server/attachments.mjs`                                      | 附件类型、数量、大小校验；文件写入、元数据持久化和失败回收服务         |

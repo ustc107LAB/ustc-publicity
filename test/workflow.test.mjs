@@ -481,7 +481,7 @@ test('existing task databases migrate task status and assistant history schema w
       .all()
       .some((column) => column.name === 'avatar_attachment_id'),
   );
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 21);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 25);
   assert(
     migrated
       .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='task_attachments'")
@@ -591,7 +591,7 @@ test('single assistant history migrates into one named conversation', () => {
     2,
   );
   assert.equal(migrated.prepare('PRAGMA foreign_key_check').all().length, 0);
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 21);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 25);
   migrated.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -614,7 +614,7 @@ test('version 5 assistant usage adds provider source before creating its index',
   old.close();
 
   const migrated = openStore(database);
-  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 21);
+  assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 25);
   assert(
     migrated
       .prepare('PRAGMA table_info(assistant_usage)')

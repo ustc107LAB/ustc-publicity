@@ -317,16 +317,90 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM submissions').get().n, before);
     await staff.close();
     await page.evaluate((hash) => (location.hash = hash), createdHash);
+    await page.locator('[data-action="annotation-new"]').click();
+    await page.locator('#dialog [name="anchorText"]').fill('浏览器验证原文');
+    await page.locator('#dialog [name="content"]').fill('请核对原文中的时间');
+    await page.locator('#dialog [type="submit"]').click();
+    await page.locator('.task-comment').filter({ hasText: '请核对原文中的时间' }).waitFor();
+    await page
+      .locator('.task-comment')
+      .filter({ hasText: '请核对原文中的时间' })
+      .locator('[data-action="annotation-status"]')
+      .click();
+    await page
+      .locator('.task-comment')
+      .filter({ hasText: '请核对原文中的时间' })
+      .getByText('已解决')
+      .waitFor();
     await page.locator('[data-action="save-task-template"]').click();
     await page.locator('#dialog [name="title"]').fill('浏览器验证模板');
     await page.locator('#dialog [type="submit"]').click();
     await page.waitForFunction(() => !document.querySelector('#dialog').open);
     await page.locator('[data-action="nav"][data-view="team"]').first().click();
+    await page.getByText('运行状态', { exact: true }).waitFor();
+    await page.screenshot({ path: join(dir, 'desktop-operations.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: join(dir, 'mobile-operations.png'), fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.locator('[data-action="handover-start"]').click();
+    await page.locator('#dialog [data-form="handover-propose"]').waitFor();
+    await page.locator('#dialog [data-action="close"]').first().click();
     await page.locator('[data-action="semester-report"]').click();
     await page.locator('#dialog [type="submit"]').click();
     await page.locator('.semester-report').waitFor();
     assert.ok((await page.locator('.semester-report').textContent()).includes('任务与交接清单'));
+    assert.equal(await page.locator('[data-action="semester-print"]').count(), 1);
+    await page.evaluate(() => {
+      window.print = () => {
+        window.__reportPrintRequested = true;
+      };
+    });
+    await page.locator('[data-action="semester-print"]').click();
+    assert.equal(await page.evaluate(() => window.__reportPrintRequested), true);
     await page.locator('#dialog [data-action="close"]').first().click();
+    await page.locator('.profile-trigger').click();
+    await page
+      .locator('[data-form="notification-preferences"] [name="deadlineMode"]')
+      .selectOption('day');
+    await page.locator('[data-form="notification-preferences"] [name="dailyDigest"]').check();
+    await page.locator('[data-form="notification-preferences"] [type="submit"]').click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-form="notification-preferences"] [name="deadlineMode"]')
+          ?.value === 'day',
+    );
+    await page.screenshot({
+      path: join(dir, 'desktop-notification-preferences.png'),
+      fullPage: true,
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({
+      path: join(dir, 'mobile-notification-preferences.png'),
+      fullPage: true,
+    });
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.locator('[data-action="nav"][data-view="week"]').first().click();
+    const calendarDownload = page.waitForEvent('download');
+    await page.locator('[data-action="week-export"]').click();
+    assert.match((await calendarDownload).suggestedFilename(), /\.ics$/);
+    await page.locator('[data-action="nav"][data-view="showcase"]').first().click();
+    await page.locator('.showcase-card').first().waitFor();
+    await page.locator('.showcase-card [data-action="showcase-edit"]').first().click();
+    await page.locator('#dialog [name="category"]').selectOption('海报');
+    await page.locator('#dialog [name="tags"]').fill('校园,活动');
+    await page.locator('#dialog [type="submit"]').click();
+    await page.locator('.showcase-card').filter({ hasText: '校园' }).first().waitFor();
+    await page.locator('.showcase-card [data-action="showcase-favorite"]').first().click();
+    await page.locator('[data-form="showcase-search"] [name="favorites"]').check();
+    await page.locator('[data-form="showcase-search"] [type="submit"]').click();
+    await page.locator('.showcase-card').first().waitFor();
+    await page.screenshot({ path: join(dir, 'desktop-showcase-favorites.png'), fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: join(dir, 'mobile-showcase-favorites.png'), fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 960 });
     // Streaming must respect reading history; the provider is a local stub, no model network calls.
     await page.locator('[data-action="assistant-open"]').first().click();
     await page.locator('#assistant-question').fill('请写一个简单的校园故事');
@@ -388,6 +462,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'throttled-upload-cancel',
             'department-template-save',
             'semester-report-preview',
+            'handover-preview-and-operations',
+            'review-annotation-resolution',
+            'notification-preferences-calendar-download',
+            'showcase-tags-and-favorites',
             'assistant-reading-scroll-copy',
           ],
         },

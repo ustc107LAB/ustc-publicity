@@ -2503,6 +2503,39 @@ progress::-moz-progress-bar {
 .account-section > button {
   flex: 0 0 auto;
 }
+.account-reminders {
+  align-items: flex-start;
+}
+.account-reminders form {
+  display: grid;
+  gap: 12px;
+  width: min(100%, 360px);
+}
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+.stats-grid > div {
+  display: grid;
+  gap: 5px;
+  padding: 15px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8faff;
+}
+.stats-grid strong {
+  color: var(--navy);
+  font-size: 22px;
+}
+.stats-grid span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.operations-card .small {
+  margin: 8px 0;
+}
 .account-signout {
   border-color: #f4e5e3;
   background: linear-gradient(90deg, #fff 0%, #fffafa 100%);
@@ -3481,5 +3514,91 @@ progress::-moz-progress-bar {
 
   .week-day {
     min-height: 0;
+  }
+}
+
+.annotation-preview img,
+.annotation-image-view img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  object-fit: contain;
+}
+
+.showcase-preview img {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: contain;
+}
+
+.annotation-preview button {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--line, #d7e0ea);
+  background: transparent;
+  cursor: crosshair;
+}
+
+.annotation-preview button[data-picked='1'] {
+  border-color: #2563eb;
+}
+
+.annotation-image-view {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.annotation-marker {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border: 3px solid white;
+  border-radius: 50%;
+  background: #e11d48;
+  box-shadow: 0 1px 8px #0008;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 14mm;
+  }
+  body > :not(#dialog) {
+    display: none !important;
+  }
+  #dialog[open] {
+    position: static;
+    display: block;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    overflow: visible;
+  }
+  #dialog > header button,
+  #dialog .semester-report > .actions {
+    display: none !important;
+  }
+  .semester-report .table-wrap {
+    overflow: visible;
+  }
+  .semester-report table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .semester-report th,
+  .semester-report td {
+    border: 1px solid #aaa;
+    padding: 5px;
+  }
+  .semester-report tr {
+    break-inside: avoid;
   }
 }

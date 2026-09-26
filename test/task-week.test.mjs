@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/app.mjs';
+import { weekCalendar } from '../web/views/week.js';
 
 test('stage deadlines appear in the Beijing week and survive legacy edits', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'publicity-week-'));
@@ -86,6 +87,11 @@ test('stage deadlines appear in the Beijing week and survive legacy edits', asyn
   );
   assert.equal(events[0].mine, 1);
   assert.equal(events[0].slotName, '撰稿');
+  const calendar = weekCalendar(events, start);
+  assert.match(calendar.filename, /\.ics$/);
+  assert.match(calendar.content, /BEGIN:VCALENDAR\r\n/);
+  assert.equal((calendar.content.match(/BEGIN:VEVENT/g) || []).length, 2);
+  assert.match(calendar.content, /SUMMARY:下周专题/);
   const oldClientUpdate = {
     title: input.title,
     description: input.description + '。',

@@ -64,6 +64,8 @@ const CONTEXT_VIEWS = new Set([
   'all',
   'mine',
   'materials',
+  'showcase',
+  'week',
   'notifications',
   'review',
   'team',

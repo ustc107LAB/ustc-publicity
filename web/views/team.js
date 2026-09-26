@@ -19,6 +19,16 @@ export function beijingMonthRange(value = new Date()) {
   };
 }
 
+function operationsCard(operations) {
+  if (!operations) return '';
+  const size = (value) => `${(Number(value || 0) / 1024 / 1024).toFixed(1)} MiB`;
+  const backup = operations.backup;
+  const latest = backup.latestArchive?.time || backup.lastSuccess;
+  const indexFailures = operations.indexing.find((entry) => entry.status === 'failed')?.count || 0;
+  const estimatedArchive = operations.databaseBytes + operations.attachments.bytes;
+  return `<section class="card operations-card"><div class="row wrap"><div><h2>运行状态</h2><p class="muted">数据容量、备份和待处理事项。这里显示当前服务的状态。</p></div><button data-action="reload">刷新</button></div><div class="stats-grid"><div><strong>${size(operations.databaseBytes)}</strong><span>数据库逻辑大小</span></div><div><strong>${size(operations.attachments.bytes)}</strong><span>${operations.attachments.count} 份附件</span></div><div><strong>${operations.pendingReviews.count}</strong><span>待审核成果</span></div><div><strong>${operations.blockers}</strong><span>受阻岗位</span></div></div><p class="small">${backup.enabled ? `自动备份：${latest ? `最近一次 ${fmt(latest)}` : '尚无成功记录'}，保留 ${backup.retention} 份` : '自动备份未配置'}${backup.lastError ? ` · 最近失败：${esc(backup.lastError)}` : ''}</p><p class="small">资料索引失败 ${indexFailures} 项 · 请求错误 ${operations.metrics.errors} 次 · 慢请求 ${operations.metrics.slowRequests} 次</p>${estimatedArchive >= operations.archiveLimitBytes * 0.8 ? '<p class="notice">数据已接近完整备份的 1 GiB 上限，请规划扩容与异地备份。</p>' : ''}</section>`;
+}
+
 function renderTeam() {
   const { from, to } = S.teamRange || beijingMonthRange(),
     pending = S.registrations || [],
@@ -142,7 +152,16 @@ function renderTeam() {
     .querySelector?.('.export-card')
     ?.insertAdjacentHTML(
       'beforebegin',
-      '<section class="card"><h2>学期总结与换届</h2><p class="muted">核对完成、逾期、返工和未结事项；报告可下载为 Markdown。任务详情可交接当前负责人。</p><button data-action="semester-report">生成学期报告</button></section>',
+      operationsCard(S.operations) +
+        `<section class="card"><h2>学期总结与换届</h2><p class="muted">核对完成、逾期、返工和未结事项。任务或部长职务交接需由接收人确认。</p><div class="actions"><button data-action="semester-report">生成学期报告</button><button data-action="handover-start">发起交接</button></div>${(
+          S.handoverOutbox || []
+        )
+          .filter((item) => item.status === 'pending')
+          .map(
+            (item) =>
+              `<p class="small">待 ${esc(item.targetNickname || item.targetName)} 确认：${item.tasks.length} 项任务${item.transferRole ? '及部长职务' : ''} <button data-action="handover-cancel" data-id="${esc(item.id)}">撤销邀请</button></p>`,
+          )
+          .join('')}</section>`,
     );
 }
 

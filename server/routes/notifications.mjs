@@ -1,8 +1,35 @@
 import { fail } from '../validation.mjs';
 import { now } from '../store.mjs';
+import { body } from '../http-body.mjs';
 
 export function createNotificationRoutes({ get, all, run }) {
-  return async function notifications({ path, method, user, requestUrl }) {
+  return async function notifications({ req, path, method, user, requestUrl }) {
+    if (path === '/api/notifications/preferences' && method === 'GET') {
+      return (
+        get(
+          'SELECT deadline_mode AS deadlineMode,daily_digest AS dailyDigest FROM notification_preferences WHERE user_id=?',
+          user.id,
+        ) || { deadlineMode: 'all', dailyDigest: 0 }
+      );
+    }
+    if (path === '/api/notifications/preferences' && method === 'PUT') {
+      const input = await body(req, 1024);
+      if (
+        !['all', 'day', 'off'].includes(input.deadlineMode) ||
+        typeof input.dailyDigest !== 'boolean'
+      )
+        fail(400, '提醒设置无效');
+      run(
+        `INSERT INTO notification_preferences (user_id,deadline_mode,daily_digest,updated_at)
+        VALUES (?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
+        deadline_mode=excluded.deadline_mode,daily_digest=excluded.daily_digest,updated_at=excluded.updated_at`,
+        user.id,
+        input.deadlineMode,
+        Number(input.dailyDigest),
+        now(),
+      );
+      return { deadlineMode: input.deadlineMode, dailyDigest: Number(input.dailyDigest) };
+    }
     if (path === '/api/notifications/summary' && method === 'GET')
       return {
         unread: get(
@@ -24,6 +51,7 @@ export function createNotificationRoutes({ get, all, run }) {
         assignment: "type='assignment'",
         change: "type IN ('task-updated','task-withdrawn','claim-cancelled')",
         collaboration: "type IN ('task-blocked','handoff-ready','task-comment','task-handover')",
+        digest: "type='daily-digest'",
       };
       if (type) {
         if (!groups[type]) fail(400, '通知类型无效');

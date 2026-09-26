@@ -156,8 +156,9 @@ test('version 8 migration preserves existing records and creates account credent
     const tasks = db.prepare('SELECT * FROM tasks ORDER BY id').all();
     db.exec('DROP TABLE assistant_browser_settings; PRAGMA user_version=8');
     db.close();
+    db = null;
     db = openStore(path);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 21);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 25);
     assert.deepEqual(db.prepare('SELECT * FROM users ORDER BY id').all(), users);
     const upgradedTasks = db.prepare('SELECT * FROM tasks ORDER BY id').all();
     assert.deepEqual(
@@ -177,6 +178,7 @@ test('version 8 migration preserves existing records and creates account credent
         .some((r) => r.table === 'users' && r.on_delete === 'CASCADE'),
     );
     db.close();
+    db = null;
     db = openStore(path);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM assistant_browser_settings').get().n, 0);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
@@ -207,8 +209,9 @@ test('version 9 preferences migrate to unlimited without losing saved choices', 
         ('member-b','detailed','先给结论',0,1,0,'2026-09-01T00:00:00Z');
       PRAGMA user_version=9;`);
     db.close();
+    db = null;
     db = openStore(path);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 21);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 25);
     assert.deepEqual(
       { ...db.prepare('SELECT * FROM assistant_preferences').get() },
       {

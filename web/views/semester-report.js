@@ -12,9 +12,9 @@ export function showSemesterPicker() {
       .filter((part) => ['year', 'month'].includes(part.type))
       .map((part) => [part.type, Number(part.value)]),
   );
-  const current = `${parts.year}-${parts.month >= 3 && parts.month <= 8 ? 'spring' : 'autumn'}`;
+  const current = `${parts.month <= 2 ? parts.year - 1 : parts.year}-${parts.month >= 3 && parts.month <= 8 ? 'spring' : 'autumn'}`;
   const options = [];
-  for (let year = parts.year; year >= parts.year - 4; year--)
+  for (let year = parts.year; year >= parts.year - 5; year--)
     for (const [term, name] of [
       ['autumn', '秋'],
       ['spring', '春'],
@@ -37,7 +37,7 @@ export function renderSemesterReport(report) {
     .join('');
   modal(
     `${esc(report.semester)} 学期报告`,
-    `<div class="semester-report"><p class="small">${esc(report.from)} 至 ${esc(report.to)}（不含结束日） · 生成于 ${fmt(report.generatedAt)}</p><div class="stats-grid"><div class="card"><strong>${report.metrics.tasks}</strong><span>任务</span></div><div class="card"><strong>${report.metrics.completed}</strong><span>已完成</span></div><div class="card"><strong>${report.metrics.overdue}</strong><span>逾期</span></div><div class="card"><strong>${report.metrics.revisions}</strong><span>退回修改</span></div><div class="card"><strong>${report.metrics.open}</strong><span>未结事项</span></div></div><h3>代表作品</h3>${report.featured.length ? `<ul>${report.featured.map((work) => `<li><a href="#task/${encodeURIComponent(work.taskId)}/submission/${encodeURIComponent(work.submissionId)}">${esc(work.taskTitle)} · ${esc(work.author)}</a></li>`).join('')}</ul>` : '<p class="muted">本学期暂无标记的优秀成果。</p>'}<h3>任务与交接清单</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>当前负责人</th><th>截止</th><th>状态</th><th>验收名额</th><th>退回次数</th><th>待处理</th></tr></thead><tbody>${tasks || '<tr><td colspan="7">本学期暂无任务</td></tr>'}</tbody></table></div><div class="actions"><button type="button" data-action="semester-download">下载 Markdown 报告</button><button type="button" data-action="close">关闭</button></div></div>`,
+    `<div class="semester-report"><p class="small">${esc(report.from)} 至 ${esc(report.to)}（不含结束日） · 生成于 ${fmt(report.generatedAt)}</p><div class="stats-grid"><div class="card"><strong>${report.metrics.tasks}</strong><span>任务</span></div><div class="card"><strong>${report.metrics.completed}</strong><span>已完成</span></div><div class="card"><strong>${report.metrics.overdue}</strong><span>逾期</span></div><div class="card"><strong>${report.metrics.revisions}</strong><span>退回修改</span></div><div class="card"><strong>${report.metrics.open}</strong><span>未结事项</span></div></div><h3>代表作品</h3>${report.featured.length ? `<ul>${report.featured.map((work) => `<li><a href="#task/${encodeURIComponent(work.taskId)}/submission/${encodeURIComponent(work.submissionId)}">${esc(work.taskTitle)} · ${esc(work.author)}</a></li>`).join('')}</ul>` : '<p class="muted">本学期暂无标记的优秀成果。</p>'}<h3>任务与交接清单</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>当前负责人</th><th>截止</th><th>状态</th><th>验收名额</th><th>退回次数</th><th>待处理</th></tr></thead><tbody>${tasks || '<tr><td colspan="7">本学期暂无任务</td></tr>'}</tbody></table></div><div class="actions"><button type="button" data-action="semester-print">打印／保存 PDF</button><button type="button" data-action="semester-download">下载 Markdown 报告</button><button type="button" data-action="close">关闭</button></div></div>`,
     true,
   );
 }

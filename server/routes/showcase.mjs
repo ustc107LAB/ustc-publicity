@@ -16,8 +16,27 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       if (query.length > 100) fail(400, '搜索词过长');
       const semester = params.get('semester') || '';
       if (semester && !/^20\d{2}-(spring|autumn)$/.test(semester)) fail(400, '学期格式无效');
+      const category = params.get('category') || '';
+      if (category && !['推文', '海报', '摄影', '视频', '其他'].includes(category))
+        fail(400, '作品类型无效');
+      const tag = (params.get('tag') || '').trim();
+      if (tag.length > 20) fail(400, '标签过长');
       const clauses = ["r.decision='approved'"];
       const values = [];
+      if (category) {
+        clauses.push('p.category=?');
+        values.push(category);
+      }
+      if (tag) {
+        clauses.push("EXISTS (SELECT 1 FROM json_each(COALESCE(p.tags_json,'[]')) WHERE value=?)");
+        values.push(tag);
+      }
+      if (params.get('favorites') === '1') {
+        clauses.push(
+          'EXISTS (SELECT 1 FROM showcase_favorites sf WHERE sf.submission_id=x.id AND sf.user_id=?)',
+        );
+        values.push(user.id);
+      }
       if (query) {
         clauses.push(
           '(instr(lower(t.title),lower(?))>0 OR instr(lower(s.name),lower(?))>0 OR instr(lower(u.name),lower(?))>0 OR instr(lower(u.nickname),lower(?))>0)',
@@ -45,6 +64,8 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
         t.id AS taskId,t.title AS taskTitle,t.created_by AS createdBy,s.name AS slotName,
         u.name,u.nickname,r.created_at AS approvedAt,
         p.channel,p.url AS publishedUrl,p.published_at AS publishedAt,p.note AS publicationNote,
+        p.category,p.tags_json AS tagsJson,p.source_credit AS sourceCredit,p.use_scope AS useScope,
+        EXISTS(SELECT 1 FROM showcase_favorites sf WHERE sf.submission_id=x.id AND sf.user_id=?) AS favorite,
         (SELECT m.id FROM work_materials m WHERE m.source_submission_id=x.id) AS promotedMaterialId,
         COALESCE(p.featured,0) AS featured
         FROM submissions x JOIN reviews r ON r.submission_id=x.id
@@ -52,6 +73,7 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
         JOIN tasks t ON t.id=s.task_id JOIN users u ON u.id=c.user_id
         LEFT JOIN published_works p ON p.submission_id=x.id
         WHERE ${clauses.join(' AND ')} ORDER BY r.created_at DESC,x.id DESC LIMIT ?`,
+        user.id,
         ...values,
         limit + 1,
       );
@@ -74,11 +96,38 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       return {
         items: items.map((item) => ({
           ...item,
+          tags: JSON.parse(item.tagsJson || '[]'),
+          tagsJson: undefined,
           attachments: bySubmission.get(item.submissionId) || [],
           canManage: canManageTask(user, { created_by: item.createdBy }),
         })),
         nextCursor: rows.length > limit && last ? `${last.approvedAt}|${last.submissionId}` : null,
       };
+    }
+    const favoriteMatch = path.match(/^\/api\/showcase\/([a-f0-9-]{36})\/favorite$/);
+    if (favoriteMatch && method === 'PUT') {
+      const approved = get(
+        `SELECT 1 FROM submissions x JOIN reviews r ON r.submission_id=x.id
+        WHERE x.id=? AND r.decision='approved'`,
+        favoriteMatch[1],
+      );
+      if (!approved) fail(404, '已验收成果不存在');
+      const input = await body(req, 512);
+      if (typeof input.favorite !== 'boolean') fail(400, '收藏状态无效');
+      if (input.favorite)
+        run(
+          'INSERT OR IGNORE INTO showcase_favorites (user_id,submission_id,created_at) VALUES (?,?,?)',
+          user.id,
+          favoriteMatch[1],
+          now(),
+        );
+      else
+        run(
+          'DELETE FROM showcase_favorites WHERE user_id=? AND submission_id=?',
+          user.id,
+          favoriteMatch[1],
+        );
+      return { favorite: input.favorite };
     }
     const promoteMatch = path.match(/^\/api\/showcase\/([a-f0-9-]{36})\/promote$/);
     if (promoteMatch && method === 'POST') {
@@ -149,6 +198,32 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
     const url = link(input.url);
     const note = str(input.note, '发布备注', 500, true);
     const featured = input.featured === true || input.featured === 1 ? 1 : 0;
+    const previous = get(
+      'SELECT category,tags_json,source_credit,use_scope FROM published_works WHERE submission_id=?',
+      item.id,
+    );
+    const category =
+      input.category === undefined
+        ? previous?.category || ''
+        : str(input.category, '作品类型', 20, true);
+    if (category && !['推文', '海报', '摄影', '视频', '其他'].includes(category))
+      fail(400, '作品类型无效');
+    const tags = input.tags === undefined ? JSON.parse(previous?.tags_json || '[]') : input.tags;
+    if (
+      !Array.isArray(tags) ||
+      tags.length > 5 ||
+      tags.some((tag) => typeof tag !== 'string' || !tag.trim() || tag.trim().length > 20) ||
+      new Set(tags.map((tag) => tag.trim())).size !== tags.length
+    )
+      fail(400, '标签最多 5 个，且不能重复');
+    const sourceCredit =
+      input.sourceCredit === undefined
+        ? previous?.source_credit || ''
+        : str(input.sourceCredit, '素材来源与署名', 200, true);
+    const useScope =
+      input.useScope === undefined
+        ? previous?.use_scope || ''
+        : str(input.useScope, '使用范围', 200, true);
     let publishedAt = null;
     if (input.publishedAt) {
       const date = Date.parse(input.publishedAt);
@@ -158,10 +233,11 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
     }
     return transaction(db, () => {
       run(
-        `INSERT INTO published_works (submission_id,channel,url,published_at,note,featured,updated_at)
-        VALUES (?,?,?,?,?,?,?) ON CONFLICT(submission_id) DO UPDATE SET
+        `INSERT INTO published_works (submission_id,channel,url,published_at,note,featured,updated_at,category,tags_json,source_credit,use_scope)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(submission_id) DO UPDATE SET
         channel=excluded.channel,url=excluded.url,published_at=excluded.published_at,
-        note=excluded.note,featured=excluded.featured,updated_at=excluded.updated_at`,
+        note=excluded.note,featured=excluded.featured,updated_at=excluded.updated_at,
+        category=excluded.category,tags_json=excluded.tags_json,source_credit=excluded.source_credit,use_scope=excluded.use_scope`,
         item.id,
         channel,
         url,
@@ -169,6 +245,10 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
         note,
         featured,
         now(),
+        category,
+        JSON.stringify(tags.map((tag) => tag.trim())),
+        sourceCredit,
+        useScope,
       );
       record(
         db,

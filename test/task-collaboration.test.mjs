@@ -37,6 +37,83 @@ async function fixture(t) {
   return { app, base, request, login };
 }
 
+test('提醒偏好按账号隔离并拒绝无效设置', async (t) => {
+  const f = await fixture(t);
+  const staff = await f.login('member-b');
+  const vice = await f.login('member-a');
+  assert.deepEqual((await f.request('/api/notifications/preferences', staff)).data, {
+    deadlineMode: 'all',
+    dailyDigest: 0,
+  });
+  assert.equal(
+    (
+      await f.request('/api/notifications/preferences', staff, 'PUT', {
+        deadlineMode: 'off',
+        dailyDigest: true,
+      })
+    ).status,
+    200,
+  );
+  assert.deepEqual((await f.request('/api/notifications/preferences', staff)).data, {
+    deadlineMode: 'off',
+    dailyDigest: 1,
+  });
+  assert.deepEqual((await f.request('/api/notifications/preferences', vice)).data, {
+    deadlineMode: 'all',
+    dailyDigest: 0,
+  });
+  assert.equal(
+    (
+      await f.request('/api/notifications/preferences', staff, 'PUT', {
+        deadlineMode: 'bad',
+        dailyDigest: true,
+      })
+    ).status,
+    400,
+  );
+});
+
+test('换届清单由接收人确认后原子转移任务和部长职务', async (t) => {
+  const f = await fixture(t);
+  const minister = await f.login('minister');
+  const vice = await f.login('member-a');
+  const staff = await f.login('member-b');
+  const preview = await f.request('/api/handover/preview', minister);
+  assert.equal(preview.status, 200);
+  assert.ok(preview.data.targets.some((item) => item.id === 'member-a'));
+  const taskIds = preview.data.tasks.map((task) => task.id);
+  assert.equal(
+    (
+      await f.request('/api/handover/proposals', staff, 'POST', {
+        targetId: 'member-a',
+        taskIds,
+        transferRole: true,
+      })
+    ).status,
+    403,
+  );
+  const created = await f.request('/api/handover/proposals', minister, 'POST', {
+    targetId: 'member-a',
+    taskIds,
+    transferRole: true,
+  });
+  assert.equal(created.status, 200);
+  const path = `/api/handover/proposals/${created.data.id}/accept`;
+  assert.equal((await f.request(path, staff, 'POST', {})).status, 403);
+  assert.equal((await f.request('/api/me', minister)).data.accessRole, 'minister');
+  assert.equal((await f.request(path, vice, 'POST', {})).status, 200);
+  assert.equal((await f.request('/api/me', vice)).data.accessRole, 'minister');
+  assert.equal((await f.request('/api/me', minister)).data.accessRole, 'vice_minister');
+  for (const taskId of taskIds) {
+    const task = f.app.db
+      .prepare('SELECT created_by,original_creator_id FROM tasks WHERE id=?')
+      .get(taskId);
+    assert.equal(task.created_by, 'member-a');
+    assert.equal(task.original_creator_id, 'minister');
+  }
+  assert.equal((await f.request(path, vice, 'POST', {})).status, 409);
+});
+
 test('checklist, edit conflicts, private discussion and approved showcase keep their boundaries', async (t) => {
   const f = await fixture(t);
   const minister = await f.login('minister');
@@ -165,6 +242,10 @@ test('checklist, edit conflicts, private discussion and approved showcase keep t
         publishedAt: '2026-09-26',
         note: '源文件已归档',
         featured: true,
+        category: '海报',
+        tags: ['迎新', '校园'],
+        sourceCredit: '陈同学',
+        useScope: '部门内部复用',
       })
     ).status,
     200,
@@ -174,7 +255,49 @@ test('checklist, edit conflicts, private discussion and approved showcase keep t
   assert.equal(showcase.data.items[0].submissionId, submission.id);
   assert.equal(showcase.data.items[0].publishedUrl, 'https://example.com/poster');
   assert.equal(showcase.data.items[0].canManage, false);
+  assert.deepEqual(showcase.data.items[0].tags, ['迎新', '校园']);
+  assert.equal(showcase.data.items[0].category, '海报');
+  assert.equal(
+    (await f.request('/api/showcase?category=海报&tag=迎新', staff)).data.items.length,
+    1,
+  );
+  assert.equal((await f.request('/api/showcase?category=摄影', staff)).data.items.length, 0);
+  assert.equal(
+    (await f.request(`/api/showcase/${submission.id}/favorite`, staff, 'PUT', { favorite: true }))
+      .status,
+    200,
+  );
+  assert.equal((await f.request('/api/showcase?favorites=1', staff)).data.items.length, 1);
+  assert.equal((await f.request('/api/showcase?favorites=1', vice)).data.items.length, 0);
   assert.equal((await f.request('/api/showcase?semester=invalid', staff)).status, 400);
+  const anchored = await f.request(commentPath, minister, 'POST', {
+    submissionId: submission.id,
+    anchorType: 'text',
+    anchorText: '海报中的日期',
+    content: '请核对活动日期',
+  });
+  assert.equal(anchored.status, 200);
+  assert.equal(
+    (
+      await f.request(commentPath, minister, 'POST', {
+        submissionId: submission.id,
+        anchorType: 'image',
+        anchorAttachmentId: crypto.randomUUID(),
+        anchorX: 50,
+        anchorY: 50,
+        content: '图片位置错误',
+      })
+    ).status,
+    400,
+  );
+  const statusPath = `/api/task-comments/${anchored.data.id}/status`;
+  assert.equal((await f.request(statusPath, vice, 'PUT', { resolved: true })).status, 403);
+  assert.equal((await f.request(statusPath, staff, 'PUT', { resolved: true })).status, 200);
+  const resolved = (await f.request(path, staff)).data.comments.find(
+    (item) => item.id === anchored.data.id,
+  );
+  assert.equal(resolved.anchorText, '海报中的日期');
+  assert.ok(resolved.resolvedAt);
 });
 
 test('task creation and submission retries return the original result', async (t) => {
@@ -326,6 +449,33 @@ test('优秀成果转工作资料时复用附件且删除资料不损坏原成�
   assert.equal(submitted.status, 200);
   const version = (await f.request(taskPath, minister)).data.slots[0].claims[0].submissions[0];
   const attachmentId = version.attachments[0].id;
+  const positioned = await f.request(taskPath + '/comments', minister, 'POST', {
+    submissionId: version.id,
+    anchorType: 'image',
+    anchorAttachmentId: attachmentId,
+    anchorX: 73.4,
+    anchorY: 51.2,
+    content: '右下角日期请检查',
+  });
+  assert.equal(positioned.status, 200);
+  assert.equal(
+    (await f.request(taskPath, staff)).data.comments.find((item) => item.id === positioned.data.id)
+      .anchorX,
+    73.4,
+  );
+  assert.equal(
+    (
+      await f.request(taskPath + '/comments', minister, 'POST', {
+        submissionId: version.id,
+        anchorType: 'image',
+        anchorAttachmentId: attachmentId,
+        anchorX: 101,
+        anchorY: 50,
+        content: '无效位置',
+      })
+    ).status,
+    400,
+  );
   assert.equal(
     (
       await f.request(`/api/claims/${claim.data.id}/review`, minister, 'POST', {
@@ -517,7 +667,7 @@ test('version 12 workspaces gain collaboration tables without changing existing 
   old.close();
   const upgraded = openStore(path);
   try {
-    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 21);
+    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 25);
     assert.deepEqual(upgraded.prepare('SELECT id,title FROM tasks ORDER BY id').all(), before);
     assert.equal(upgraded.prepare('SELECT COUNT(*) AS n FROM task_comments').get().n, 0);
     assert.equal(upgraded.prepare('SELECT COUNT(*) AS n FROM published_works').get().n, 0);

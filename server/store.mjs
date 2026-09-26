@@ -28,7 +28,8 @@ export function createStatements(db) {
 }
 export function openStore(path) {
   const db = new DatabaseSync(path);
-  db.exec(`
+  try {
+    db.exec(`
     PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY, name TEXT NOT NULL,
@@ -189,35 +190,37 @@ export function openStore(path) {
     CREATE INDEX IF NOT EXISTS idx_assistant_usage_user ON assistant_usage(user_id,created_at,id);
     CREATE INDEX IF NOT EXISTS idx_assistant_chunks_material ON assistant_material_chunks(material_id,attachment_id);
   `);
-  // Versioned migrations tracked by PRAGMA user_version. Step 1 keeps its column
-  // guards so databases created before versioning re-run it harmlessly once;
-  // append new steps as `if (schemaVersion < 2) { ... }` and so on.
-  const schemaVersion = db.prepare('PRAGMA user_version').get().user_version;
-  if (schemaVersion < 1) {
-    // Migrate local databases created before account applications were added.
-    let userColumns = db
-      .prepare('PRAGMA table_info(users)')
-      .all()
-      .map((column) => column.name);
-    if (!userColumns.includes('student_id'))
-      db.exec('ALTER TABLE users ADD COLUMN student_id TEXT');
-    if (!userColumns.includes('nickname'))
-      db.exec("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
-    if (!userColumns.includes('position'))
-      db.exec("ALTER TABLE users ADD COLUMN position TEXT NOT NULL DEFAULT '干事'");
-    if (!userColumns.includes('status'))
-      db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'");
-    if (!userColumns.includes('access_role'))
-      db.exec(
-        "ALTER TABLE users ADD COLUMN access_role TEXT NOT NULL DEFAULT 'staff' CHECK(access_role IN ('minister','vice_minister','staff'))",
-      );
-    if (!userColumns.includes('avatar_attachment_id'))
-      db.exec('ALTER TABLE users ADD COLUMN avatar_attachment_id TEXT REFERENCES attachments(id)');
-    if (userColumns.includes('openid')) {
-      db.exec('PRAGMA foreign_keys=OFF');
-      try {
-        db.exec('BEGIN IMMEDIATE');
-        db.exec(`
+    // Versioned migrations tracked by PRAGMA user_version. Step 1 keeps its column
+    // guards so databases created before versioning re-run it harmlessly once;
+    // append new steps as `if (schemaVersion < 2) { ... }` and so on.
+    const schemaVersion = db.prepare('PRAGMA user_version').get().user_version;
+    if (schemaVersion < 1) {
+      // Migrate local databases created before account applications were added.
+      let userColumns = db
+        .prepare('PRAGMA table_info(users)')
+        .all()
+        .map((column) => column.name);
+      if (!userColumns.includes('student_id'))
+        db.exec('ALTER TABLE users ADD COLUMN student_id TEXT');
+      if (!userColumns.includes('nickname'))
+        db.exec("ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
+      if (!userColumns.includes('position'))
+        db.exec("ALTER TABLE users ADD COLUMN position TEXT NOT NULL DEFAULT '干事'");
+      if (!userColumns.includes('status'))
+        db.exec("ALTER TABLE users ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'");
+      if (!userColumns.includes('access_role'))
+        db.exec(
+          "ALTER TABLE users ADD COLUMN access_role TEXT NOT NULL DEFAULT 'staff' CHECK(access_role IN ('minister','vice_minister','staff'))",
+        );
+      if (!userColumns.includes('avatar_attachment_id'))
+        db.exec(
+          'ALTER TABLE users ADD COLUMN avatar_attachment_id TEXT REFERENCES attachments(id)',
+        );
+      if (userColumns.includes('openid')) {
+        db.exec('PRAGMA foreign_keys=OFF');
+        try {
+          db.exec('BEGIN IMMEDIATE');
+          db.exec(`
         CREATE TABLE users_rebuilt (
           id TEXT PRIMARY KEY, name TEXT NOT NULL,
           role TEXT NOT NULL CHECK(role IN ('admin','member')), created_at TEXT NOT NULL,
@@ -231,88 +234,88 @@ export function openStore(path) {
         DROP TABLE users;
         ALTER TABLE users_rebuilt RENAME TO users;
       `);
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      } finally {
-        db.exec('PRAGMA foreign_keys=ON');
+          db.exec('COMMIT');
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
+        } finally {
+          db.exec('PRAGMA foreign_keys=ON');
+        }
+        userColumns = db
+          .prepare('PRAGMA table_info(users)')
+          .all()
+          .map((column) => column.name);
       }
-      userColumns = db
-        .prepare('PRAGMA table_info(users)')
+      db.exec('CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)');
+      db.prepare(
+        "UPDATE users SET nickname=CASE WHEN nickname IS NULL OR nickname='' THEN name ELSE nickname END, position=CASE WHEN role='admin' OR position='主席' THEN '部长' WHEN position='副主席' THEN '副部长' WHEN position IS NULL OR position='' THEN '干事' ELSE position END, status=CASE WHEN status IS NULL OR status='' THEN 'approved' ELSE status END, access_role=CASE WHEN role='admin' THEN 'minister' WHEN access_role IS NULL OR access_role='' THEN 'staff' ELSE access_role END",
+      ).run();
+      const legacyUsers = db
+        .prepare("SELECT id FROM users WHERE student_id IS NULL OR student_id='' ORDER BY rowid")
+        .all();
+      const usedStudentIds = new Set(
+        db
+          .prepare("SELECT student_id FROM users WHERE student_id IS NOT NULL AND student_id!=''")
+          .all()
+          .map((row) => row.student_id),
+      );
+      legacyUsers.forEach((user, index) => {
+        let suffix = String(index + 1).padStart(8, '0'),
+          candidate = 'LG' + suffix;
+        while (usedStudentIds.has(candidate)) {
+          suffix = String(Number(suffix) + 1).padStart(8, '0');
+          candidate = 'LG' + suffix;
+        }
+        usedStudentIds.add(candidate);
+        db.prepare('UPDATE users SET student_id=? WHERE id=?').run(candidate, user.id);
+      });
+      db.exec(
+        "CREATE UNIQUE INDEX IF NOT EXISTS users_student_id_uq ON users(student_id) WHERE student_id IS NOT NULL AND student_id!=''",
+      );
+      // Keep existing local databases usable after adding optional metadata columns.
+      const taskColumns = db
+        .prepare('PRAGMA table_info(tasks)')
         .all()
         .map((column) => column.name);
-    }
-    db.exec('CREATE INDEX IF NOT EXISTS idx_users_status ON users(status)');
-    db.prepare(
-      "UPDATE users SET nickname=CASE WHEN nickname IS NULL OR nickname='' THEN name ELSE nickname END, position=CASE WHEN role='admin' OR position='主席' THEN '部长' WHEN position='副主席' THEN '副部长' WHEN position IS NULL OR position='' THEN '干事' ELSE position END, status=CASE WHEN status IS NULL OR status='' THEN 'approved' ELSE status END, access_role=CASE WHEN role='admin' THEN 'minister' WHEN access_role IS NULL OR access_role='' THEN 'staff' ELSE access_role END",
-    ).run();
-    const legacyUsers = db
-      .prepare("SELECT id FROM users WHERE student_id IS NULL OR student_id='' ORDER BY rowid")
-      .all();
-    const usedStudentIds = new Set(
-      db
-        .prepare("SELECT student_id FROM users WHERE student_id IS NOT NULL AND student_id!=''")
+      if (!taskColumns.includes('status'))
+        db.exec(
+          "ALTER TABLE tasks ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','withdrawn'))",
+        );
+      db.prepare("UPDATE tasks SET status='active' WHERE status IS NULL OR status='' ").run();
+      const slotColumns = db
+        .prepare('PRAGMA table_info(slots)')
         .all()
-        .map((row) => row.student_id),
-    );
-    legacyUsers.forEach((user, index) => {
-      let suffix = String(index + 1).padStart(8, '0'),
-        candidate = 'LG' + suffix;
-      while (usedStudentIds.has(candidate)) {
-        suffix = String(Number(suffix) + 1).padStart(8, '0');
-        candidate = 'LG' + suffix;
-      }
-      usedStudentIds.add(candidate);
-      db.prepare('UPDATE users SET student_id=? WHERE id=?').run(candidate, user.id);
-    });
-    db.exec(
-      "CREATE UNIQUE INDEX IF NOT EXISTS users_student_id_uq ON users(student_id) WHERE student_id IS NOT NULL AND student_id!=''",
-    );
-    // Keep existing local databases usable after adding optional metadata columns.
-    const taskColumns = db
-      .prepare('PRAGMA table_info(tasks)')
-      .all()
-      .map((column) => column.name);
-    if (!taskColumns.includes('status'))
-      db.exec(
-        "ALTER TABLE tasks ADD COLUMN status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','withdrawn'))",
-      );
-    db.prepare("UPDATE tasks SET status='active' WHERE status IS NULL OR status='' ").run();
-    const slotColumns = db
-      .prepare('PRAGMA table_info(slots)')
-      .all()
-      .map((column) => column.name);
-    if (!slotColumns.includes('deleted_at'))
-      db.exec('ALTER TABLE slots ADD COLUMN deleted_at TEXT');
-    const claimColumns = db
-      .prepare('PRAGMA table_info(claims)')
-      .all()
-      .map((column) => column.name);
-    if (!claimColumns.includes('cancelled_by_task'))
-      db.exec(
-        'ALTER TABLE claims ADD COLUMN cancelled_by_task INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_by_task IN (0,1))',
-      );
-    if (!claimColumns.includes('cancelled_by_manager'))
-      db.exec(
-        'ALTER TABLE claims ADD COLUMN cancelled_by_manager INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_by_manager IN (0,1))',
-      );
-    const submissionColumns = db
-      .prepare('PRAGMA table_info(submissions)')
-      .all()
-      .map((column) => column.name);
-    if (!submissionColumns.includes('attachment_id'))
-      db.exec('ALTER TABLE submissions ADD COLUMN attachment_id TEXT REFERENCES attachments(id)');
-    const notificationColumns = db
-      .prepare('PRAGMA table_info(notifications)')
-      .all()
-      .map((column) => column.name);
-    if (!notificationColumns.includes('deleted_at'))
-      db.exec('ALTER TABLE notifications ADD COLUMN deleted_at TEXT');
-    db.exec('PRAGMA user_version = 1');
-  }
-  if (schemaVersion < 2) {
-    db.exec(`
+        .map((column) => column.name);
+      if (!slotColumns.includes('deleted_at'))
+        db.exec('ALTER TABLE slots ADD COLUMN deleted_at TEXT');
+      const claimColumns = db
+        .prepare('PRAGMA table_info(claims)')
+        .all()
+        .map((column) => column.name);
+      if (!claimColumns.includes('cancelled_by_task'))
+        db.exec(
+          'ALTER TABLE claims ADD COLUMN cancelled_by_task INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_by_task IN (0,1))',
+        );
+      if (!claimColumns.includes('cancelled_by_manager'))
+        db.exec(
+          'ALTER TABLE claims ADD COLUMN cancelled_by_manager INTEGER NOT NULL DEFAULT 0 CHECK(cancelled_by_manager IN (0,1))',
+        );
+      const submissionColumns = db
+        .prepare('PRAGMA table_info(submissions)')
+        .all()
+        .map((column) => column.name);
+      if (!submissionColumns.includes('attachment_id'))
+        db.exec('ALTER TABLE submissions ADD COLUMN attachment_id TEXT REFERENCES attachments(id)');
+      const notificationColumns = db
+        .prepare('PRAGMA table_info(notifications)')
+        .all()
+        .map((column) => column.name);
+      if (!notificationColumns.includes('deleted_at'))
+        db.exec('ALTER TABLE notifications ADD COLUMN deleted_at TEXT');
+      db.exec('PRAGMA user_version = 1');
+    }
+    if (schemaVersion < 2) {
+      db.exec(`
       CREATE TABLE IF NOT EXISTS task_attachments (
         task_id TEXT NOT NULL REFERENCES tasks(id), attachment_id TEXT NOT NULL REFERENCES attachments(id),
         position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4), PRIMARY KEY(task_id,attachment_id),
@@ -321,9 +324,9 @@ export function openStore(path) {
       CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id,position);
       PRAGMA user_version = 2;
     `);
-  }
-  if (schemaVersion < 3) {
-    db.exec(`
+    }
+    if (schemaVersion < 3) {
+      db.exec(`
       CREATE TABLE IF NOT EXISTS assistant_messages (
         id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL,
@@ -335,11 +338,11 @@ export function openStore(path) {
         ON assistant_messages(user_id,created_at,id);
       PRAGMA user_version = 3;
     `);
-  }
-  if (schemaVersion < 4) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      db.exec(`
+    }
+    if (schemaVersion < 4) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec(`
         CREATE TABLE IF NOT EXISTS assistant_conversations (
           id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -350,12 +353,12 @@ export function openStore(path) {
           updated_at TEXT NOT NULL
         );
       `);
-      const messageColumns = db
-        .prepare('PRAGMA table_info(assistant_messages)')
-        .all()
-        .map((column) => column.name);
-      if (!messageColumns.includes('conversation_id')) {
-        db.exec(`
+        const messageColumns = db
+          .prepare('PRAGMA table_info(assistant_messages)')
+          .all()
+          .map((column) => column.name);
+        if (!messageColumns.includes('conversation_id')) {
+          db.exec(`
           CREATE TABLE assistant_messages_v4 (
             id TEXT PRIMARY KEY,
             conversation_id TEXT NOT NULL REFERENCES assistant_conversations(id) ON DELETE CASCADE,
@@ -366,39 +369,39 @@ export function openStore(path) {
             created_at TEXT NOT NULL
           );
         `);
-        const owners = db
-          .prepare(
-            `SELECT user_id,MIN(created_at) AS created_at,MAX(created_at) AS updated_at
-             FROM assistant_messages GROUP BY user_id`,
-          )
-          .all();
-        for (const owner of owners) {
-          const conversationId = id();
-          const firstQuestion = db
+          const owners = db
             .prepare(
-              `SELECT content FROM assistant_messages
-               WHERE user_id=? AND role='user' ORDER BY created_at,rowid LIMIT 1`,
+              `SELECT user_id,MIN(created_at) AS created_at,MAX(created_at) AS updated_at
+             FROM assistant_messages GROUP BY user_id`,
             )
-            .get(owner.user_id)?.content;
-          db.prepare('INSERT INTO assistant_conversations VALUES (?,?,?,?,?)').run(
-            conversationId,
-            owner.user_id,
-            String(firstQuestion || '历史对话').slice(0, 40),
-            owner.created_at,
-            owner.updated_at,
-          );
-          db.prepare(
-            `INSERT INTO assistant_messages_v4
+            .all();
+          for (const owner of owners) {
+            const conversationId = id();
+            const firstQuestion = db
+              .prepare(
+                `SELECT content FROM assistant_messages
+               WHERE user_id=? AND role='user' ORDER BY created_at,rowid LIMIT 1`,
+              )
+              .get(owner.user_id)?.content;
+            db.prepare('INSERT INTO assistant_conversations VALUES (?,?,?,?,?)').run(
+              conversationId,
+              owner.user_id,
+              String(firstQuestion || '历史对话').slice(0, 40),
+              owner.created_at,
+              owner.updated_at,
+            );
+            db.prepare(
+              `INSERT INTO assistant_messages_v4
               (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
              SELECT id,?,user_id,role,content,sources_json,actions_json,mode,created_at
              FROM assistant_messages WHERE user_id=? ORDER BY created_at,rowid`,
-          ).run(conversationId, owner.user_id);
+            ).run(conversationId, owner.user_id);
+          }
+          db.exec(
+            'DROP TABLE assistant_messages; ALTER TABLE assistant_messages_v4 RENAME TO assistant_messages;',
+          );
         }
-        db.exec(
-          'DROP TABLE assistant_messages; ALTER TABLE assistant_messages_v4 RENAME TO assistant_messages;',
-        );
-      }
-      db.exec(`
+        db.exec(`
         CREATE INDEX IF NOT EXISTS idx_assistant_conversations_user
           ON assistant_conversations(user_id,updated_at,id);
         CREATE INDEX IF NOT EXISTS idx_assistant_messages_user
@@ -407,14 +410,14 @@ export function openStore(path) {
           ON assistant_messages(conversation_id,created_at,id);
         PRAGMA user_version = 4;
       `);
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     }
-  }
-  if (schemaVersion < 5) {
-    db.exec(`
+    if (schemaVersion < 5) {
+      db.exec(`
       CREATE TABLE IF NOT EXISTS assistant_preferences (
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed','unlimited')),
@@ -464,19 +467,19 @@ export function openStore(path) {
         ON assistant_material_chunks(material_id,attachment_id);
       PRAGMA user_version = 5;
     `);
-  }
-  if (schemaVersion < 6) {
-    const usageColumns = db.prepare('PRAGMA table_info(assistant_usage)').all();
-    if (!usageColumns.some((column) => column.name === 'provider_source'))
-      db.exec(
-        "ALTER TABLE assistant_usage ADD COLUMN provider_source TEXT NOT NULL DEFAULT 'personal' CHECK(provider_source IN ('personal','shared'))",
-      );
-    db.exec(`
+    }
+    if (schemaVersion < 6) {
+      const usageColumns = db.prepare('PRAGMA table_info(assistant_usage)').all();
+      if (!usageColumns.some((column) => column.name === 'provider_source'))
+        db.exec(
+          "ALTER TABLE assistant_usage ADD COLUMN provider_source TEXT NOT NULL DEFAULT 'personal' CHECK(provider_source IN ('personal','shared'))",
+        );
+      db.exec(`
       PRAGMA user_version = 6;
     `);
-  }
-  if (schemaVersion < 7) {
-    db.exec(`
+    }
+    if (schemaVersion < 7) {
+      db.exec(`
       CREATE VIRTUAL TABLE IF NOT EXISTS assistant_material_chunks_fts USING fts5(
         content,source_name,location,
         content='assistant_material_chunks',content_rowid='rowid',tokenize='trigram'
@@ -498,34 +501,34 @@ export function openStore(path) {
       INSERT INTO assistant_material_chunks_fts(assistant_material_chunks_fts) VALUES ('rebuild');
       PRAGMA user_version = 7;
     `);
-  }
-  if (schemaVersion < 8) {
-    transaction(db, () => {
-      const addColumn = (table, name, definition) => {
-        if (
-          !db
-            .prepare(`PRAGMA table_info(${table})`)
-            .all()
-            .some((column) => column.name === name)
-        )
-          db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
-      };
-      addColumn('work_materials', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
-      addColumn('work_materials', 'audience', "TEXT NOT NULL DEFAULT ''");
-      addColumn('notifications', 'claim_id', 'TEXT');
-      addColumn('notifications', 'submission_id', 'TEXT');
-      db.exec(`CREATE TABLE IF NOT EXISTS task_materials (
+    }
+    if (schemaVersion < 8) {
+      transaction(db, () => {
+        const addColumn = (table, name, definition) => {
+          if (
+            !db
+              .prepare(`PRAGMA table_info(${table})`)
+              .all()
+              .some((column) => column.name === name)
+          )
+            db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+        };
+        addColumn('work_materials', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
+        addColumn('work_materials', 'audience', "TEXT NOT NULL DEFAULT ''");
+        addColumn('notifications', 'claim_id', 'TEXT');
+        addColumn('notifications', 'submission_id', 'TEXT');
+        db.exec(`CREATE TABLE IF NOT EXISTS task_materials (
         task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
         material_id TEXT NOT NULL REFERENCES work_materials(id) ON DELETE CASCADE,
         PRIMARY KEY(task_id,material_id)
       );
       CREATE INDEX IF NOT EXISTS idx_notifications_page ON notifications(user_id,created_at,id);
       PRAGMA user_version = 8;`);
-    });
-  }
-  if (schemaVersion < 9) {
-    transaction(db, () => {
-      db.exec(`CREATE TABLE IF NOT EXISTS assistant_browser_settings (
+      });
+    }
+    if (schemaVersion < 9) {
+      transaction(db, () => {
+        db.exec(`CREATE TABLE IF NOT EXISTS assistant_browser_settings (
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         api_key_ciphertext TEXT NOT NULL,
         base_url TEXT NOT NULL,
@@ -534,17 +537,17 @@ export function openStore(path) {
         revision TEXT NOT NULL,
         updated_at TEXT NOT NULL
       ); PRAGMA user_version = 9;`);
-    });
-  }
-  if (schemaVersion < 10) {
-    transaction(db, () => {
-      const definition = db
-        .prepare(
-          "SELECT sql FROM sqlite_master WHERE type='table' AND name='assistant_preferences'",
-        )
-        .get()?.sql;
-      if (!definition?.includes("'unlimited'")) {
-        db.exec(`CREATE TABLE assistant_preferences_v10 (
+      });
+    }
+    if (schemaVersion < 10) {
+      transaction(db, () => {
+        const definition = db
+          .prepare(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='assistant_preferences'",
+          )
+          .get()?.sql;
+        if (!definition?.includes("'unlimited'")) {
+          db.exec(`CREATE TABLE assistant_preferences_v10 (
           user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
           answer_style TEXT NOT NULL DEFAULT 'balanced' CHECK(answer_style IN ('concise','balanced','detailed','unlimited')),
           custom_instructions TEXT NOT NULL DEFAULT '',
@@ -559,13 +562,13 @@ export function openStore(path) {
         FROM assistant_preferences;
         DROP TABLE assistant_preferences;
         ALTER TABLE assistant_preferences_v10 RENAME TO assistant_preferences;`);
-      }
-      db.exec('PRAGMA user_version = 10');
-    });
-  }
-  if (schemaVersion < 11) {
-    transaction(db, () => {
-      db.exec(`CREATE TABLE IF NOT EXISTS assistant_message_attachments (
+        }
+        db.exec('PRAGMA user_version = 10');
+      });
+    }
+    if (schemaVersion < 11) {
+      transaction(db, () => {
+        db.exec(`CREATE TABLE IF NOT EXISTS assistant_message_attachments (
         message_id TEXT NOT NULL REFERENCES assistant_messages(id) ON DELETE CASCADE,
         attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
         position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 4),
@@ -575,47 +578,47 @@ export function openStore(path) {
       CREATE INDEX IF NOT EXISTS idx_assistant_message_attachments_attachment
         ON assistant_message_attachments(attachment_id);
       PRAGMA user_version = 11;`);
-    });
-  }
-  if (schemaVersion < 12) {
-    transaction(db, () => {
-      if (
-        !db
-          .prepare('PRAGMA table_info(assistant_preferences)')
+      });
+    }
+    if (schemaVersion < 12) {
+      transaction(db, () => {
+        if (
+          !db
+            .prepare('PRAGMA table_info(assistant_preferences)')
+            .all()
+            .some((column) => column.name === 'vision_enabled')
+        )
+          db.exec(
+            'ALTER TABLE assistant_preferences ADD COLUMN vision_enabled INTEGER NOT NULL DEFAULT 0 CHECK(vision_enabled IN (0,1))',
+          );
+        db.exec('PRAGMA user_version = 12');
+      });
+    }
+    if (schemaVersion < 13) {
+      transaction(db, () => {
+        const columns = db
+          .prepare('PRAGMA table_info(tasks)')
           .all()
-          .some((column) => column.name === 'vision_enabled')
-      )
-        db.exec(
-          'ALTER TABLE assistant_preferences ADD COLUMN vision_enabled INTEGER NOT NULL DEFAULT 0 CHECK(vision_enabled IN (0,1))',
-        );
-      db.exec('PRAGMA user_version = 12');
-    });
-  }
-  if (schemaVersion < 13) {
-    transaction(db, () => {
-      const columns = db
-        .prepare('PRAGMA table_info(tasks)')
-        .all()
-        .map((column) => column.name);
-      if (!columns.includes('revision'))
-        db.exec('ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
-      if (!columns.includes('checklist_json'))
-        db.exec("ALTER TABLE tasks ADD COLUMN checklist_json TEXT NOT NULL DEFAULT '[]'");
-      if (
-        !db
-          .prepare('PRAGMA table_info(submissions)')
-          .all()
-          .some((column) => column.name === 'checklist_json')
-      )
-        db.exec("ALTER TABLE submissions ADD COLUMN checklist_json TEXT NOT NULL DEFAULT '[]'");
-      if (
-        !db
-          .prepare('PRAGMA table_info(submissions)')
-          .all()
-          .some((column) => column.name === 'change_summary')
-      )
-        db.exec("ALTER TABLE submissions ADD COLUMN change_summary TEXT NOT NULL DEFAULT ''");
-      db.exec(`
+          .map((column) => column.name);
+        if (!columns.includes('revision'))
+          db.exec('ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+        if (!columns.includes('checklist_json'))
+          db.exec("ALTER TABLE tasks ADD COLUMN checklist_json TEXT NOT NULL DEFAULT '[]'");
+        if (
+          !db
+            .prepare('PRAGMA table_info(submissions)')
+            .all()
+            .some((column) => column.name === 'checklist_json')
+        )
+          db.exec("ALTER TABLE submissions ADD COLUMN checklist_json TEXT NOT NULL DEFAULT '[]'");
+        if (
+          !db
+            .prepare('PRAGMA table_info(submissions)')
+            .all()
+            .some((column) => column.name === 'change_summary')
+        )
+          db.exec("ALTER TABLE submissions ADD COLUMN change_summary TEXT NOT NULL DEFAULT ''");
+        db.exec(`
         CREATE TABLE IF NOT EXISTS task_comments (
           id TEXT PRIMARY KEY,
           task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -636,12 +639,12 @@ export function openStore(path) {
         );
         CREATE INDEX IF NOT EXISTS idx_published_works_date ON published_works(published_at);
       `);
-      db.exec('PRAGMA user_version = 13');
-    });
-  }
-  if (schemaVersion < 14) {
-    transaction(db, () => {
-      db.exec(`
+        db.exec('PRAGMA user_version = 13');
+      });
+    }
+    if (schemaVersion < 14) {
+      transaction(db, () => {
+        db.exec(`
         CREATE TABLE IF NOT EXISTS account_drafts (
           user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
           draft_key TEXT NOT NULL,
@@ -651,37 +654,37 @@ export function openStore(path) {
         );
         CREATE INDEX IF NOT EXISTS idx_account_drafts_updated ON account_drafts(updated_at);
       `);
-      db.exec('PRAGMA user_version = 14');
-    });
-  }
-  if (schemaVersion < 15) {
-    transaction(db, () => {
-      if (
-        !db
-          .prepare('PRAGMA table_info(slots)')
-          .all()
-          .some((column) => column.name === 'stage_deadline')
-      )
-        db.exec('ALTER TABLE slots ADD COLUMN stage_deadline TEXT');
-      db.exec('CREATE INDEX IF NOT EXISTS idx_slots_stage_deadline ON slots(stage_deadline)');
-      db.exec('PRAGMA user_version = 15');
-    });
-  }
-  if (schemaVersion < 16) {
-    transaction(db, () => {
-      if (
-        !db
-          .prepare('PRAGMA table_info(account_drafts)')
-          .all()
-          .some((column) => column.name === 'revision')
-      )
-        db.exec('ALTER TABLE account_drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
-      db.exec('PRAGMA user_version = 16');
-    });
-  }
-  if (schemaVersion < 17) {
-    transaction(db, () => {
-      db.exec(`CREATE TABLE IF NOT EXISTS idempotency_records (
+        db.exec('PRAGMA user_version = 14');
+      });
+    }
+    if (schemaVersion < 15) {
+      transaction(db, () => {
+        if (
+          !db
+            .prepare('PRAGMA table_info(slots)')
+            .all()
+            .some((column) => column.name === 'stage_deadline')
+        )
+          db.exec('ALTER TABLE slots ADD COLUMN stage_deadline TEXT');
+        db.exec('CREATE INDEX IF NOT EXISTS idx_slots_stage_deadline ON slots(stage_deadline)');
+        db.exec('PRAGMA user_version = 15');
+      });
+    }
+    if (schemaVersion < 16) {
+      transaction(db, () => {
+        if (
+          !db
+            .prepare('PRAGMA table_info(account_drafts)')
+            .all()
+            .some((column) => column.name === 'revision')
+        )
+          db.exec('ALTER TABLE account_drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+        db.exec('PRAGMA user_version = 16');
+      });
+    }
+    if (schemaVersion < 17) {
+      transaction(db, () => {
+        db.exec(`CREATE TABLE IF NOT EXISTS idempotency_records (
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         operation TEXT NOT NULL,
         request_key TEXT NOT NULL,
@@ -689,45 +692,45 @@ export function openStore(path) {
         created_at TEXT NOT NULL,
         PRIMARY KEY(user_id,operation,request_key)
       ); PRAGMA user_version = 17`);
-    });
-  }
-  if (schemaVersion < 18) {
-    transaction(db, () => {
-      const slotColumns = db
-        .prepare('PRAGMA table_info(slots)')
-        .all()
-        .map((column) => column.name);
-      if (!slotColumns.includes('depends_on_slot_id'))
-        db.exec('ALTER TABLE slots ADD COLUMN depends_on_slot_id TEXT REFERENCES slots(id)');
-      const claimColumns = db
-        .prepare('PRAGMA table_info(claims)')
-        .all()
-        .map((column) => column.name);
-      if (!claimColumns.includes('blocker_reason'))
-        db.exec("ALTER TABLE claims ADD COLUMN blocker_reason TEXT NOT NULL DEFAULT ''");
-      db.exec('PRAGMA user_version = 18');
-    });
-  }
-  if (schemaVersion < 19) {
-    transaction(db, () => {
-      if (
-        !db
-          .prepare('PRAGMA table_info(work_materials)')
+      });
+    }
+    if (schemaVersion < 18) {
+      transaction(db, () => {
+        const slotColumns = db
+          .prepare('PRAGMA table_info(slots)')
           .all()
-          .some((column) => column.name === 'source_submission_id')
-      )
+          .map((column) => column.name);
+        if (!slotColumns.includes('depends_on_slot_id'))
+          db.exec('ALTER TABLE slots ADD COLUMN depends_on_slot_id TEXT REFERENCES slots(id)');
+        const claimColumns = db
+          .prepare('PRAGMA table_info(claims)')
+          .all()
+          .map((column) => column.name);
+        if (!claimColumns.includes('blocker_reason'))
+          db.exec("ALTER TABLE claims ADD COLUMN blocker_reason TEXT NOT NULL DEFAULT ''");
+        db.exec('PRAGMA user_version = 18');
+      });
+    }
+    if (schemaVersion < 19) {
+      transaction(db, () => {
+        if (
+          !db
+            .prepare('PRAGMA table_info(work_materials)')
+            .all()
+            .some((column) => column.name === 'source_submission_id')
+        )
+          db.exec(
+            'ALTER TABLE work_materials ADD COLUMN source_submission_id TEXT REFERENCES submissions(id) ON DELETE SET NULL',
+          );
         db.exec(
-          'ALTER TABLE work_materials ADD COLUMN source_submission_id TEXT REFERENCES submissions(id) ON DELETE SET NULL',
+          'CREATE UNIQUE INDEX IF NOT EXISTS idx_material_source_submission ON work_materials(source_submission_id)',
         );
-      db.exec(
-        'CREATE UNIQUE INDEX IF NOT EXISTS idx_material_source_submission ON work_materials(source_submission_id)',
-      );
-      db.exec('PRAGMA user_version = 19');
-    });
-  }
-  if (schemaVersion < 20) {
-    transaction(db, () => {
-      db.exec(`CREATE TABLE IF NOT EXISTS task_templates (
+        db.exec('PRAGMA user_version = 19');
+      });
+    }
+    if (schemaVersion < 20) {
+      transaction(db, () => {
+        db.exec(`CREATE TABLE IF NOT EXISTS task_templates (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
         description TEXT NOT NULL,
@@ -738,35 +741,112 @@ export function openStore(path) {
         created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         updated_at TEXT NOT NULL
       ); PRAGMA user_version = 20`);
-    });
-  }
-  if (schemaVersion < 21) {
-    transaction(db, () => {
-      const columns = db
-        .prepare('PRAGMA table_info(tasks)')
-        .all()
-        .map((column) => column.name);
-      if (!columns.includes('original_creator_id'))
-        db.exec('ALTER TABLE tasks ADD COLUMN original_creator_id TEXT');
-      if (!columns.includes('original_creator_name'))
-        db.exec("ALTER TABLE tasks ADD COLUMN original_creator_name TEXT NOT NULL DEFAULT ''");
-      db.exec(`UPDATE tasks SET original_creator_id=created_by,
+      });
+    }
+    if (schemaVersion < 21) {
+      transaction(db, () => {
+        const columns = db
+          .prepare('PRAGMA table_info(tasks)')
+          .all()
+          .map((column) => column.name);
+        if (!columns.includes('original_creator_id'))
+          db.exec('ALTER TABLE tasks ADD COLUMN original_creator_id TEXT');
+        if (!columns.includes('original_creator_name'))
+          db.exec("ALTER TABLE tasks ADD COLUMN original_creator_name TEXT NOT NULL DEFAULT ''");
+        db.exec(`UPDATE tasks SET original_creator_id=created_by,
         original_creator_name=COALESCE((SELECT COALESCE(NULLIF(u.nickname,''),u.name) FROM users u WHERE u.id=tasks.created_by),'')
         WHERE original_creator_id IS NULL`);
-      db.exec('PRAGMA user_version = 21');
-    });
-  }
-  // Keep indexes that depend on migrated columns after every column migration.
-  // Running this unconditionally also repairs a version-6 database if a prior
-  // process stopped after changing the schema but before creating the index.
-  db.exec(`
+        db.exec('PRAGMA user_version = 21');
+      });
+    }
+    if (schemaVersion < 22) {
+      transaction(db, () => {
+        db.exec(`CREATE TABLE IF NOT EXISTS notification_preferences (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        deadline_mode TEXT NOT NULL DEFAULT 'all' CHECK(deadline_mode IN ('all','day','off')),
+        daily_digest INTEGER NOT NULL DEFAULT 0 CHECK(daily_digest IN (0,1)),
+        updated_at TEXT NOT NULL
+      ); PRAGMA user_version = 22`);
+      });
+    }
+    if (schemaVersion < 23) {
+      transaction(db, () => {
+        db.exec(`CREATE TABLE IF NOT EXISTS handover_proposals (
+        id TEXT PRIMARY KEY,
+        source_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        target_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        tasks_json TEXT NOT NULL,
+        transfer_role INTEGER NOT NULL DEFAULT 0 CHECK(transfer_role IN (0,1)),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','rejected','cancelled')),
+        created_at TEXT NOT NULL,
+        responded_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_handover_target ON handover_proposals(target_id,status,created_at);
+      PRAGMA user_version = 23`);
+      });
+    }
+    if (schemaVersion < 24) {
+      transaction(db, () => {
+        const existing = new Set(
+          db
+            .prepare('PRAGMA table_info(task_comments)')
+            .all()
+            .map((column) => column.name),
+        );
+        for (const [name, definition] of [
+          ['anchor_type', "TEXT NOT NULL DEFAULT 'general'"],
+          ['anchor_text', "TEXT NOT NULL DEFAULT ''"],
+          ['anchor_attachment_id', 'TEXT REFERENCES attachments(id) ON DELETE SET NULL'],
+          ['anchor_page', 'INTEGER'],
+          ['anchor_x', 'REAL'],
+          ['anchor_y', 'REAL'],
+          ['resolved_at', 'TEXT'],
+          ['resolved_by', 'TEXT REFERENCES users(id) ON DELETE SET NULL'],
+        ])
+          if (!existing.has(name))
+            db.exec(`ALTER TABLE task_comments ADD COLUMN ${name} ${definition}`);
+        db.exec('PRAGMA user_version = 24');
+      });
+    }
+    if (schemaVersion < 25) {
+      transaction(db, () => {
+        const existing = new Set(
+          db
+            .prepare('PRAGMA table_info(published_works)')
+            .all()
+            .map((column) => column.name),
+        );
+        for (const [name, definition] of [
+          ['category', "TEXT NOT NULL DEFAULT ''"],
+          ['tags_json', "TEXT NOT NULL DEFAULT '[]'"],
+          ['source_credit', "TEXT NOT NULL DEFAULT ''"],
+          ['use_scope', "TEXT NOT NULL DEFAULT ''"],
+        ])
+          if (!existing.has(name))
+            db.exec(`ALTER TABLE published_works ADD COLUMN ${name} ${definition}`);
+        db.exec(`CREATE TABLE IF NOT EXISTS showcase_favorites (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          submission_id TEXT NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY(user_id,submission_id)
+        ); PRAGMA user_version = 25`);
+      });
+    }
+    // Keep indexes that depend on migrated columns after every column migration.
+    // Running this unconditionally also repairs a version-6 database if a prior
+    // process stopped after changing the schema but before creating the index.
+    db.exec(`
     CREATE INDEX IF NOT EXISTS idx_assistant_usage_provider
       ON assistant_usage(provider_source,created_at,id);
     CREATE INDEX IF NOT EXISTS idx_claims_user_status ON claims(user_id,status);
     CREATE INDEX IF NOT EXISTS idx_tasks_status_deadline ON tasks(status,deadline);
     CREATE INDEX IF NOT EXISTS idx_notifications_user_dedupe ON notifications(user_id,dedupe_key);
   `);
-  return db;
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 export function transaction(db, fn) {
   db.exec('BEGIN IMMEDIATE');

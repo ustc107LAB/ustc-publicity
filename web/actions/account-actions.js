@@ -53,6 +53,35 @@ export async function copyInvite(text, control) {
 }
 
 export async function handleAccountAction(action, button) {
+  if (action === 'handover-start') {
+    const preview = await api('/api/handover/preview');
+    if (!preview.targets.length) throw Error('还没有可接收任务的部长或副部长');
+    modal(
+      '发起换届交接',
+      `<form data-form="handover-propose"><p class="muted">勾选要交接的任务。接收人确认前，任务和职务不会变化。</p><label>接收人<select name="targetId">${preview.targets.map((target) => `<option value="${esc(target.id)}">${esc(target.nickname || target.name)} · ${target.accessRole === 'minister' ? '部长' : '副部长'}</option>`).join('')}</select></label><div class="handover-task-list">${preview.tasks.map((task) => `<label class="check"><input type="checkbox" name="taskIds" value="${esc(task.id)}" checked>${esc(task.title)} · ${task.activeClaims} 项在手 · ${task.pendingReviews} 项待审</label>`).join('') || '<p class="muted">当前没有负责的进行中任务。</p>'}</div><label class="check"><input type="checkbox" name="transferRole" value="1">同时交接部长职务（须包含全部进行中任务，接收人须为副部长）</label><p class="small">你创建的 ${preview.materials} 条工作资料仍保留；部长均可继续维护。</p>${formEnd('发送交接邀请')}</form>`,
+      true,
+    );
+    return true;
+  }
+  if (action === 'handover-accept' || action === 'handover-reject') {
+    const proposal = (S.handoverInbox || []).find((item) => item.id === button.dataset.id);
+    if (!proposal) throw Error('交接邀请已变化，请刷新');
+    modal(
+      action === 'handover-accept' ? '确认接收交接' : '拒绝交接邀请',
+      `<form data-form="handover-response" data-id="${esc(proposal.id)}" data-decision="${action === 'handover-accept' ? 'accept' : 'reject'}"><p>来自 ${esc(proposal.sourceNickname || proposal.sourceName)}：${proposal.tasks.length} 项任务${proposal.transferRole ? '及部长职务' : ''}</p><ul>${proposal.tasks.map((task) => `<li>${esc(task.title)}</li>`).join('')}</ul><p class="small">确认时会再次检查任务和双方职务；若期间发生变化，需要重新发起。</p>${formEnd(action === 'handover-accept' ? '确认接收' : '确认拒绝')}</form>`,
+    );
+    return true;
+  }
+  if (action === 'handover-cancel') {
+    await api(
+      `/api/handover/proposals/${encodeURIComponent(button.dataset.id)}/cancel`,
+      'POST',
+      {},
+    );
+    S.handoverOutbox = (S.handoverOutbox || []).filter((item) => item.id !== button.dataset.id);
+    button.closest('p')?.remove();
+    return true;
+  }
   if (action === 'backup') {
     await download('/api/admin/backups/latest', '宣传部协作台-完整备份.zip');
     return true;
@@ -125,6 +154,33 @@ export async function handleAccountAction(action, button) {
 }
 
 export async function submitAccountForm(type, form, data) {
+  if (type === 'handover-propose') {
+    const result = await api('/api/handover/proposals', 'POST', {
+      targetId: data.targetId,
+      taskIds: [...form.querySelectorAll('input[name="taskIds"]:checked')].map(
+        (field) => field.value,
+      ),
+      transferRole: data.transferRole === '1',
+    });
+    return { result, message: '交接邀请已发送' };
+  }
+  if (type === 'handover-response') {
+    const result = await api(
+      `/api/handover/proposals/${encodeURIComponent(form.dataset.id)}/${form.dataset.decision}`,
+      'POST',
+      {},
+    );
+    S.me = await api('/api/me');
+    return { result, message: form.dataset.decision === 'accept' ? '交接已完成' : '已拒绝交接' };
+  }
+  if (type === 'notification-preferences') {
+    const result = await api('/api/notifications/preferences', 'PUT', {
+      deadlineMode: data.deadlineMode,
+      dailyDigest: data.dailyDigest === '1',
+    });
+    S.notificationPreferences = result;
+    return { result, message: '提醒设置已保存' };
+  }
   if (type === 'profile') {
     const avatar = form.querySelector('input[name="avatar"]')?.files?.[0];
     let payload = { nickname: data.nickname };

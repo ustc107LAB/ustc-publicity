@@ -55,6 +55,7 @@ test('深度健康检查、请求指标和通知摘要保持权限边界', async
   assert.match(health.headers.get('x-request-id'), /^[a-f0-9-]{36}$/);
   assert.equal(app.server.requestTimeout, 10 * 60 * 1000);
   assert.equal((await request('/api/admin/metrics')).status, 401);
+  assert.equal((await request('/api/admin/operations')).status, 401);
 
   const setup = await request('/api/web/setup', 'POST', {
     studentId: 'PB25331945',
@@ -69,6 +70,11 @@ test('深度健康检查、请求指标和通知摘要保持权限边界', async
   const metrics = await request('/api/admin/metrics', 'GET', undefined, setup.cookie);
   assert.equal(metrics.status, 200);
   assert.ok(metrics.body.requests >= 3);
+  const operations = await request('/api/admin/operations', 'GET', undefined, setup.cookie);
+  assert.equal(operations.status, 200);
+  assert.equal(operations.body.backup.enabled, false);
+  assert.ok(operations.body.databaseBytes > 0);
+  assert.equal(operations.body.attachments.count, 0);
   assert.equal(
     (await request('/api/notifications/summary', 'GET', undefined, setup.cookie)).body.unread,
     0,
@@ -103,6 +109,73 @@ test('后台截止提醒无需打开任务列表即可生成且保持去重', ()
     assert.equal(
       statements.get("SELECT COUNT(*) AS n FROM notifications WHERE type='deadline'").n,
       1,
+    );
+    assert.equal(reminders.enqueue('member-b'), 0);
+  } finally {
+    reminders.close();
+    db.close();
+  }
+});
+
+test('成员可单独设置截止提醒和每日摘要，摘要每天只产生一次', () => {
+  const db = openStore(':memory:');
+  seedDemo(db);
+  const statements = createStatements(db);
+  const task = statements.get('SELECT id FROM tasks ORDER BY rowid LIMIT 1');
+  const slot = statements.get(
+    'SELECT id FROM slots WHERE task_id=? ORDER BY rowid LIMIT 1',
+    task.id,
+  );
+  statements.run(
+    'UPDATE tasks SET deadline=? WHERE id=?',
+    new Date(Date.now() + 30 * 3600000).toISOString(),
+    task.id,
+  );
+  statements.run(
+    'INSERT INTO claims (id,slot_id,user_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+    id(),
+    slot.id,
+    'member-b',
+    'active',
+    now(),
+    now(),
+  );
+  statements.run(
+    'INSERT INTO notification_preferences (user_id,deadline_mode,daily_digest,updated_at) VALUES (?,?,?,?)',
+    'member-b',
+    'day',
+    1,
+    now(),
+  );
+  const reminders = createDeadlineReminderService({ ...statements, intervalMs: 60000 });
+  try {
+    assert.equal(
+      statements.get(
+        "SELECT COUNT(*) AS n FROM notifications WHERE user_id='member-b' AND type='deadline'",
+      ).n,
+      0,
+    );
+    assert.equal(
+      statements.get(
+        "SELECT COUNT(*) AS n FROM notifications WHERE user_id='member-b' AND type='daily-digest'",
+      ).n,
+      1,
+    );
+    reminders.enqueue('member-b');
+    assert.equal(
+      statements.get(
+        "SELECT COUNT(*) AS n FROM notifications WHERE user_id='member-b' AND type='daily-digest'",
+      ).n,
+      1,
+    );
+    statements.run(
+      'UPDATE tasks SET deadline=? WHERE id=?',
+      new Date(Date.now() + 23 * 3600000).toISOString(),
+      task.id,
+    );
+    assert.equal(reminders.enqueue('member-b'), 1);
+    statements.run(
+      "UPDATE notification_preferences SET deadline_mode='off' WHERE user_id='member-b'",
     );
     assert.equal(reminders.enqueue('member-b'), 0);
   } finally {

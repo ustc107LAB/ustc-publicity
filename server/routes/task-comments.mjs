@@ -1,5 +1,5 @@
 import { body } from '../http-body.mjs';
-import { id, now, transaction } from '../store.mjs';
+import { id, now, record, transaction } from '../store.mjs';
 import { fail, str } from '../validation.mjs';
 import { canManageTask } from '../permissions.mjs';
 import { notify } from '../notifications.mjs';
@@ -8,6 +8,37 @@ const uuid = /^[a-f0-9-]{36}$/;
 
 export function createTaskCommentRoutes({ db, get, run, domain }) {
   return async function taskComments({ req, path, method, user }) {
+    const statusMatch = path.match(/^\/api\/task-comments\/([a-f0-9-]{36})\/status$/);
+    if (statusMatch && method === 'PUT') {
+      const comment = get(
+        `SELECT tc.*,c.user_id AS submission_author FROM task_comments tc
+        LEFT JOIN submissions x ON x.id=tc.submission_id
+        LEFT JOIN claims c ON c.id=x.claim_id WHERE tc.id=?`,
+        statusMatch[1],
+      );
+      if (!comment || comment.anchor_type === 'general') fail(404, '定位意见不存在');
+      const task = domain.taskExists(comment.task_id);
+      if (!canManageTask(user, task) && comment.submission_author !== user.id)
+        fail(403, '无权处理这条意见');
+      const input = await body(req, 512);
+      if (typeof input.resolved !== 'boolean') fail(400, '意见状态无效');
+      return transaction(db, () => {
+        run(
+          'UPDATE task_comments SET resolved_at=?,resolved_by=? WHERE id=?',
+          input.resolved ? now() : null,
+          input.resolved ? user.id : null,
+          comment.id,
+        );
+        record(
+          db,
+          task.id,
+          user.id,
+          input.resolved ? '解决定位意见' : '重新打开定位意见',
+          comment.content.slice(0, 100),
+        );
+        return { ok: true, resolved: input.resolved };
+      });
+    }
     const match = path.match(/^\/api\/tasks\/([^/]+)\/comments$/);
     if (!match || method !== 'POST') return;
     const task = domain.taskExists(match[1]);
@@ -27,6 +58,50 @@ export function createTaskCommentRoutes({ db, get, run, domain }) {
         )
       : null;
     if (submissionId && !submission) fail(404, '成果版本不存在');
+    const anchorType = input.anchorType || 'general';
+    if (!['general', 'text', 'image', 'pdf'].includes(anchorType)) fail(400, '意见位置类型无效');
+    if (anchorType !== 'general' && !submission) fail(400, '定位意见必须关联一版成果');
+    const anchorText = anchorType === 'text' ? str(input.anchorText, '引用原文', 200) : '';
+    let anchorAttachmentId = null;
+    let anchorPage = null;
+    let anchorX = null;
+    let anchorY = null;
+    if (anchorType === 'image' || anchorType === 'pdf') {
+      anchorAttachmentId = input.anchorAttachmentId;
+      if (typeof anchorAttachmentId !== 'string' || !uuid.test(anchorAttachmentId))
+        fail(400, '请选择成果附件');
+      const attachment = get(
+        `SELECT a.mime FROM submission_attachments sa JOIN attachments a ON a.id=sa.attachment_id
+        WHERE sa.submission_id=? AND sa.attachment_id=?`,
+        submissionId,
+        anchorAttachmentId,
+      );
+      if (
+        !attachment ||
+        (anchorType === 'image'
+          ? !attachment.mime.startsWith('image/')
+          : attachment.mime !== 'application/pdf')
+      )
+        fail(400, '所选附件不属于该成果或格式不符');
+      if (anchorType === 'pdf') {
+        anchorPage = Number(input.anchorPage);
+        if (!Number.isInteger(anchorPage) || anchorPage < 1 || anchorPage > 2000)
+          fail(400, 'PDF 页码无效');
+      }
+      anchorX = Number(input.anchorX);
+      anchorY = Number(input.anchorY);
+      if (
+        input.anchorX === '' ||
+        input.anchorY === '' ||
+        !Number.isFinite(anchorX) ||
+        !Number.isFinite(anchorY) ||
+        anchorX < 0 ||
+        anchorX > 100 ||
+        anchorY < 0 ||
+        anchorY > 100
+      )
+        fail(400, '请指定图片或页面上的百分比位置');
+    }
     if (
       submission &&
       !canManageTask(user, task) &&
@@ -60,13 +135,21 @@ export function createTaskCommentRoutes({ db, get, run, domain }) {
     return transaction(db, () => {
       const commentId = id();
       run(
-        'INSERT INTO task_comments (id,task_id,submission_id,user_id,content,created_at) VALUES (?,?,?,?,?,?)',
+        `INSERT INTO task_comments (id,task_id,submission_id,user_id,content,created_at,
+         anchor_type,anchor_text,anchor_attachment_id,anchor_page,anchor_x,anchor_y)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
         commentId,
         task.id,
         submissionId,
         user.id,
         content,
         now(),
+        anchorType,
+        anchorText,
+        anchorAttachmentId,
+        anchorPage,
+        anchorX,
+        anchorY,
       );
       if (recipientId && recipientId !== user.id)
         notify(run, {

@@ -147,7 +147,75 @@ function showEdit() {
   );
 }
 
-export async function handleTaskAction(action, button) {
+export async function handleTaskAction(action, button, event) {
+  if (action === 'annotation-new') {
+    const versions = S.detail.slots.flatMap((slot) =>
+      slot.claims.flatMap((claim) =>
+        claim.submissions.map((version) => ({ ...version, slotName: slot.name })),
+      ),
+    );
+    const attachments = versions.flatMap((version) =>
+      (version.attachments || [])
+        .filter((file) => file.mime.startsWith('image/') || file.mime === 'application/pdf')
+        .map((file) => ({ ...file, submissionId: version.id, version: version.version })),
+    );
+    modal(
+      '添加定位意见',
+      `<form data-form="annotation-comment" data-id="${esc(S.detail.id)}"><p class="small">选择成果版本，并说明需要修改的位置。图片可点击预览中的具体位置。</p><label>成果版本<select name="submissionId">${versions.map((version) => `<option value="${esc(version.id)}">${esc(version.slotName)} · 第 ${version.version} 版</option>`).join('')}</select></label><label>定位方式<select name="anchorType"><option value="text">文字</option><option value="image">图片</option><option value="pdf">PDF 页面</option></select></label><label>引用文字（文字意见必填）<input name="anchorText" maxlength="200" placeholder="粘贴需要修改的原句"></label><label>成果附件<select name="anchorAttachmentId"><option value="">请选择图片或 PDF</option>${attachments.map((file) => `<option value="${esc(file.id)}" data-submission="${esc(file.submissionId)}" data-mime="${esc(file.mime)}">第 ${file.version} 版 · ${esc(file.original_name)}</option>`).join('')}</select></label><button type="button" data-action="annotation-preview">打开附件定位</button><div class="annotation-preview"></div><div class="split"><label>PDF 页码<input name="anchorPage" type="number" min="1" max="2000" placeholder="仅 PDF"></label><label>横向位置 %<input name="anchorX" type="number" min="0" max="100" step="0.1" placeholder="图片点击后自动填写"></label><label>纵向位置 %<input name="anchorY" type="number" min="0" max="100" step="0.1" placeholder="图片点击后自动填写"></label></div><label>具体修改意见<textarea name="content" maxlength="1000" required></textarea></label>${formEnd('发送定位意见')}</form>`,
+      true,
+    );
+    return true;
+  }
+  if (action === 'annotation-preview') {
+    const form = button.closest('form');
+    const option = form.elements.anchorAttachmentId.selectedOptions[0];
+    if (!option.value) throw Error('请先选择图片或 PDF 附件');
+    form.elements.submissionId.value = option.dataset.submission;
+    const file = `/api/attachments/${encodeURIComponent(option.value)}?preview=1`;
+    if (option.dataset.mime === 'application/pdf') {
+      form.elements.anchorType.value = 'pdf';
+      form.querySelector('.annotation-preview').innerHTML =
+        `<p class="small">在新标签查看 PDF，填写页码和页面上的大致百分比位置。</p><a href="${file}" target="_blank" rel="noopener noreferrer">打开 PDF ↗</a>`;
+    } else {
+      form.elements.anchorType.value = 'image';
+      form.querySelector('.annotation-preview').innerHTML =
+        `<p class="small">点击图片中需要修改的位置。</p><button type="button" data-action="annotation-pick"><img src="${file}" alt="点击图片选择意见位置"></button>`;
+    }
+    return true;
+  }
+  if (action === 'annotation-pick') {
+    const image = button.querySelector('img');
+    const rect = image.getBoundingClientRect();
+    const form = button.closest('form');
+    form.elements.anchorX.value = (
+      Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * 100
+    ).toFixed(1);
+    form.elements.anchorY.value = (
+      Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) * 100
+    ).toFixed(1);
+    button.dataset.picked = '1';
+    return true;
+  }
+  if (action === 'annotation-status') {
+    await api(`/api/task-comments/${encodeURIComponent(button.dataset.id)}/status`, 'PUT', {
+      resolved: button.dataset.resolved === '1',
+    });
+    await navigate();
+    return true;
+  }
+  if (action === 'annotation-view') {
+    const comment = S.detail.comments.find((item) => item.id === button.dataset.id);
+    if (!comment?.anchorAttachmentId) throw Error('原附件已不可用');
+    const file = `/api/attachments/${encodeURIComponent(comment.anchorAttachmentId)}?preview=1`;
+    modal(
+      '意见位置',
+      comment.anchorType === 'image'
+        ? `<div class="annotation-image-view"><img src="${file}" alt="被标注的成果图片"><span class="annotation-marker" style="left:${Number(comment.anchorX)}%;top:${Number(comment.anchorY)}%"></span></div><p>${esc(comment.content)}</p>`
+        : `<p>PDF 第 ${comment.anchorPage} 页 · 横向 ${comment.anchorX}% · 纵向 ${comment.anchorY}%</p><a href="${file}#page=${comment.anchorPage}" target="_blank" rel="noopener noreferrer">打开 PDF 对照 ↗</a><p>${esc(comment.content)}</p>`,
+      true,
+    );
+    return true;
+  }
   if (action === 'apply-task-template') {
     const form = button.closest('form');
     const selected = form.elements.taskTemplate.value;
@@ -452,6 +520,30 @@ export async function draftTaskFromAssistant(answer) {
   else notify('已填入任务草稿，请核对岗位、交付清单和截止时间后发布');
 }
 
+export async function draftTaskFromShowcase(item) {
+  S.taskTemplates = await api('/api/task-templates');
+  showCreate();
+  const form = document.querySelector('#dialog form[data-form="create"]');
+  if (!form) return;
+  form.elements.title.value = `参考${item.taskTitle}`.slice(0, 80);
+  form.elements.description.value =
+    `参考已验收的优秀成果：${item.taskTitle}（${item.slotName}）。\n参考作者：${item.nickname || item.name}。\n请重新填写本次活动目标、交付要求和截止时间。${item.useScope ? `\n使用范围：${item.useScope}` : ''}`.slice(
+      0,
+      6000,
+    );
+  form.elements.reference.value = item.publishedUrl || item.link || '';
+  form.querySelector('input[name="slotName"]').value = item.slotName;
+  if (item.promotedMaterialId) {
+    const material = (await api('/api/materials')).find(
+      (entry) => entry.id === item.promotedMaterialId,
+    );
+    if (material)
+      form.querySelector('.material-picker').innerHTML =
+        `<label class="check"><input type="checkbox" name="materialIds" value="${esc(material.id)}" checked>${esc(material.title)}</label>`;
+  }
+  saveDraft(form);
+}
+
 export async function submitTaskForm(type, form, data) {
   if (type === 'task-handover') {
     await api('/api/tasks/' + encodeURIComponent(form.dataset.id) + '/handover', 'POST', data);
@@ -477,6 +569,10 @@ export async function submitTaskForm(type, form, data) {
   if (type === 'task-comment') {
     await api('/api/tasks/' + encodeURIComponent(form.dataset.id) + '/comments', 'POST', data);
     return { message: '留言已发送' };
+  }
+  if (type === 'annotation-comment') {
+    await api('/api/tasks/' + encodeURIComponent(form.dataset.id) + '/comments', 'POST', data);
+    return { message: '定位意见已发送' };
   }
   if (type === 'create' || type === 'edit') {
     data.deadline = data.deadline + ':00+08:00';

@@ -261,16 +261,22 @@ export function startBackupScheduler({ service, directory, intervalHours, retent
   const keep = Math.max(1, Math.min(365, Number(retention) || 14));
   let stopped = false;
   let running = false;
+  let lastAttempt = null;
+  let lastSuccess = null;
+  let lastError = '';
 
   async function run() {
     if (stopped || running) return;
     running = true;
+    lastAttempt = new Date().toISOString();
     const filename = 'ustc-publicity-auto-' + stamp() + '.zip';
     const pending = join(target, '.' + filename + '.pending');
     const finalPath = join(target, filename);
     try {
       await service.createAt(pending);
       renameSync(pending, finalPath);
+      lastSuccess = new Date().toISOString();
+      lastError = '';
       const archives = readdirSync(target)
         .filter((name) => /^ustc-publicity-auto-.*\.zip$/.test(name))
         .map((name) => ({
@@ -288,6 +294,7 @@ export function startBackupScheduler({ service, directory, intervalHours, retent
         }),
       );
     } catch (error) {
+      lastError = error?.message || String(error);
       if (existsSync(pending)) rmSync(pending, { force: true });
       console.error(
         JSON.stringify({
@@ -306,6 +313,22 @@ export function startBackupScheduler({ service, directory, intervalHours, retent
   first.unref?.();
   timer.unref?.();
   return {
+    snapshot() {
+      const archives = readdirSync(target)
+        .filter((name) => /^ustc-publicity-auto-.*\.zip$/.test(name))
+        .map((name) => ({ name, time: statSync(join(target, name)).mtime.toISOString() }))
+        .sort((a, b) => b.time.localeCompare(a.time));
+      return {
+        enabled: true,
+        running,
+        lastAttempt,
+        lastSuccess,
+        lastError,
+        latestArchive: archives[0] || null,
+        archiveCount: archives.length,
+        retention: keep,
+      };
+    },
     close() {
       stopped = true;
       clearTimeout(first);

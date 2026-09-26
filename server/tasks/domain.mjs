@@ -124,7 +124,10 @@ export function createTaskDomain({ db, get, all, run }) {
     );
     const comments = all(
       `SELECT tc.id,tc.submission_id AS submissionId,tc.user_id AS userId,tc.content,tc.created_at AS createdAt,
-       u.name,u.nickname,s.version,sl.name AS slotName
+       tc.anchor_type AS anchorType,tc.anchor_text AS anchorText,tc.anchor_attachment_id AS anchorAttachmentId,
+       tc.anchor_page AS anchorPage,tc.anchor_x AS anchorX,tc.anchor_y AS anchorY,
+       tc.resolved_at AS resolvedAt,tc.resolved_by AS resolvedBy,
+       u.name,u.nickname,s.version,sl.name AS slotName,c.user_id AS submissionAuthorId
        FROM task_comments tc JOIN users u ON u.id=tc.user_id
        LEFT JOIN submissions s ON s.id=tc.submission_id
        LEFT JOIN claims c ON c.id=s.claim_id

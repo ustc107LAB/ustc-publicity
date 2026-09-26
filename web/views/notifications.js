@@ -7,6 +7,7 @@ export function renderNotifications() {
       ['assignment', '任务指派'],
       ['review', '成果审核'],
       ['deadline', '截止提醒'],
+      ['digest', '每日摘要'],
       ['change', '任务变更'],
       ['collaboration', '协作交接'],
     ]

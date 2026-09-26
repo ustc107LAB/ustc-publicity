@@ -28,4 +28,38 @@ function card(item) {
 export function renderShowcase() {
   $('#main').innerHTML =
     `<div class="page-heading"><h1>成果库</h1><p class="muted">查找已验收作品、可编辑源文件和正式发布记录。</p></div><form data-form="showcase-search" class="toolbar showcase-toolbar"><label>搜索任务、岗位或作者<input name="query" maxlength="100" value="${esc(S.showcaseQuery || '')}" placeholder="输入关键词"></label><label>学期<select name="semester">${semesterOptions()}</select></label><label class="check"><input type="checkbox" name="featured" value="1" ${S.showcaseFeatured ? 'checked' : ''}>只看优秀示例</label><div class="form-error" role="alert"></div><button type="submit">筛选</button></form><div class="showcase-grid">${S.showcaseItems.map(card).join('') || '<div class="empty">当前条件下还没有已验收成果。</div>'}</div>${S.showcaseCursor ? '<div class="actions"><button data-action="showcase-more">加载更多成果</button></div>' : ''}`;
+  const main = $('#main');
+  main
+    .querySelector?.('.showcase-toolbar')
+    ?.insertAdjacentHTML(
+      'afterbegin',
+      `<label>作品类型<select name="category">${['', '推文', '海报', '摄影', '视频', '其他'].map((value) => `<option value="${value}" ${S.showcaseCategory === value ? 'selected' : ''}>${value || '全部类型'}</option>`).join('')}</select></label><label>主题标签<input name="tag" maxlength="20" value="${esc(S.showcaseTag)}" placeholder="输入完整标签"></label><label class="check"><input type="checkbox" name="favorites" value="1" ${S.showcaseFavorites ? 'checked' : ''}>只看我的收藏</label>`,
+    );
+  [...(main.querySelectorAll?.('.showcase-card') || [])].forEach((element, index) => {
+    const item = S.showcaseItems[index];
+    if (!item) return;
+    const sourceFiles = item.attachments.filter((file) =>
+      /\.(docx|pptx|xlsx)$/i.test(file.original_name),
+    );
+    const finalFiles = item.attachments.length - sourceFiles.length;
+    const image = item.attachments.find((file) => file.mime.startsWith('image/'));
+    element
+      .querySelector('h2')
+      ?.insertAdjacentHTML(
+        'beforebegin',
+        `<p class="small">${esc(item.category || '未分类')}${item.tags?.length ? ` · ${item.tags.map(esc).join(' · ')}` : ''}</p>`,
+      );
+    element
+      .querySelector('.actions')
+      ?.insertAdjacentHTML(
+        'beforebegin',
+        `<p class="small">附件：可编辑源文件 ${sourceFiles.length} 份，成品 ${finalFiles} 份</p>${item.sourceCredit ? `<p class="small">来源与署名：${esc(item.sourceCredit)}</p>` : ''}${item.useScope ? `<p class="small">使用范围：${esc(item.useScope)}</p>` : ''}`,
+      );
+    element
+      .querySelector('.actions')
+      ?.insertAdjacentHTML(
+        'beforeend',
+        `${image ? `<button data-action="showcase-preview" data-id="${esc(image.id)}">显示图片预览</button>` : ''}<button data-action="showcase-favorite" data-id="${esc(item.submissionId)}">${item.favorite ? '取消收藏' : '收藏'}</button>${item.featured && ['minister', 'vice_minister'].includes(S.me?.accessRole) ? `<button data-action="showcase-new-task" data-id="${esc(item.submissionId)}">参考此例创建任务</button>` : ''}`,
+      );
+  });
 }

@@ -9,11 +9,44 @@ export function showcasePath(cursor = '') {
   if (S.showcaseQuery) params.set('q', S.showcaseQuery);
   if (S.showcaseSemester) params.set('semester', S.showcaseSemester);
   if (S.showcaseFeatured) params.set('featured', '1');
+  if (S.showcaseCategory) params.set('category', S.showcaseCategory);
+  if (S.showcaseTag) params.set('tag', S.showcaseTag);
+  if (S.showcaseFavorites) params.set('favorites', '1');
   if (cursor) params.set('cursor', cursor);
   return '/api/showcase?' + params;
 }
 
 export async function handleShowcaseAction(action, button) {
+  if (action === 'showcase-preview') {
+    const card = button.closest('.showcase-card');
+    card.querySelector('.showcase-preview')?.remove();
+    card
+      .querySelector('h2')
+      ?.insertAdjacentHTML(
+        'afterend',
+        `<div class="showcase-preview"><img src="/api/attachments/${encodeURIComponent(button.dataset.id)}?preview=1" alt="成果图片预览"></div>`,
+      );
+    return true;
+  }
+  if (action === 'showcase-favorite') {
+    const item = S.showcaseItems.find((entry) => entry.submissionId === button.dataset.id);
+    if (!item) throw Error('成果已变化，请刷新');
+    const result = await api(
+      `/api/showcase/${encodeURIComponent(item.submissionId)}/favorite`,
+      'PUT',
+      { favorite: !item.favorite },
+    );
+    item.favorite = result.favorite;
+    renderShowcase();
+    return true;
+  }
+  if (action === 'showcase-new-task') {
+    const item = S.showcaseItems.find((entry) => entry.submissionId === button.dataset.id);
+    if (!item?.featured) throw Error('请先选择优秀示例');
+    const { draftTaskFromShowcase } = await import('./task-actions.js');
+    await draftTaskFromShowcase(item);
+    return true;
+  }
   if (action === 'showcase-more') {
     if (!S.showcaseCursor) return true;
     const page = await api(showcasePath(S.showcaseCursor));
@@ -38,6 +71,12 @@ export async function handleShowcaseAction(action, button) {
     '成果发布记录',
     `<form data-form="showcase-save" data-id="${esc(item.submissionId)}"><p class="small">${esc(item.taskTitle)} · ${esc(item.slotName)} · 第 ${item.version} 版</p><label>发布渠道<input name="channel" maxlength="80" placeholder="如学院公众号" value="${esc(item.channel || '')}"></label><label>发布链接<input name="url" type="url" maxlength="2000" placeholder="https://…" value="${esc(item.publishedUrl || '')}"></label><label>发布时间<input name="publishedAt" type="date" value="${esc(item.publishedAt?.slice(0, 10) || '')}"></label><label>备注<textarea name="note" maxlength="500" placeholder="如原文件位置、授权说明…">${esc(item.publicationNote || '')}</textarea></label><label class="check"><input type="checkbox" name="featured" value="1" ${item.featured ? 'checked' : ''}>设为优秀示例</label>${formEnd('保存发布记录')}</form>`,
   );
+  document
+    .querySelector('#dialog form[data-form="showcase-save"] label.check')
+    ?.insertAdjacentHTML(
+      'beforebegin',
+      `<label>作品类型<select name="category">${['', '推文', '海报', '摄影', '视频', '其他'].map((value) => `<option value="${value}" ${item.category === value ? 'selected' : ''}>${value || '未分类'}</option>`).join('')}</select></label><label>主题标签（逗号分隔，最多 5 个）<input name="tags" maxlength="120" value="${esc((item.tags || []).join('，'))}" placeholder="如迎新，科普"></label><label>素材来源与署名<input name="sourceCredit" maxlength="200" value="${esc(item.sourceCredit || '')}"></label><label>使用范围<input name="useScope" maxlength="200" value="${esc(item.useScope || '')}" placeholder="如部门内部复用，公开发布须再次确认"></label>`,
+    );
   return true;
 }
 
@@ -57,6 +96,13 @@ export async function submitShowcaseForm(type, form, data) {
     publishedAt: data.publishedAt || null,
     note: data.note,
     featured: data.featured === '1',
+    category: data.category,
+    tags: (data.tags || '')
+      .split(/[,，]/)
+      .map((tag) => tag.trim())
+      .filter(Boolean),
+    sourceCredit: data.sourceCredit,
+    useScope: data.useScope,
   });
   return { message: '发布记录已保存' };
 }

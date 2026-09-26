@@ -110,6 +110,13 @@ export async function navigate() {
       pageRequest = Promise.all([
         api('/api/stats' + range, 'GET', undefined, options),
         api('/api/admin/registrations', 'GET', undefined, options),
+        api('/api/admin/operations', 'GET', undefined, options),
+        api('/api/handover/outbox', 'GET', undefined, options),
+      ]);
+    } else if (S.view === 'account') {
+      pageRequest = Promise.all([
+        api('/api/notifications/preferences', 'GET', undefined, options),
+        api('/api/handover/inbox', 'GET', undefined, options),
       ]);
     } else if (['all', 'mine', 'managed'].includes(S.view)) {
       pageRequest = Promise.all([
@@ -156,10 +163,12 @@ export async function navigate() {
       S.reviews = pageData;
       renderReviews();
     } else if (S.view === 'team') {
-      [S.stats, S.registrations] = pageData;
+      [S.stats, S.registrations, S.operations, S.handoverOutbox] = pageData;
       renderTeam();
-    } else if (S.view === 'account') renderAccount();
-    else {
+    } else if (S.view === 'account') {
+      [S.notificationPreferences, S.handoverInbox] = pageData;
+      renderAccount();
+    } else {
       const [page, dashboard] = pageData;
       S.tasks = page.items;
       S.taskTotal = page.total;
