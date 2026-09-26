@@ -19,10 +19,21 @@ function commentCard(comment, task) {
       : ['image', 'pdf'].includes(comment.anchorType)
         ? `<p class="small">${comment.anchorType === 'pdf' ? `PDF 第 ${comment.anchorPage} 页` : '图片'} · 横向 ${comment.anchorX}% · 纵向 ${comment.anchorY}% ${comment.anchorAttachmentId ? `<button data-action="annotation-view" data-id="${esc(comment.id)}">查看位置</button>` : ''}</p>`
         : '';
-  const canResolve =
-    comment.anchorType !== 'general' &&
-    (comment.submissionAuthorId === S.me.id || isMinister(S.me) || task.created_by === S.me.id);
-  return `<article class="task-comment"><div class="row wrap"><strong>${esc(comment.nickname || comment.name)}</strong><time class="small">${fmt(comment.createdAt)}</time></div>${comment.submissionId ? `<p class="small">${esc(comment.slotName)} · 第 ${comment.version} 版</p>` : ''}${anchor}<p class="text">${esc(comment.content)}</p>${comment.anchorType !== 'general' ? `<div class="row wrap"><span class="badge ${comment.resolvedAt ? 'done' : 'review'}">${comment.resolvedAt ? '已解决' : '待处理'}</span>${canResolve ? `<button data-action="annotation-status" data-id="${esc(comment.id)}" data-resolved="${comment.resolvedAt ? '0' : '1'}">${comment.resolvedAt ? '重新打开' : '标为已解决'}</button>` : ''}</div>` : ''}</article>`;
+  const status = comment.resolutionStatus || (comment.resolvedAt ? 'confirmed' : 'pending');
+  const manager = isMinister(S.me) || task.created_by === S.me.id;
+  const author = comment.submissionAuthorId === S.me.id;
+  const controls = [
+    author && status === 'pending'
+      ? `<button data-action="annotation-status" data-id="${esc(comment.id)}" data-status="revised">标记已修改</button>`
+      : '',
+    manager && status !== 'confirmed'
+      ? `<button data-action="annotation-status" data-id="${esc(comment.id)}" data-status="confirmed">确认已修改</button>`
+      : '',
+    manager && status !== 'pending'
+      ? `<button data-action="annotation-status" data-id="${esc(comment.id)}" data-status="pending">重新打开</button>`
+      : '',
+  ].join('');
+  return `<article class="task-comment"><div class="row wrap"><strong>${esc(comment.nickname || comment.name)}</strong><time class="small">${fmt(comment.createdAt)}</time></div>${comment.submissionId ? `<p class="small">${esc(comment.slotName)} · 第 ${comment.version} 版</p>` : ''}${anchor}<p class="text">${esc(comment.content)}</p>${comment.anchorType !== 'general' ? `<div class="row wrap"><span class="badge ${status === 'confirmed' ? 'done' : 'review'}">${{ pending: '待处理', revised: '已修改', confirmed: '已确认' }[status] || '待处理'}</span>${controls}</div>` : ''}</article>`;
 }
 
 function renderDetail() {
@@ -133,6 +144,13 @@ function renderDetail() {
       participants.set(claim.user_id, claim.nickname || claim.name);
       for (const version of claim.submissions) {
         versions.push({ ...version, slotName: slot.name, author: claim.nickname || claim.name });
+        if (version.note)
+          main
+            .querySelector?.(`#submission-${version.id} p.text`)
+            ?.insertAdjacentHTML(
+              'afterend',
+              `<button type="button" data-action="annotation-select" data-submission="${esc(version.id)}">选中文字添加批注</button>`,
+            );
         if (version.checklist?.length)
           main
             .querySelector?.(`#submission-${version.id}`)

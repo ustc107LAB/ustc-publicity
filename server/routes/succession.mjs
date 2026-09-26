@@ -34,6 +34,10 @@ export function createSuccessionRoutes({ db, get, all, run }) {
           user.id,
         ),
         materials: get('SELECT COUNT(*) AS n FROM work_materials WHERE created_by=?', user.id).n,
+        materialItems: all(
+          'SELECT id,title,category,updated_at AS updatedAt FROM work_materials WHERE created_by=? ORDER BY updated_at DESC,id LIMIT 50',
+          user.id,
+        ),
       };
     }
     if (path === '/api/handover/inbox' && method === 'GET') {
@@ -200,7 +204,7 @@ export function createSuccessionRoutes({ db, get, all, run }) {
           target.id,
         );
         run(
-          "UPDATE users SET role='member',access_role='vice_minister',position='副部长' WHERE id=?",
+          "UPDATE users SET role='member',access_role='staff',position='离任部长' WHERE id=?",
           source.id,
         );
         record(

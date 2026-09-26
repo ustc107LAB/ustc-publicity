@@ -60,7 +60,8 @@ export function weekCalendar(events, start) {
 }
 
 export function downloadWeekCalendar() {
-  const { filename, content } = weekCalendar(S.weekEvents || [], S.weekStart || currentWeekStart());
+  const mine = (S.weekEvents || []).filter((event) => event.mine || event.owned);
+  const { filename, content } = weekCalendar(mine, S.weekStart || currentWeekStart());
   const url = URL.createObjectURL(new Blob([content], { type: 'text/calendar;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
@@ -87,7 +88,7 @@ export function renderWeek() {
     new Date(Date.parse(start + 'T00:00:00Z') + index * dayMs).toISOString().slice(0, 10),
   );
   $('#main').innerHTML =
-    `<div class="page-head week-head"><div><p class="eyebrow">协作日程</p><h1>本周安排</h1><p class="muted">任务截止与岗位阶段目标 · 时间均为北京时间</p></div><div class="row wrap week-controls"><button data-action="week-shift" data-weeks="-1" aria-label="上一周">← 上一周</button><button data-action="week-today">回到本周</button><button data-action="week-shift" data-weeks="1" aria-label="下一周">下一周 →</button><button data-action="week-export">导出本周日历</button></div></div><p class="week-range">${dayLabel(days[0])} — ${dayLabel(days[6])}</p>${S.weekTruncated ? '<div class="notice">本周事项超过显示上限，请到任务大厅查看完整列表。</div>' : ''}<div class="week-grid">${days
+    `<div class="page-head week-head"><div><p class="eyebrow">协作日程</p><h1>本周安排</h1><p class="muted">任务截止与岗位阶段目标 · 时间均为北京时间</p></div><div class="row wrap week-controls"><button data-action="week-shift" data-weeks="-1" aria-label="上一周">← 上一周</button><button data-action="week-today">回到本周</button><button data-action="week-shift" data-weeks="1" aria-label="下一周">下一周 →</button><button data-action="week-export">导出我的本周日历</button></div></div><p class="week-range">${dayLabel(days[0])} — ${dayLabel(days[6])}</p>${S.weekTruncated ? '<div class="notice">本周事项超过显示上限，请到任务大厅查看完整列表。</div>' : ''}<div class="week-grid">${days
       .map((day, index) => {
         const items = events.filter((event) => chinaDate(event.dueAt).slice(0, 10) === day);
         return `<section class="week-day ${day === today ? 'is-today' : ''}" aria-label="${day} ${weekdays[index]}"><header><span>${weekdays[index]}</span><strong>${dayLabel(day)}</strong>${day === today ? '<em>今天</em>' : ''}</header><div class="week-events">${

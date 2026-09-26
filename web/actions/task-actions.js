@@ -148,6 +148,25 @@ function showEdit() {
 }
 
 export async function handleTaskAction(action, button, event) {
+  if (action === 'annotation-select') {
+    const selected = window.getSelection();
+    const container = button.closest('.version');
+    const quote = selected?.toString().trim() || '';
+    if (
+      !quote ||
+      quote.length > 200 ||
+      !container?.contains(selected.anchorNode) ||
+      !container.contains(selected.focusNode)
+    )
+      throw Error('请先在这版成果的完成说明中选中不超过 200 字的原文');
+    await handleTaskAction('annotation-new', button);
+    const form = document.querySelector('#dialog form[data-form="annotation-comment"]');
+    form.elements.submissionId.value = button.dataset.submission;
+    form.elements.anchorType.value = 'text';
+    form.elements.anchorText.value = quote;
+    form.elements.content.focus();
+    return true;
+  }
   if (action === 'annotation-new') {
     const versions = S.detail.slots.flatMap((slot) =>
       slot.claims.flatMap((claim) =>
@@ -198,7 +217,7 @@ export async function handleTaskAction(action, button, event) {
   }
   if (action === 'annotation-status') {
     await api(`/api/task-comments/${encodeURIComponent(button.dataset.id)}/status`, 'PUT', {
-      resolved: button.dataset.resolved === '1',
+      status: button.dataset.status,
     });
     await navigate();
     return true;
@@ -415,13 +434,23 @@ export async function handleTaskAction(action, button, event) {
   if (action === 'submit') {
     const claim = claimById(button.dataset.id),
       version = claim.submissions[0];
+    const submissionIds = new Set(claim.submissions.map((item) => item.id));
+    const openComments = (S.detail.comments || []).filter(
+      (comment) =>
+        submissionIds.has(comment.submissionId) &&
+        comment.anchorType !== 'general' &&
+        comment.resolutionStatus !== 'confirmed',
+    );
+    const openSummary = openComments.length
+      ? `<div class="review-note"><strong>尚未确认的定位意见（${openComments.length}）</strong><ul>${openComments.map((comment) => `<li>${esc(comment.content)} · ${comment.resolutionStatus === 'revised' ? '已修改，待负责人确认' : '待处理'}</li>`).join('')}</ul></div>`
+      : '';
     const revisionField =
       claim.status === 'revision'
         ? '<label>本次修改了什么<textarea name="changeSummary" maxlength="1000" required placeholder="逐项说明如何处理上次退回意见"></textarea></label>'
         : '';
     modal(
       claim.status === 'revision' ? '修改并重新提交' : '提交成果',
-      `<form data-form="submit" data-id="${claim.id}">${claim.status === 'revision' && version?.review_note ? `<div class="review-note">修改要求：${esc(version.review_note)}</div>` : ''}${version?.attachments?.length ? '<p class="small">历史版本附件仍保留；本次成果的附件请重新选择。</p>' : ''}<div class="notice">文字说明和附件可以同时提交，也可以只提交其中一种；至少提供一种。支持 PDF、DOCX、PPTX、XLSX、PNG、JPG/JPEG、GIF、WEBP，单个附件不超过 10 MB。</div>${revisionField}<label>完成说明（可选）<textarea name="note" maxlength="4000" placeholder="完成内容、修改说明、需要关注的问题…">${esc(version?.note || '')}</textarea></label><label>作品链接（可选）<input type="url" name="link" maxlength="2000" placeholder="https://…" value="${esc(version?.link || '')}"></label><p class="muted">链接、文字和附件可以一起提交。请确保负责该任务的部长或副部长有权限打开链接；验收通过后，成果会向所有已审核成员公开。</p><label>附件（可选，最多 5 个，支持直接粘贴截图）<input type="file" name="attachments" accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" multiple></label><p class="small attach-hint" role="status"></p>${(S.detail.checklist || []).length ? `<fieldset><legend>交付清单 · 请逐项确认</legend>${S.detail.checklist.map((item) => `<label class="check"><input type="checkbox" name="checklistDone" value="${esc(item)}" required>${esc(item)}</label>`).join('')}</fieldset>` : ''}<label>累计实际工时（包含修改）<input type="number" name="hours" min="0.1" max="200" step="0.1" required value="${version?.hours || ''}"></label>${formEnd('提交审核')}</form>`,
+      `<form data-form="submit" data-id="${claim.id}">${claim.status === 'revision' && version?.review_note ? `<div class="review-note">修改要求：${esc(version.review_note)}</div>` : ''}${openSummary}${version?.attachments?.length ? '<p class="small">历史版本附件仍保留；本次成果的附件请重新选择。</p>' : ''}<div class="notice">文字说明和附件可以同时提交，也可以只提交其中一种；至少提供一种。支持 PDF、DOCX、PPTX、XLSX、PNG、JPG/JPEG、GIF、WEBP，单个附件不超过 10 MB。</div>${revisionField}<label>完成说明（可选）<textarea name="note" maxlength="4000" placeholder="完成内容、修改说明、需要关注的问题…">${esc(version?.note || '')}</textarea></label><label>作品链接（可选）<input type="url" name="link" maxlength="2000" placeholder="https://…" value="${esc(version?.link || '')}"></label><p class="muted">链接、文字和附件可以一起提交。请确保负责该任务的部长或副部长有权限打开链接；验收通过后，成果会向所有已审核成员公开。</p><label>附件（可选，最多 5 个，支持直接粘贴截图）<input type="file" name="attachments" accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" multiple></label><p class="small attach-hint" role="status"></p>${(S.detail.checklist || []).length ? `<fieldset><legend>交付清单 · 请逐项确认</legend>${S.detail.checklist.map((item) => `<label class="check"><input type="checkbox" name="checklistDone" value="${esc(item)}" required>${esc(item)}</label>`).join('')}</fieldset>` : ''}<label>累计实际工时（包含修改）<input type="number" name="hours" min="0.1" max="200" step="0.1" required value="${version?.hours || ''}"></label>${formEnd('提交审核')}</form>`,
     );
     return true;
   }

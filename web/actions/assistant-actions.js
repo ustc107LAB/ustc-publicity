@@ -35,7 +35,7 @@ export const isNearBottom = (element) =>
 
 function safeHash(value) {
   const hash = String(value || '');
-  return /^#(?:all|mine|week|materials|notifications|review|team|account|assistant|task\/[a-f0-9-]{36}(?:\/claim\/[a-f0-9-]{36})?(?:\/submission\/[a-f0-9-]{36})?|materials\/[a-f0-9-]{36})$/i.test(
+  return /^#(?:all|mine|managed|week|materials|showcase|notifications|review|team|account|assistant|task\/[a-f0-9-]{36}(?:\/claim\/[a-f0-9-]{36})?(?:\/submission\/[a-f0-9-]{36})?|materials\/[a-f0-9-]{36})$/i.test(
     hash,
   )
     ? hash
@@ -68,6 +68,7 @@ function suggestions() {
     '我有哪些待办？',
     '我会提供活动通知。请据此起草宣传任务，缺失信息标为待确认；最后用 ```json 代码块给出 title、description、deadline（北京时间 YYYY-MM-DDTHH:mm）、slots（name、capacity、hours、可选 stageDeadline）和 checklist，供我人工核对后填入表单。',
     '我会附上一份稿件，请按部门工作资料检查事实、格式和交付要求。',
+    '我会附上退回意见和修订稿。请逐条核对：意见原文、修订位置、已修改的证据、尚未解决的问题；没有材料支持的地方标为待人工确认。',
     '请根据我本周已验收的工作记录起草周报，逐项标明来源；查不到的数据请明确说明。',
     '请汇总我当前负责的待审核成果和即将截止的任务，按需要我先处理的顺序列出；无法查询的状态请说明。',
     '我是宣传部新成员，请根据现有工作资料和优秀示例，说明第一次认领、制作和提交成果时该怎么做，并给出可打开的依据。',

@@ -53,12 +53,19 @@ export async function copyInvite(text, control) {
 }
 
 export async function handleAccountAction(action, button) {
+  if (action === 'restore-drill-record') {
+    modal(
+      '记录恢复演练',
+      `<form data-form="restore-drill"><p class="muted">仅在隔离环境用完整备份恢复并核对数据库、附件和登录后记录结果。这条记录只说明人工演练已完成。</p><label>验证结果<textarea name="note" maxlength="200" required placeholder="例如：恢复后抽查账号、任务和 3 份附件均可读取"></textarea></label>${formEnd('保存演练记录')}</form>`,
+    );
+    return true;
+  }
   if (action === 'handover-start') {
     const preview = await api('/api/handover/preview');
     if (!preview.targets.length) throw Error('还没有可接收任务的部长或副部长');
     modal(
       '发起换届交接',
-      `<form data-form="handover-propose"><p class="muted">勾选要交接的任务。接收人确认前，任务和职务不会变化。</p><label>接收人<select name="targetId">${preview.targets.map((target) => `<option value="${esc(target.id)}">${esc(target.nickname || target.name)} · ${target.accessRole === 'minister' ? '部长' : '副部长'}</option>`).join('')}</select></label><div class="handover-task-list">${preview.tasks.map((task) => `<label class="check"><input type="checkbox" name="taskIds" value="${esc(task.id)}" checked>${esc(task.title)} · ${task.activeClaims} 项在手 · ${task.pendingReviews} 项待审</label>`).join('') || '<p class="muted">当前没有负责的进行中任务。</p>'}</div><label class="check"><input type="checkbox" name="transferRole" value="1">同时交接部长职务（须包含全部进行中任务，接收人须为副部长）</label><p class="small">你创建的 ${preview.materials} 条工作资料仍保留；部长均可继续维护。</p>${formEnd('发送交接邀请')}</form>`,
+      `<form data-form="handover-propose"><p class="muted">勾选要交接的任务。接收人确认前，任务和职务不会变化。</p><label>接收人<select name="targetId">${preview.targets.map((target) => `<option value="${esc(target.id)}">${esc(target.nickname || target.name)} · ${target.accessRole === 'minister' ? '部长' : '副部长'}</option>`).join('')}</select></label><div class="handover-task-list">${preview.tasks.map((task) => `<label class="check"><input type="checkbox" name="taskIds" value="${esc(task.id)}" checked>${esc(task.title)} · ${task.activeClaims} 项在手 · ${task.pendingReviews} 项待审</label>`).join('') || '<p class="muted">当前没有负责的进行中任务。</p>'}</div><label class="check"><input type="checkbox" name="transferRole" value="1">同时交接部长职务（须包含全部进行中任务，接收人须为副部长）</label><h3>待维护工作资料（${preview.materials}）</h3><ul>${preview.materialItems.map((item) => `<li><a href="#materials/${esc(item.id)}">${esc(item.title)}</a> · ${item.category === 'requirement' ? '工作要求' : '示例资料'} · 更新于 ${fmt(item.updatedAt)}</li>`).join('') || '<li>暂无本人创建的工作资料</li>'}</ul>${preview.materials > preview.materialItems.length ? '<p class="small">仅显示最近 50 条，完整清单可在工作资料中查看。</p>' : ''}<p class="small">工作资料和署名仍保留，接收部长可继续维护。</p>${formEnd('发送交接邀请')}</form>`,
       true,
     );
     return true;
@@ -154,6 +161,10 @@ export async function handleAccountAction(action, button) {
 }
 
 export async function submitAccountForm(type, form, data) {
+  if (type === 'restore-drill') {
+    const result = await api('/api/admin/operations/restore-drill', 'POST', { note: data.note });
+    return { result, message: '演练记录已保存' };
+  }
   if (type === 'handover-propose') {
     const result = await api('/api/handover/proposals', 'POST', {
       targetId: data.targetId,
@@ -177,6 +188,8 @@ export async function submitAccountForm(type, form, data) {
     const result = await api('/api/notifications/preferences', 'PUT', {
       deadlineMode: data.deadlineMode,
       dailyDigest: data.dailyDigest === '1',
+      quietStart: data.quietStart || '',
+      quietEnd: data.quietEnd || '',
     });
     S.notificationPreferences = result;
     return { result, message: '提醒设置已保存' };

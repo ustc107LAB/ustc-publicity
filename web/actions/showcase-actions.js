@@ -10,6 +10,7 @@ export function showcasePath(cursor = '') {
   if (S.showcaseSemester) params.set('semester', S.showcaseSemester);
   if (S.showcaseFeatured) params.set('featured', '1');
   if (S.showcaseCategory) params.set('category', S.showcaseCategory);
+  if (S.showcaseActivity) params.set('activity', S.showcaseActivity);
   if (S.showcaseTag) params.set('tag', S.showcaseTag);
   if (S.showcaseFavorites) params.set('favorites', '1');
   if (cursor) params.set('cursor', cursor);
@@ -75,7 +76,7 @@ export async function handleShowcaseAction(action, button) {
     .querySelector('#dialog form[data-form="showcase-save"] label.check')
     ?.insertAdjacentHTML(
       'beforebegin',
-      `<label>作品类型<select name="category">${['', '推文', '海报', '摄影', '视频', '其他'].map((value) => `<option value="${value}" ${item.category === value ? 'selected' : ''}>${value || '未分类'}</option>`).join('')}</select></label><label>主题标签（逗号分隔，最多 5 个）<input name="tags" maxlength="120" value="${esc((item.tags || []).join('，'))}" placeholder="如迎新，科普"></label><label>素材来源与署名<input name="sourceCredit" maxlength="200" value="${esc(item.sourceCredit || '')}"></label><label>使用范围<input name="useScope" maxlength="200" value="${esc(item.useScope || '')}" placeholder="如部门内部复用，公开发布须再次确认"></label>`,
+      `<label>作品类型<select name="category">${['', '推文', '海报', '摄影', '视频', '其他'].map((value) => `<option value="${value}" ${item.category === value ? 'selected' : ''}>${value || '未分类'}</option>`).join('')}</select></label><label>活动类型<select name="activityType">${['', '迎新', '科普', '节庆', '日常', '其他'].map((value) => `<option value="${value}" ${item.activityType === value ? 'selected' : ''}>${value || '未分类'}</option>`).join('')}</select></label><label>主题标签（逗号分隔，最多 5 个）<input name="tags" maxlength="120" value="${esc((item.tags || []).join('，'))}" placeholder="如迎新，科普"></label><label>素材来源与署名<input name="sourceCredit" maxlength="200" value="${esc(item.sourceCredit || '')}"></label><label>使用范围<input name="useScope" maxlength="200" value="${esc(item.useScope || '')}" placeholder="如部门内部复用，公开发布须再次确认"></label>`,
     );
   return true;
 }
@@ -97,6 +98,7 @@ export async function submitShowcaseForm(type, form, data) {
     note: data.note,
     featured: data.featured === '1',
     category: data.category,
+    activityType: data.activityType,
     tags: (data.tags || '')
       .split(/[,，]/)
       .map((tag) => tag.trim())

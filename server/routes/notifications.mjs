@@ -7,28 +7,45 @@ export function createNotificationRoutes({ get, all, run }) {
     if (path === '/api/notifications/preferences' && method === 'GET') {
       return (
         get(
-          'SELECT deadline_mode AS deadlineMode,daily_digest AS dailyDigest FROM notification_preferences WHERE user_id=?',
+          'SELECT deadline_mode AS deadlineMode,daily_digest AS dailyDigest,quiet_start AS quietStart,quiet_end AS quietEnd FROM notification_preferences WHERE user_id=?',
           user.id,
-        ) || { deadlineMode: 'all', dailyDigest: 0 }
+        ) || { deadlineMode: 'all', dailyDigest: 0, quietStart: '', quietEnd: '' }
       );
     }
     if (path === '/api/notifications/preferences' && method === 'PUT') {
       const input = await body(req, 1024);
+      const quietStart = input.quietStart ?? '';
+      const quietEnd = input.quietEnd ?? '';
       if (
         !['all', 'day', 'off'].includes(input.deadlineMode) ||
-        typeof input.dailyDigest !== 'boolean'
+        typeof input.dailyDigest !== 'boolean' ||
+        typeof quietStart !== 'string' ||
+        typeof quietEnd !== 'string' ||
+        Boolean(quietStart) !== Boolean(quietEnd) ||
+        (quietStart &&
+          (!/^([01]\d|2[0-3]):[0-5]\d$/.test(quietStart) ||
+            !/^([01]\d|2[0-3]):[0-5]\d$/.test(quietEnd) ||
+            quietStart === quietEnd))
       )
         fail(400, '提醒设置无效');
       run(
-        `INSERT INTO notification_preferences (user_id,deadline_mode,daily_digest,updated_at)
-        VALUES (?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
-        deadline_mode=excluded.deadline_mode,daily_digest=excluded.daily_digest,updated_at=excluded.updated_at`,
+        `INSERT INTO notification_preferences (user_id,deadline_mode,daily_digest,quiet_start,quiet_end,updated_at)
+        VALUES (?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET
+        deadline_mode=excluded.deadline_mode,daily_digest=excluded.daily_digest,
+        quiet_start=excluded.quiet_start,quiet_end=excluded.quiet_end,updated_at=excluded.updated_at`,
         user.id,
         input.deadlineMode,
         Number(input.dailyDigest),
+        quietStart,
+        quietEnd,
         now(),
       );
-      return { deadlineMode: input.deadlineMode, dailyDigest: Number(input.dailyDigest) };
+      return {
+        deadlineMode: input.deadlineMode,
+        dailyDigest: Number(input.dailyDigest),
+        quietStart,
+        quietEnd,
+      };
     }
     if (path === '/api/notifications/summary' && method === 'GET')
       return {

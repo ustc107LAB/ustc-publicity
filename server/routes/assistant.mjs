@@ -63,6 +63,7 @@ const ANSWER_STYLES = new Set(['concise', 'balanced', 'detailed', 'unlimited']);
 const CONTEXT_VIEWS = new Set([
   'all',
   'mine',
+  'managed',
   'materials',
   'showcase',
   'week',
@@ -416,7 +417,18 @@ export function createAssistantRoutes({
       const provider = providerFor(user.id);
       if (provider.personal)
         await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
-      return testProviderConnection(provider, fetchImpl);
+      try {
+        return await testProviderConnection(provider, fetchImpl);
+      } catch (error) {
+        run(
+          'INSERT INTO assistant_provider_errors (id,user_id,status,created_at) VALUES (?,?,?,?)',
+          id(),
+          user.id,
+          String(error?.status || 'network'),
+          now(),
+        );
+        throw error;
+      }
     }
     if (path === '/api/assistant/material-index' && method === 'GET') {
       if (!isMinister(user)) fail(403, '仅部长可查看资料索引状态');
@@ -824,6 +836,19 @@ export function createAssistantRoutes({
             : error?.status
               ? error.message
               : '暂时无法连接当前模型，请检查个人模型设置后重试';
+          if (!clientDisconnected && !browserProvider) {
+            try {
+              run(
+                'INSERT INTO assistant_provider_errors (id,user_id,status,created_at) VALUES (?,?,?,?)',
+                id(),
+                user.id,
+                controller.signal.aborted ? 'timeout' : String(error?.status || 'network'),
+                now(),
+              );
+            } catch (logError) {
+              console.error('Assistant failure metric save failed:', logError?.message || logError);
+            }
+          }
           if (streamStarted) {
             if (!clientDisconnected) {
               writeAssistantEvent(res, { type: 'error', error: message });

@@ -13,7 +13,9 @@ export const labels = {
 };
 export const roleLabels = { minister: '部长', vice_minister: '副部长', staff: '干事' };
 export const roleLabel = (user) =>
-  roleLabels[user?.accessRole || user?.access_role] || user?.position || '干事';
+  user?.position === '离任部长'
+    ? '离任部长'
+    : roleLabels[user?.accessRole || user?.access_role] || user?.position || '干事';
 export const isMinister = (user) => (user?.accessRole || user?.access_role) === 'minister';
 export const isTaskManager = (user) =>
   ['minister', 'vice_minister'].includes(user?.accessRole || user?.access_role);

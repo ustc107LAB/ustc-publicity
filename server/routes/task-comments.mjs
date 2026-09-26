@@ -18,25 +18,40 @@ export function createTaskCommentRoutes({ db, get, run, domain }) {
       );
       if (!comment || comment.anchor_type === 'general') fail(404, '定位意见不存在');
       const task = domain.taskExists(comment.task_id);
-      if (!canManageTask(user, task) && comment.submission_author !== user.id)
-        fail(403, '无权处理这条意见');
+      const manager = canManageTask(user, task);
+      if (!manager && comment.submission_author !== user.id) fail(403, '无权处理这条意见');
       const input = await body(req, 512);
-      if (typeof input.resolved !== 'boolean') fail(400, '意见状态无效');
+      const status =
+        input.status ||
+        (input.resolved === true
+          ? manager
+            ? 'confirmed'
+            : 'revised'
+          : input.resolved === false
+            ? 'pending'
+            : '');
+      if (!['pending', 'revised', 'confirmed'].includes(status)) fail(400, '意见状态无效');
+      if (status === 'revised' && comment.submission_author !== user.id)
+        fail(403, '仅成果作者可标记已修改');
+      if (status !== 'revised' && !manager) fail(403, '仅任务负责人可确认或重新打开意见');
       return transaction(db, () => {
         run(
-          'UPDATE task_comments SET resolved_at=?,resolved_by=? WHERE id=?',
-          input.resolved ? now() : null,
-          input.resolved ? user.id : null,
+          'UPDATE task_comments SET resolution_status=?,resolved_at=?,resolved_by=? WHERE id=?',
+          status,
+          status === 'confirmed' ? now() : null,
+          status === 'confirmed' ? user.id : null,
           comment.id,
         );
         record(
           db,
           task.id,
           user.id,
-          input.resolved ? '解决定位意见' : '重新打开定位意见',
+          { pending: '重新打开定位意见', revised: '标记定位意见已修改', confirmed: '确认定位意见' }[
+            status
+          ],
           comment.content.slice(0, 100),
         );
-        return { ok: true, resolved: input.resolved };
+        return { ok: true, status };
       });
     }
     const match = path.match(/^\/api\/tasks\/([^/]+)\/comments$/);

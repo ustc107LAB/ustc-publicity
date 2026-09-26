@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { createApp } from '../server/app.mjs';
+import { createCanvas } from '@napi-rs/canvas';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
@@ -257,6 +258,18 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.ok((await staff.locator('#dialog .review-note').textContent()).includes('事实来源'));
     await staff.locator('#dialog [name="note"]').fill('Revision submitted with sources');
     await staff.locator('#dialog [name="changeSummary"]').fill('补充了事实来源和出处。');
+    const poster = createCanvas(900, 450);
+    const posterContext = poster.getContext('2d');
+    posterContext.fillStyle = '#245dcc';
+    posterContext.fillRect(0, 0, 900, 450);
+    posterContext.fillStyle = '#ffffff';
+    posterContext.font = 'bold 64px sans-serif';
+    posterContext.fillText('Campus', 80, 240);
+    await staff
+      .locator('#dialog [name="attachments"]')
+      .setInputFiles([
+        { name: 'campus.png', mimeType: 'image/png', buffer: poster.toBuffer('image/png') },
+      ]);
     await staff.locator('#dialog [type="submit"]').click();
     await staff.waitForFunction(() => !document.querySelector('#dialog').open);
     await page.reload();
@@ -317,20 +330,29 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM submissions').get().n, before);
     await staff.close();
     await page.evaluate((hash) => (location.hash = hash), createdHash);
-    await page.locator('[data-action="annotation-new"]').click();
-    await page.locator('#dialog [name="anchorText"]').fill('浏览器验证原文');
+    await page
+      .locator('.version p.text')
+      .first()
+      .evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(range);
+      });
+    await page.locator('.version [data-action="annotation-select"]').first().click();
+    assert.ok((await page.locator('#dialog [name="anchorText"]').inputValue()).length > 0);
     await page.locator('#dialog [name="content"]').fill('请核对原文中的时间');
     await page.locator('#dialog [type="submit"]').click();
     await page.locator('.task-comment').filter({ hasText: '请核对原文中的时间' }).waitFor();
     await page
       .locator('.task-comment')
       .filter({ hasText: '请核对原文中的时间' })
-      .locator('[data-action="annotation-status"]')
+      .locator('[data-action="annotation-status"][data-status="confirmed"]')
       .click();
     await page
       .locator('.task-comment')
       .filter({ hasText: '请核对原文中的时间' })
-      .getByText('已解决')
+      .getByText('已确认')
       .waitFor();
     await page.locator('[data-action="save-task-template"]').click();
     await page.locator('#dialog [name="title"]').fill('浏览器验证模板');
@@ -338,6 +360,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.waitForFunction(() => !document.querySelector('#dialog').open);
     await page.locator('[data-action="nav"][data-view="team"]').first().click();
     await page.getByText('运行状态', { exact: true }).waitFor();
+    await page.locator('[data-action="restore-drill-record"]').click();
+    await page.locator('#dialog [name="note"]').fill('浏览器演示：隔离备份已验证');
+    await page.locator('#dialog [type="submit"]').click();
+    await page.getByText('浏览器演示：隔离备份已验证').waitFor();
     await page.screenshot({ path: join(dir, 'desktop-operations.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -358,17 +384,28 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     });
     await page.locator('[data-action="semester-print"]').click();
     assert.equal(await page.evaluate(() => window.__reportPrintRequested), true);
+    await page.pdf({
+      path: join(dir, 'semester-report-print.pdf'),
+      printBackground: true,
+      preferCSSPageSize: true,
+    });
     await page.locator('#dialog [data-action="close"]').first().click();
     await page.locator('.profile-trigger').click();
     await page
       .locator('[data-form="notification-preferences"] [name="deadlineMode"]')
       .selectOption('day');
     await page.locator('[data-form="notification-preferences"] [name="dailyDigest"]').check();
+    await page.locator('[data-form="notification-preferences"] [name="quietStart"]').fill('22:00');
+    await page.locator('[data-form="notification-preferences"] [name="quietEnd"]').fill('08:00');
     await page.locator('[data-form="notification-preferences"] [type="submit"]').click();
     await page.waitForFunction(
       () =>
         document.querySelector('[data-form="notification-preferences"] [name="deadlineMode"]')
           ?.value === 'day',
+    );
+    assert.equal(
+      await page.locator('[data-form="notification-preferences"] [name="quietStart"]').inputValue(),
+      '22:00',
     );
     await page.screenshot({
       path: join(dir, 'desktop-notification-preferences.png'),
@@ -387,11 +424,18 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.match((await calendarDownload).suggestedFilename(), /\.ics$/);
     await page.locator('[data-action="nav"][data-view="showcase"]').first().click();
     await page.locator('.showcase-card').first().waitFor();
+    await page.waitForFunction(
+      () => document.querySelector('.showcase-thumb')?.naturalWidth === 480,
+    );
     await page.locator('.showcase-card [data-action="showcase-edit"]').first().click();
     await page.locator('#dialog [name="category"]').selectOption('海报');
+    await page.locator('#dialog [name="activityType"]').selectOption('迎新');
     await page.locator('#dialog [name="tags"]').fill('校园,活动');
     await page.locator('#dialog [type="submit"]').click();
     await page.locator('.showcase-card').filter({ hasText: '校园' }).first().waitFor();
+    await page.locator('[data-form="showcase-search"] [name="activity"]').selectOption('迎新');
+    await page.locator('[data-form="showcase-search"] [type="submit"]').click();
+    await page.locator('.showcase-card').first().waitFor();
     await page.locator('.showcase-card [data-action="showcase-favorite"]').first().click();
     await page.locator('[data-form="showcase-search"] [name="favorites"]').check();
     await page.locator('[data-form="showcase-search"] [type="submit"]').click();
@@ -462,10 +506,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'throttled-upload-cancel',
             'department-template-save',
             'semester-report-preview',
-            'handover-preview-and-operations',
-            'review-annotation-resolution',
-            'notification-preferences-calendar-download',
-            'showcase-tags-and-favorites',
+            'handover-preview-operations-and-restore-drill-record',
+            'selected-text-annotation-and-resolution',
+            'quiet-hours-preferences-and-calendar-download',
+            'showcase-activity-tags-favorites-and-thumbnail',
             'assistant-reading-scroll-copy',
           ],
         },

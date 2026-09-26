@@ -1,10 +1,22 @@
 import { now } from './store.mjs';
 import { notify } from './notifications.mjs';
 
+function isQuiet(preference, beijingTime) {
+  const start = preference.quiet_start;
+  const end = preference.quiet_end;
+  if (!start || !end || start === end) return false;
+  return start < end
+    ? beijingTime >= start && beijingTime < end
+    : beijingTime >= start || beijingTime < end;
+}
+
 export function createDeadlineReminderService({ all, run, intervalMs = 15 * 60 * 1000 }) {
   function enqueue(userId = null) {
+    const beijingNow = new Date(Date.now() + 8 * 3600000).toISOString();
+    const beijingTime = beijingNow.slice(11, 16);
     const tasks = all(
-      `SELECT DISTINCT c.user_id,t.id,t.title,t.deadline,COALESCE(p.deadline_mode,'all') AS reminder_mode
+      `SELECT DISTINCT c.user_id,t.id,t.title,t.deadline,COALESCE(p.deadline_mode,'all') AS reminder_mode,
+       COALESCE(p.quiet_start,'') AS quiet_start,COALESCE(p.quiet_end,'') AS quiet_end
        FROM claims c JOIN slots s ON s.id=c.slot_id JOIN tasks t ON t.id=s.task_id
        JOIN users u ON u.id=c.user_id
        LEFT JOIN notification_preferences p ON p.user_id=c.user_id
@@ -16,7 +28,8 @@ export function createDeadlineReminderService({ all, run, intervalMs = 15 * 60 *
       now(),
     );
     const stages = all(
-      `SELECT c.user_id,t.id,t.title,s.id AS slot_id,s.name AS slot_name,s.stage_deadline AS deadline,COALESCE(p.deadline_mode,'all') AS reminder_mode
+      `SELECT c.user_id,t.id,t.title,s.id AS slot_id,s.name AS slot_name,s.stage_deadline AS deadline,COALESCE(p.deadline_mode,'all') AS reminder_mode,
+       COALESCE(p.quiet_start,'') AS quiet_start,COALESCE(p.quiet_end,'') AS quiet_end
        FROM claims c JOIN slots s ON s.id=c.slot_id JOIN tasks t ON t.id=s.task_id
        JOIN users u ON u.id=c.user_id
        LEFT JOIN notification_preferences p ON p.user_id=c.user_id
@@ -28,7 +41,7 @@ export function createDeadlineReminderService({ all, run, intervalMs = 15 * 60 *
       now(),
     );
     const digestUsers = all(
-      `SELECT u.id FROM users u JOIN notification_preferences p ON p.user_id=u.id
+      `SELECT u.id,p.quiet_start,p.quiet_end FROM users u JOIN notification_preferences p ON p.user_id=u.id
       WHERE (? IS NULL OR u.id=?) AND u.status='approved' AND p.daily_digest=1`,
       userId,
       userId,
@@ -44,6 +57,7 @@ export function createDeadlineReminderService({ all, run, intervalMs = 15 * 60 *
         existing.add(row.dedupe_key);
     let created = 0;
     for (const task of tasks) {
+      if (isQuiet(task, beijingTime)) continue;
       const remainingHours = (Date.parse(task.deadline) - Date.now()) / 3600000;
       const threshold =
         remainingHours <= 24 ? 24 : task.reminder_mode === 'all' && remainingHours <= 48 ? 48 : 0;
@@ -62,6 +76,7 @@ export function createDeadlineReminderService({ all, run, intervalMs = 15 * 60 *
       created += 1;
     }
     for (const stage of stages) {
+      if (isQuiet(stage, beijingTime)) continue;
       const remainingHours = (Date.parse(stage.deadline) - Date.now()) / 3600000;
       const threshold =
         remainingHours <= 24 ? 24 : stage.reminder_mode === 'all' && remainingHours <= 48 ? 48 : 0;
@@ -79,8 +94,9 @@ export function createDeadlineReminderService({ all, run, intervalMs = 15 * 60 *
       });
       created += 1;
     }
-    const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+    const today = beijingNow.slice(0, 10);
     for (const recipient of digestUsers) {
+      if (isQuiet(recipient, beijingTime)) continue;
       const summary = getDigest(all, recipient.id);
       if (!summary.total) continue;
       notify(run, {

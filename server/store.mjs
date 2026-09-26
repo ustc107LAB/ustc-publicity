@@ -832,6 +832,45 @@ export function openStore(path) {
         ); PRAGMA user_version = 25`);
       });
     }
+    if (schemaVersion < 26) {
+      transaction(db, () => {
+        for (const [table, additions] of [
+          [
+            'notification_preferences',
+            [
+              ['quiet_start', "TEXT NOT NULL DEFAULT ''"],
+              ['quiet_end', "TEXT NOT NULL DEFAULT ''"],
+            ],
+          ],
+          ['published_works', [['activity_type', "TEXT NOT NULL DEFAULT ''"]]],
+          ['task_comments', [['resolution_status', "TEXT NOT NULL DEFAULT 'pending'"]]],
+          ['claims', [['blocker_since', 'TEXT']]],
+        ]) {
+          const existing = new Set(
+            db
+              .prepare(`PRAGMA table_info(${table})`)
+              .all()
+              .map((column) => column.name),
+          );
+          for (const [name, definition] of additions)
+            if (!existing.has(name))
+              db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+        }
+        db.exec(`UPDATE task_comments SET resolution_status='confirmed' WHERE resolved_at IS NOT NULL;
+          UPDATE claims SET blocker_since=updated_at WHERE blocker_reason!='' AND blocker_since IS NULL;
+          CREATE TABLE IF NOT EXISTS operations_events (
+            id TEXT PRIMARY KEY, type TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            note TEXT NOT NULL, created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_operations_events_type_time ON operations_events(type,created_at);
+          CREATE TABLE IF NOT EXISTS assistant_provider_errors (
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            status TEXT NOT NULL, created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_assistant_provider_errors_time ON assistant_provider_errors(created_at);
+          PRAGMA user_version = 26`);
+      });
+    }
     // Keep indexes that depend on migrated columns after every column migration.
     // Running this unconditionally also repairs a version-6 database if a prior
     // process stopped after changing the schema but before creating the index.

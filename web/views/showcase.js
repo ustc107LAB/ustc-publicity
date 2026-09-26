@@ -33,7 +33,7 @@ export function renderShowcase() {
     .querySelector?.('.showcase-toolbar')
     ?.insertAdjacentHTML(
       'afterbegin',
-      `<label>作品类型<select name="category">${['', '推文', '海报', '摄影', '视频', '其他'].map((value) => `<option value="${value}" ${S.showcaseCategory === value ? 'selected' : ''}>${value || '全部类型'}</option>`).join('')}</select></label><label>主题标签<input name="tag" maxlength="20" value="${esc(S.showcaseTag)}" placeholder="输入完整标签"></label><label class="check"><input type="checkbox" name="favorites" value="1" ${S.showcaseFavorites ? 'checked' : ''}>只看我的收藏</label>`,
+      `<label>作品类型<select name="category">${['', '推文', '海报', '摄影', '视频', '其他'].map((value) => `<option value="${value}" ${S.showcaseCategory === value ? 'selected' : ''}>${value || '全部类型'}</option>`).join('')}</select></label><label>活动类型<select name="activity">${['', '迎新', '科普', '节庆', '日常', '其他'].map((value) => `<option value="${value}" ${S.showcaseActivity === value ? 'selected' : ''}>${value || '全部活动'}</option>`).join('')}</select></label><label>主题标签<input name="tag" maxlength="20" value="${esc(S.showcaseTag)}" placeholder="输入完整标签"></label><label class="check"><input type="checkbox" name="favorites" value="1" ${S.showcaseFavorites ? 'checked' : ''}>只看我的收藏</label>`,
     );
   [...(main.querySelectorAll?.('.showcase-card') || [])].forEach((element, index) => {
     const item = S.showcaseItems[index];
@@ -43,11 +43,21 @@ export function renderShowcase() {
     );
     const finalFiles = item.attachments.length - sourceFiles.length;
     const image = item.attachments.find((file) => file.mime.startsWith('image/'));
+    const thumbnail = item.attachments.find((file) =>
+      ['image/png', 'image/jpeg', 'image/webp'].includes(file.mime),
+    );
+    if (thumbnail)
+      element
+        .querySelector('h2')
+        ?.insertAdjacentHTML(
+          'beforebegin',
+          `<img class="showcase-thumb" loading="lazy" decoding="async" src="/api/attachments/${encodeURIComponent(thumbnail.id)}?thumbnail=1" alt="${esc(item.taskTitle)}的缩略图">`,
+        );
     element
       .querySelector('h2')
       ?.insertAdjacentHTML(
         'beforebegin',
-        `<p class="small">${esc(item.category || '未分类')}${item.tags?.length ? ` · ${item.tags.map(esc).join(' · ')}` : ''}</p>`,
+        `<p class="small">${esc(item.activityType || '活动未分类')} · ${esc(item.category || '作品未分类')}${item.tags?.length ? ` · ${item.tags.map(esc).join(' · ')}` : ''}</p>`,
       );
     element
       .querySelector('.actions')
@@ -59,7 +69,7 @@ export function renderShowcase() {
       .querySelector('.actions')
       ?.insertAdjacentHTML(
         'beforeend',
-        `${image ? `<button data-action="showcase-preview" data-id="${esc(image.id)}">显示图片预览</button>` : ''}<button data-action="showcase-favorite" data-id="${esc(item.submissionId)}">${item.favorite ? '取消收藏' : '收藏'}</button>${item.featured && ['minister', 'vice_minister'].includes(S.me?.accessRole) ? `<button data-action="showcase-new-task" data-id="${esc(item.submissionId)}">参考此例创建任务</button>` : ''}`,
+        `${image ? `<button data-action="showcase-preview" data-id="${esc(image.id)}">查看原图</button>` : ''}<button data-action="showcase-favorite" data-id="${esc(item.submissionId)}">${item.favorite ? '取消收藏' : '收藏'}</button>${item.featured && ['minister', 'vice_minister'].includes(S.me?.accessRole) ? `<button data-action="showcase-new-task" data-id="${esc(item.submissionId)}">参考此例创建任务</button>` : ''}`,
       );
   });
 }

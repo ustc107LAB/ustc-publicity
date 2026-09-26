@@ -1,5 +1,5 @@
 import { body } from '../http-body.mjs';
-import { id, record, transaction } from '../store.mjs';
+import { id, now, record, transaction } from '../store.mjs';
 import { notify } from '../notifications.mjs';
 import { canManageTask, requireMinister, requireTaskOwnerOrMinister } from '../permissions.mjs';
 import { fail, str } from '../validation.mjs';
@@ -112,7 +112,12 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
       const input = await body(req, 2048);
       const reason = str(input.reason, '受阻原因', 500, true);
       return transaction(db, () => {
-        run('UPDATE claims SET blocker_reason=? WHERE id=?', reason, claim.id);
+        run(
+          'UPDATE claims SET blocker_reason=?,blocker_since=? WHERE id=?',
+          reason,
+          reason ? claim.blocker_since || now() : null,
+          claim.id,
+        );
         record(
           db,
           task.id,

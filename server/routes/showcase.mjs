@@ -19,6 +19,9 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       const category = params.get('category') || '';
       if (category && !['推文', '海报', '摄影', '视频', '其他'].includes(category))
         fail(400, '作品类型无效');
+      const activity = params.get('activity') || '';
+      if (activity && !['迎新', '科普', '节庆', '日常', '其他'].includes(activity))
+        fail(400, '活动类型无效');
       const tag = (params.get('tag') || '').trim();
       if (tag.length > 20) fail(400, '标签过长');
       const clauses = ["r.decision='approved'"];
@@ -26,6 +29,10 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       if (category) {
         clauses.push('p.category=?');
         values.push(category);
+      }
+      if (activity) {
+        clauses.push('p.activity_type=?');
+        values.push(activity);
       }
       if (tag) {
         clauses.push("EXISTS (SELECT 1 FROM json_each(COALESCE(p.tags_json,'[]')) WHERE value=?)");
@@ -64,7 +71,7 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
         t.id AS taskId,t.title AS taskTitle,t.created_by AS createdBy,s.name AS slotName,
         u.name,u.nickname,r.created_at AS approvedAt,
         p.channel,p.url AS publishedUrl,p.published_at AS publishedAt,p.note AS publicationNote,
-        p.category,p.tags_json AS tagsJson,p.source_credit AS sourceCredit,p.use_scope AS useScope,
+        p.category,p.activity_type AS activityType,p.tags_json AS tagsJson,p.source_credit AS sourceCredit,p.use_scope AS useScope,
         EXISTS(SELECT 1 FROM showcase_favorites sf WHERE sf.submission_id=x.id AND sf.user_id=?) AS favorite,
         (SELECT m.id FROM work_materials m WHERE m.source_submission_id=x.id) AS promotedMaterialId,
         COALESCE(p.featured,0) AS featured
@@ -199,7 +206,7 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
     const note = str(input.note, '发布备注', 500, true);
     const featured = input.featured === true || input.featured === 1 ? 1 : 0;
     const previous = get(
-      'SELECT category,tags_json,source_credit,use_scope FROM published_works WHERE submission_id=?',
+      'SELECT category,activity_type,tags_json,source_credit,use_scope FROM published_works WHERE submission_id=?',
       item.id,
     );
     const category =
@@ -208,6 +215,12 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
         : str(input.category, '作品类型', 20, true);
     if (category && !['推文', '海报', '摄影', '视频', '其他'].includes(category))
       fail(400, '作品类型无效');
+    const activityType =
+      input.activityType === undefined
+        ? previous?.activity_type || ''
+        : str(input.activityType, '活动类型', 20, true);
+    if (activityType && !['迎新', '科普', '节庆', '日常', '其他'].includes(activityType))
+      fail(400, '活动类型无效');
     const tags = input.tags === undefined ? JSON.parse(previous?.tags_json || '[]') : input.tags;
     if (
       !Array.isArray(tags) ||
@@ -233,11 +246,11 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
     }
     return transaction(db, () => {
       run(
-        `INSERT INTO published_works (submission_id,channel,url,published_at,note,featured,updated_at,category,tags_json,source_credit,use_scope)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(submission_id) DO UPDATE SET
+        `INSERT INTO published_works (submission_id,channel,url,published_at,note,featured,updated_at,category,activity_type,tags_json,source_credit,use_scope)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(submission_id) DO UPDATE SET
         channel=excluded.channel,url=excluded.url,published_at=excluded.published_at,
         note=excluded.note,featured=excluded.featured,updated_at=excluded.updated_at,
-        category=excluded.category,tags_json=excluded.tags_json,source_credit=excluded.source_credit,use_scope=excluded.use_scope`,
+        category=excluded.category,activity_type=excluded.activity_type,tags_json=excluded.tags_json,source_credit=excluded.source_credit,use_scope=excluded.use_scope`,
         item.id,
         channel,
         url,
@@ -246,6 +259,7 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
         featured,
         now(),
         category,
+        activityType,
         JSON.stringify(tags.map((tag) => tag.trim())),
         sourceCredit,
         useScope,

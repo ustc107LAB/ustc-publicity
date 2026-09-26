@@ -94,6 +94,7 @@ async function finishLogin(user) {
     S.showcaseSemester = '';
     S.showcaseFeatured = false;
     S.showcaseCategory = '';
+    S.showcaseActivity = '';
     S.showcaseTag = '';
     S.showcaseFavorites = false;
     S.detail = null;
@@ -402,6 +403,7 @@ async function submitForm(form) {
       S.showcaseSemester = data.semester || '';
       S.showcaseFeatured = data.featured === '1';
       S.showcaseCategory = data.category || '';
+      S.showcaseActivity = data.activity || '';
       S.showcaseTag = data.tag?.trim() || '';
       S.showcaseFavorites = data.favorites === '1';
       await navigate();

@@ -801,6 +801,7 @@ test('个人模型地址在保存时检查 DNS 且连通测试区分凭据错误
   const tested = await f.call('/api/assistant/settings/test', {}, f.cookie);
   assert.equal(tested.status, 400);
   assert.match(tested.body.error, /API Key/);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM assistant_provider_errors').get().n, 1);
 });
 
 test('较早消息形成对话摘要且共享模型每日 1000 万 token 上限会阻止继续调用', async (t) => {

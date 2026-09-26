@@ -16,6 +16,7 @@ export const S = {
   showcaseSemester: '',
   showcaseFeatured: false,
   showcaseCategory: '',
+  showcaseActivity: '',
   showcaseTag: '',
   showcaseFavorites: false,
   weekStart: '',
