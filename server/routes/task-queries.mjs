@@ -5,7 +5,7 @@ import { taskDashboard } from '../tasks/dashboard.mjs';
 export function createTaskQueryRoutes({ domain, all, deadlineReminders }) {
   return async function taskQueries({ path, method, user, requestUrl }) {
     if (path === '/api/reviews' && method === 'GET') return domain.reviewQueue(user);
-    if (path === '/api/tasks/dashboard' && method === 'GET') return taskDashboard(domain, user);
+    if (path === '/api/tasks/dashboard' && method === 'GET') return taskDashboard(all, user);
     if (path === '/api/tasks/page' && method === 'GET') {
       const page = taskPage(all, user, requestUrl.searchParams);
       return {

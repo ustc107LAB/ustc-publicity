@@ -129,7 +129,8 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
         record(db, source.task_id, user.id, '整理优秀成果', `${source.title} → ${title}`);
         return { id: materialId, existing: false };
       });
-      if (!result.existing) await materialIndexJobs?.run(result.id);
+      // A retry must also repair an indexing failure after the material was saved.
+      await materialIndexJobs?.run(result.id);
       return result;
     }
     const match = path.match(/^\/api\/showcase\/([^/]+)$/);

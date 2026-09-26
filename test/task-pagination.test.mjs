@@ -81,4 +81,32 @@ test('任务分页在筛选和新增任务后保持总数与无重复游标', as
         task.filled < task.capacity,
     ).length,
   );
+  const slotId = first.data.items[0].slots[0].id;
+  const claim = await request(`/api/slots/${slotId}/claim`, staff, 'POST', {});
+  assert.equal(claim.status, 200);
+  const submitted = await request(`/api/claims/${claim.data.id}/submit`, staff, 'POST', {
+    note: '分页统计中的成果',
+    hours: 2,
+  });
+  assert.equal(submitted.status, 200);
+  const managerDashboard = (await request('/api/tasks/dashboard', minister)).data;
+  const staffDashboard = (await request('/api/tasks/dashboard', staff)).data;
+  assert.equal(managerDashboard.pending, 1);
+  assert.equal(staffDashboard.pending, 1);
+  assert.equal(staffDashboard.inHand, 1);
+  assert.equal(staffDashboard.mineHours, 2);
+  assert.ok(
+    managerDashboard.focus.some((item) => item.review && item.task.id === first.data.items[0].id),
+  );
+  const approved = await request(`/api/claims/${claim.data.id}/review`, minister, 'POST', {
+    submissionId: submitted.data.submissionId,
+    decision: 'approved',
+    note: '',
+  });
+  assert.equal(approved.status, 200);
+  const after = (await request('/api/tasks/dashboard', staff)).data;
+  assert.equal(after.pending, 0);
+  assert.equal(after.inHand, 0);
+  assert.equal(after.mineHours, 2);
+  assert.equal(after.completed, 1);
 });

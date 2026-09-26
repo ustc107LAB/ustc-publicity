@@ -1,5 +1,5 @@
 import { S } from './state.js';
-import { esc } from './ui.js';
+import { esc, notify } from './ui.js';
 const types = new Set(['create', 'edit', 'submit', 'material']);
 const memory = new Map();
 const prefix = 'publicity-draft:';
@@ -301,11 +301,17 @@ export function registerDraftEvents() {
     if (!form?._draftReady || !remote) return;
     const status = form.querySelector('.draft-status');
     if (choice.dataset.draftChoice === 'remote') {
-      if (remote.content) {
-        restoreDraft(form, remote.content);
-        storageSet(form._draftKey, JSON.stringify({ ...remote.content, savedAt: Date.now() }));
-        form._dirty = true;
+      if (!remote.content) {
+        storageRemove(form._draftKey);
+        form._draftReady = false;
+        remoteConflicts.delete(key);
+        document.querySelector('#dialog')?.close();
+        notify('账号草稿已删除；重新打开表单可从原始内容开始。');
+        return;
       }
+      restoreDraft(form, remote.content);
+      storageSet(form._draftKey, JSON.stringify({ ...remote.content, savedAt: Date.now() }));
+      form._dirty = true;
       remoteConflicts.delete(key);
       if (status) status.textContent = '已使用账号版本；附件仍需重新选择。';
     } else {

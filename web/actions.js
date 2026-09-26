@@ -527,7 +527,17 @@ export function registerEvents() {
       if (S.taskPaging) {
         clearTimeout(taskSearchTimer);
         const position = target.selectionStart;
+        const view = S.view;
+        const hash = location.hash;
+        const query = S.query;
         taskSearchTimer = setTimeout(async () => {
+          if (
+            S.view !== view ||
+            location.hash !== hash ||
+            S.query !== query ||
+            document.querySelector('#dialog')?.open
+          )
+            return;
           await navigate();
           const input = document.getElementById('search');
           if (input) {

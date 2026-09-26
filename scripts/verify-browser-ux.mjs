@@ -81,7 +81,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('.focus-more summary').click();
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(dir, 'desktop-home.png'), fullPage: true });
+    await page.locator('#search').fill('临时搜索');
     await page.locator('[data-action="create"]').click();
+    await page.waitForTimeout(450);
+    assert.equal(await page.locator('#dialog').evaluate((el) => el.open), true);
     for (const width of [320, 390, 1440]) {
       await page.setViewportSize({ width, height: 960 });
       assert.ok(
@@ -356,6 +359,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'priority-disclosure',
             'form-width-and-detail-reading-order',
             'empty-filter-recovery',
+            'search-does-not-close-new-task-form',
             'draft-close-restore',
             'draft-reload-restore',
             'dynamic-slots',
