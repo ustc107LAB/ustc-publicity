@@ -13,6 +13,7 @@ import {
 import { renderReviews } from './views/reviews.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderTeam } from './views/team.js';
+import { currentWeekStart, shiftWeek } from './views/week.js';
 import { renderMaterialResults } from './views/materials.js';
 import {
   attachPastedImages,
@@ -24,6 +25,7 @@ import {
 import { renderAuth, renderPending } from './views/auth.js';
 import { copyInvite, handleAccountAction, submitAccountForm } from './actions/account-actions.js';
 import { handleMaterialAction, submitMaterialForm } from './actions/material-actions.js';
+import { handleShowcaseAction, submitShowcaseForm } from './actions/showcase-actions.js';
 import {
   handleTaskAction,
   submitTaskForm,
@@ -71,7 +73,16 @@ async function finishLogin(user) {
     S.registrations = [];
     S.reviews = [];
     S.tasks = [];
+    S.taskVisibleCount = 24;
+    S.taskListKey = '';
+    S.weekStart = '';
+    S.weekEvents = [];
     S.materials = [];
+    S.showcaseItems = [];
+    S.showcaseCursor = null;
+    S.showcaseQuery = '';
+    S.showcaseSemester = '';
+    S.showcaseFeatured = false;
     S.detail = null;
     S.listStates = {};
     S.reviewTask = null;
@@ -126,10 +137,18 @@ async function click(action, button) {
     await navigate();
     return;
   }
+  if (action === 'week-shift' || action === 'week-today') {
+    S.weekStart =
+      action === 'week-today'
+        ? currentWeekStart()
+        : shiftWeek(S.weekStart || currentWeekStart(), Number(button.dataset.weeks));
+    await navigate();
+    return;
+  }
   if (action === 'mobile-more') {
     modal(
       '更多功能',
-      `<div class="more-menu"><button data-action="nav" data-view="materials">工作资料</button>${['minister', 'vice_minister'].includes(S.me.accessRole) ? '<button data-action="nav" data-view="review">成果审核</button><button data-action="nav" data-view="managed">我负责的任务</button>' : ''}${S.me.accessRole === 'minister' ? '<button data-action="nav" data-view="team">成员与账号</button>' : ''}${S.config.assistantEnabled ? '<button data-action="assistant-open">问问小宣</button>' : ''}<button data-action="nav" data-view="account">个人信息</button></div>`,
+      `<div class="more-menu"><button data-action="nav" data-view="week">周视图</button><button data-action="nav" data-view="materials">工作资料</button><button data-action="nav" data-view="showcase">成果库</button>${['minister', 'vice_minister'].includes(S.me.accessRole) ? '<button data-action="nav" data-view="review">成果审核</button><button data-action="nav" data-view="managed">我负责的任务</button>' : ''}${S.me.accessRole === 'minister' ? '<button data-action="nav" data-view="team">成员与账号</button>' : ''}${S.config.assistantEnabled ? '<button data-action="assistant-open">问问小宣</button>' : ''}<button data-action="nav" data-view="account">个人信息</button></div>`,
     );
     return;
   }
@@ -289,6 +308,7 @@ async function click(action, button) {
     return;
   }
   if (await handleAssistantAction(action, button)) return;
+  if (await handleShowcaseAction(action, button)) return;
   if (await handleTaskAction(action, button)) return;
   if (handleMaterialAction(action, button)) return;
   if (await handleAccountAction(action, button)) {
@@ -335,6 +355,13 @@ async function submitForm(form) {
       renderTeam();
       return;
     }
+    if (type === 'showcase-search') {
+      S.showcaseQuery = data.query?.trim() || '';
+      S.showcaseSemester = data.semester || '';
+      S.showcaseFeatured = data.featured === '1';
+      await navigate();
+      return;
+    }
     if (type.startsWith('assistant')) {
       await submitAssistantForm(form, data);
       return;
@@ -348,6 +375,7 @@ async function submitForm(form) {
     }
     const outcome =
       (await submitTaskForm(type, form, data)) ||
+      (await submitShowcaseForm(type, form, data)) ||
       (await submitMaterialForm(type, form, data)) ||
       (await submitAccountForm(type, form, data));
     if (!outcome) throw Error('不支持的表单操作');

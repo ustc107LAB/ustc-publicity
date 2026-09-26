@@ -20,6 +20,9 @@
 | `server/routes/tasks.mjs`                                     | 任务子路由的聚合与共享领域、附件服务装配                               |
 | `server/tasks/domain.mjs`                                     | 任务查询模型、岗位/认领计算、结项与可修改规则、认领创建                |
 | `server/routes/task-queries.mjs`                              | 任务列表、详情与截止提醒查询路由                                       |
+| `server/routes/task-comments.mjs`                             | 任务留言写入、成果版本可见权限与定向站内提醒                           |
+| `server/routes/showcase.mjs`                                  | 已验收成果检索、分页和发布记录维护                                     |
+| `server/routes/drafts.mjs`                                    | 当前账号的文字草稿读取、限量保存与删除                                 |
 | `server/routes/task-management.mjs`                           | 发布、修改、复制任务附件、撤回、按学号指派及可指派成员查询路由         |
 | `server/routes/task-claims.mjs`                               | 认领、提交成果、成员退出、部长取消认领、审核及审核人记录路由           |
 | `server/routes/materials.mjs`                                 | 工作要求/示例资料的部长维护、链接与附件关联、全体成员只读查询          |
@@ -57,6 +60,9 @@
 | `web/api.js`                      | 同源 API、登录过期、取消信号及上传进度                                        |
 | `web/ui.js`                       | DOM 查询、HTML 转义、日期、状态和提示                                         |
 | `web/router.js`                   | 根据 hash 并行加载数据并取消过期导航                                          |
+| `web/drafts.js`                   | 表单快照、本机暂存、账号草稿同步与恢复                                        |
+| `web/views/week.js`              | 按北京时间显示一周的任务截止与岗位阶段目标                                   |
+| `web/views/showcase.js`、`web/actions/showcase-actions.js` | 成果库列表、筛选、分页与发布记录表单                         |
 | `web/notification-polling.js`     | 登录且页面可见时轮询未读摘要并更新导航角标                                   |
 | `web/views/`                      | 登录/等待审核、布局、任务列表、任务详情、工作资料、通知、成员、个人信息的渲染 |
 | `web/actions.js`                  | 统一事件注册、通用导航和各业务操作的分派                                      |
@@ -71,6 +77,8 @@
 | `web/assistant-workspace.css`     | 小宣全屏工作区及其手机布局                                                    |
 
 依赖方向为状态及 UI 工具 → 页面渲染 → 导航 → 操作事件 → 启动入口。页面使用 `data-action` 和 `data-form` 交给统一事件处理。新增网页模块后，必须在 `server/web-assets.mjs` 中加入精确白名单，禁止改为任意路径读取。
+
+文字草稿存于 `account_drafts`，键由已鉴权用户 ID 与表单类型/对象共同确定；接口只接受指定类型，限制请求大小与字段形状，不保存文件内容及凭证字段。浏览器先写当前标签页，再防抖同步到账号；远端读取不会覆盖用户已开始输入的内容。远端保存失败时本机草稿仍可恢复，成功提交后的删除操作按同一草稿的请求顺序执行。岗位阶段时间存于 `slots.stage_deadline`，为空表示只有任务总截止；旧客户端编辑时省略该字段会保留旧值。周视图使用 `GET /api/tasks/week?start=周一日期`，以北京时间的周一零点到下周一零点查询，不改变任务/岗位本身的权限与操作流程。
 
 ## 常见修改位置
 
@@ -106,11 +114,12 @@ npm run web:demo
 ## 2026-09-22 交互与查询边界
 
 - `web/task-model.js` 统一任务招募和个人岗位筛选；整体任务状态、截止情况、个人状态分开判断。`web/views/reviews.js` 展示逐份成果队列。
-- `web/drafts.js` 管理按账号、表单及对象隔离的会话草稿、离开保护和重新登录恢复；只允许任务/成果/资料表单，不存储密码、API Key 或文件内容。`actions/shared.js` 提供文件预检、移除和与 AbortController 相连的上传取消。
+- `web/drafts.js` 管理按账号、表单及对象隔离的本机暂存与账号同步、离开保护和重新登录恢复；只允许任务/成果/资料表单，不存储密码、API Key 或文件内容。`actions/shared.js` 提供文件预检、移除和与 AbortController 相连的上传取消。
 - `web/router.js` 保存各列表的筛选和滚动位置，支持任务/岗位/成果、工作资料定位。普通页面只取通知摘要，并允许摘要读取失败；完整通知只在通知页加载。
 - `GET /api/reviews` 由任务领域查询生成当前用户可管理的待审成果，含上次修改意见与当前附件；审核写入继续复用原有版本冲突检查。
 - `GET /api/notifications` 支持 limit（1–100）、cursor、unread=1 和 type（assignment/review/deadline/change）；按创建时间及 ID 稳定分页。每次请求重新限制 user_id。
 - `GET /api/stats?from=YYYY-MM-DD&to=YYYY-MM-DD` 按北京时间筛选最新已验收成果的提交日期，当前在手/待审不随日期变化，仍仅部长可读。
 - 版本 8 迁移在事务内增加 work_materials.pinned/audience、notifications.claim_id/submission_id 及 task_materials 关联表；关联资料删除时自动解除任务关系。未提供 materialIds 的旧任务编辑请求保留原关联，显式空列表表示解除关联。
 - 任务修改在同一事务中计算变更摘要、写入工作记录和成员通知；无实际变化不创建通知。复制任务的资料关联可随表单确认，认领和成果仍不复制。
+- 版本 13 在事务内为任务增加 `revision` 和 `checklist_json`，为成果版本增加交付清单快照和独立修改说明，并建立 `task_comments`、`published_works`。当前网页编辑时附带版本号，保存前在事务中校验，冲突返回 409；未提供版本号的旧客户端沿用原写入行为。清单提交要求成员确认当前项目，同时检查上传期间清单未变化。成果版本关联留言与附件沿用成果可见范围，任务级留言对已审核成员可见。成果库只查询已验收版本；发布元数据只允许部长或任务负责人维护，不改变成果状态与工时。
 - `scripts/verify-browser-ux.mjs` 是可选真实浏览器回归脚本，使用临时演示数据和本地流式模型桩，不依赖线上模型或生产数据库。

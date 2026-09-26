@@ -38,6 +38,32 @@ function slotsFrom(value) {
   }
 }
 
+function checklistFrom(value) {
+  if (value === undefined) return undefined;
+  let items = value;
+  if (typeof items === 'string') {
+    try {
+      items = JSON.parse(items);
+    } catch {
+      fail(400, '交付清单格式不正确');
+    }
+  }
+  if (!Array.isArray(items) || items.length > 10) fail(400, '交付清单最多 10 项');
+  const cleaned = items.map((item) => str(item, '交付清单项目', 120));
+  if (new Set(cleaned).size !== cleaned.length) fail(400, '交付清单项目不能重复');
+  return cleaned;
+}
+
+function stageDeadline(value, taskDeadline) {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  if (typeof value !== 'string') fail(400, '岗位阶段时间格式不正确');
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp) || timestamp > taskDeadline)
+    fail(400, '岗位阶段时间不能晚于任务截止时间');
+  return new Date(timestamp).toISOString();
+}
+
 function taskInput(value) {
   const title = str(value.title, '任务标题', 80),
     description = str(value.description, '任务说明', 6000),
@@ -57,6 +83,7 @@ function taskInput(value) {
     name: str(slot?.name, '岗位名称', 30),
     capacity: number(slot?.capacity, '人数', 1, 20, true),
     hours: number(slot?.hours, '预计每人工时', 0.5, 100),
+    stageDeadline: stageDeadline(slot?.stageDeadline, deadline),
   }));
   if (new Set(slots.map((slot) => slot.name)).size !== slots.length) fail(400, '岗位名称不能重复');
   const sourceTaskId = typeof value.sourceTaskId === 'string' ? value.sourceTaskId.trim() : '';
@@ -67,6 +94,8 @@ function taskInput(value) {
     reference,
     deadline: new Date(deadline).toISOString(),
     slots,
+    checklist: checklistFrom(value.checklist),
+    revision: value.revision === undefined || value.revision === '' ? null : Number(value.revision),
     attachments: list(value.attachments),
     removeAttachments: attachmentIds(value.removeAttachments, '待移除附件'),
     reuseAttachments: attachmentIds(value.reuseAttachments, '待复制附件'),
@@ -157,7 +186,7 @@ export function createTaskManagementRoutes({
           if (reused.length + appended.length > 5) fail(400, '每个任务最多保留 5 个附件');
           const taskId = id();
           run(
-            'INSERT INTO tasks (id,title,description,deadline,reference,created_by,created_at,status) VALUES (?,?,?,?,?,?,?,?)',
+            'INSERT INTO tasks (id,title,description,deadline,reference,created_by,created_at,status,checklist_json) VALUES (?,?,?,?,?,?,?,?,?)',
             taskId,
             input.title,
             input.description,
@@ -166,16 +195,18 @@ export function createTaskManagementRoutes({
             user.id,
             now(),
             'active',
+            JSON.stringify(input.checklist || []),
           );
           saveMaterials(taskId, input.materialIds || []);
           input.slots.forEach((slot) =>
             run(
-              'INSERT INTO slots (id,task_id,name,capacity,hours) VALUES (?,?,?,?,?)',
+              'INSERT INTO slots (id,task_id,name,capacity,hours,stage_deadline) VALUES (?,?,?,?,?,?)',
               id(),
               taskId,
               slot.name,
               slot.capacity,
               slot.hours,
+              slot.stageDeadline ?? null,
             ),
           );
           attachmentService.persist(appended);
@@ -206,11 +237,19 @@ export function createTaskManagementRoutes({
           const currentTask = domain.taskExists(task.id);
           requireTaskOwnerOrMinister(currentTask, user);
           domain.requireMutable(currentTask);
+          if (input.revision !== null && input.revision !== currentTask.revision)
+            fail(409, '任务已有新的修改。你的填写内容仍在窗口中，请核对后刷新任务再编辑');
           if (input.sourceTaskId || input.reuseAttachments.length)
             fail(400, '编辑任务时不能复制其他任务的附件');
           const existing = domain.slotsFor(task.id),
             existingById = new Map(existing.map((slot) => [slot.id, slot])),
             suppliedIds = new Set();
+          for (const slot of input.slots) {
+            if (slot.stageDeadline === undefined)
+              slot.stageDeadline = existingById.get(slot.id)?.stage_deadline || null;
+            if (slot.stageDeadline && Date.parse(slot.stageDeadline) > Date.parse(input.deadline))
+              fail(400, '岗位阶段时间不能晚于任务截止时间');
+          }
           for (const slot of input.slots) {
             if (!slot.id) continue;
             if (!existingById.has(slot.id)) fail(400, '岗位信息已过期，请刷新后重试');
@@ -254,6 +293,7 @@ export function createTaskManagementRoutes({
             task.id,
           ).map((item) => item.material_id);
           input.materialIds ??= oldMaterials;
+          input.checklist ??= JSON.parse(currentTask.checklist_json);
           const changes = [];
           if (currentTask.title !== input.title) changes.push(`任务标题改为「${input.title}」`);
           if (currentTask.description !== input.description)
@@ -270,39 +310,48 @@ export function createTaskManagementRoutes({
             removedSlots.length ||
             input.slots.some((slot) => {
               const old = existingById.get(slot.id);
-              return !old || ['name', 'hours', 'capacity'].some((key) => old[key] !== slot[key]);
+              return (
+                !old ||
+                ['name', 'hours', 'capacity'].some((key) => old[key] !== slot[key]) ||
+                old.stage_deadline !== slot.stageDeadline
+              );
             })
           )
             changes.push('岗位安排已更新');
           if (input.removeAttachments.length || appended.length) changes.push('任务附件已更新');
           if (JSON.stringify(oldMaterials) !== JSON.stringify([...input.materialIds].sort()))
             changes.push('关联工作资料已更新');
+          if (currentTask.checklist_json !== JSON.stringify(input.checklist))
+            changes.push('交付清单已更新');
           saveMaterials(task.id, input.materialIds);
           run(
-            'UPDATE tasks SET title=?,description=?,deadline=?,reference=? WHERE id=?',
+            'UPDATE tasks SET title=?,description=?,deadline=?,reference=?,checklist_json=?,revision=revision+1 WHERE id=?',
             input.title,
             input.description,
             input.deadline,
             input.reference,
+            JSON.stringify(input.checklist),
             task.id,
           );
           input.slots.forEach((slot) => {
             if (slot.id)
               run(
-                'UPDATE slots SET name=?,capacity=?,hours=? WHERE id=?',
+                'UPDATE slots SET name=?,capacity=?,hours=?,stage_deadline=? WHERE id=?',
                 slot.name,
                 slot.capacity,
                 slot.hours,
+                slot.stageDeadline,
                 slot.id,
               );
             else
               run(
-                'INSERT INTO slots (id,task_id,name,capacity,hours) VALUES (?,?,?,?,?)',
+                'INSERT INTO slots (id,task_id,name,capacity,hours,stage_deadline) VALUES (?,?,?,?,?,?)',
                 id(),
                 task.id,
                 slot.name,
                 slot.capacity,
                 slot.hours,
+                slot.stageDeadline,
               );
           });
           removedSlots.forEach((slot) =>

@@ -157,7 +157,7 @@ test('version 8 migration preserves existing records and creates account credent
     db.exec('DROP TABLE assistant_browser_settings; PRAGMA user_version=8');
     db.close();
     db = openStore(path);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 12);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 15);
     assert.deepEqual(db.prepare('SELECT * FROM users ORDER BY id').all(), users);
     assert.deepEqual(db.prepare('SELECT * FROM tasks ORDER BY id').all(), tasks);
     assert.equal(
@@ -203,7 +203,7 @@ test('version 9 preferences migrate to unlimited without losing saved choices', 
       PRAGMA user_version=9;`);
     db.close();
     db = openStore(path);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 12);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 15);
     assert.deepEqual(
       { ...db.prepare('SELECT * FROM assistant_preferences').get() },
       {

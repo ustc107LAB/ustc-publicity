@@ -1,9 +1,55 @@
-export function createTaskQueryRoutes({ domain, deadlineReminders }) {
-  return async function taskQueries({ path, method, user }) {
+import { fail } from '../validation.mjs';
+
+export function createTaskQueryRoutes({ domain, all, deadlineReminders }) {
+  return async function taskQueries({ path, method, user, requestUrl }) {
     if (path === '/api/reviews' && method === 'GET') return domain.reviewQueue(user);
     if (path === '/api/tasks' && method === 'GET') {
       deadlineReminders.enqueue(user.id);
       return domain.taskSummaries(user);
+    }
+    if (path === '/api/tasks/week' && method === 'GET') {
+      const start = requestUrl.searchParams.get('start') || '';
+      const monday = new Date(start + 'T00:00:00Z');
+      if (
+        !/^20\d{2}-\d{2}-\d{2}$/.test(start) ||
+        !Number.isFinite(monday.getTime()) ||
+        monday.toISOString().slice(0, 10) !== start ||
+        monday.getUTCDay() !== 1
+      )
+        fail(400, '请提供有效的周一日期');
+      const from = new Date(monday.getTime() - 8 * 3600000).toISOString();
+      const until = new Date(monday.getTime() + 7 * 86400000 - 8 * 3600000).toISOString();
+      const deadlines = all(
+        `SELECT t.id AS taskId,t.title,t.deadline AS dueAt,
+          EXISTS(SELECT 1 FROM claims c JOIN slots s ON s.id=c.slot_id WHERE s.task_id=t.id AND c.user_id=? AND c.status!='withdrawn') AS mine,
+          (t.created_by=?) AS owned
+         FROM tasks t WHERE t.status='active' AND t.deadline>=? AND t.deadline<?
+         ORDER BY t.deadline,t.id LIMIT 501`,
+        user.id,
+        user.id,
+        from,
+        until,
+      );
+      const stages = all(
+        `SELECT t.id AS taskId,t.title,s.id AS slotId,s.name AS slotName,s.stage_deadline AS dueAt,
+          EXISTS(SELECT 1 FROM claims c WHERE c.slot_id=s.id AND c.user_id=? AND c.status!='withdrawn') AS mine,
+          (t.created_by=?) AS owned
+         FROM slots s JOIN tasks t ON t.id=s.task_id
+         WHERE t.status='active' AND s.deleted_at IS NULL AND s.stage_deadline>=? AND s.stage_deadline<?
+         ORDER BY s.stage_deadline,s.id LIMIT 501`,
+        user.id,
+        user.id,
+        from,
+        until,
+      );
+      return {
+        start,
+        events: [
+          ...deadlines.slice(0, 500).map((event) => ({ ...event, kind: 'task' })),
+          ...stages.slice(0, 500).map((event) => ({ ...event, kind: 'stage' })),
+        ].sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.taskId.localeCompare(b.taskId)),
+        truncated: deadlines.length > 500 || stages.length > 500,
+      };
     }
     const taskMatch = path.match(/^\/api\/tasks\/([^/]+)$/);
     if (taskMatch && method === 'GET') return domain.taskDetail(taskMatch[1], user);

@@ -4,6 +4,7 @@ import { $, avatar, isMinister, isTaskManager } from '../ui.js';
 const icons = {
   all: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/>',
   mine: '<path d="M12 7v5l3.5 2M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/>',
+  week: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18M7 14h3M14 14h3M7 18h3"/>',
   materials:
     '<path d="M5 4.5h8.5a2.5 2.5 0 0 1 2.5 2.5v12H7a2 2 0 0 0-2 2V4.5ZM16 7h1.5A2.5 2.5 0 0 1 20 9.5V21a2 2 0 0 0-2-2h-2"/><path d="M8 9h5M8 12h5"/>',
   notifications: '<path d="M18 10a6 6 0 1 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 22h4"/>',
@@ -23,7 +24,9 @@ function shell() {
   const nav = [
     ['all', 'all', '任务大厅'],
     ['mine', 'mine', '我的工作'],
+    ['week', 'week', '周视图'],
     ['materials', 'materials', '工作资料'],
+    ['showcase', 'materials', '成果库'],
     ['notifications', 'notifications', '通知'],
     ...(isTaskManager(S.me) ? [['review', 'review', '成果审核']] : []),
     ...(isMinister(S.me) ? [['team', 'team', '成员与账号']] : []),

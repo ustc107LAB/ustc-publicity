@@ -68,6 +68,7 @@ export function createTaskDomain({ db, get, all, run }) {
       const list = submissionsByClaim.get(submission.claim_id) || [];
       list.push({
         ...submission,
+        checklist: JSON.parse(submission.checklist_json || '[]'),
         attachments: attachmentsBySubmission.get(submission.id) || [],
       });
       submissionsByClaim.set(submission.claim_id, list);
@@ -95,8 +96,24 @@ export function createTaskDomain({ db, get, all, run }) {
       taskManageableByUser ? 1 : 0,
       user.id,
     );
+    const comments = all(
+      `SELECT tc.id,tc.submission_id AS submissionId,tc.user_id AS userId,tc.content,tc.created_at AS createdAt,
+       u.name,u.nickname,s.version,sl.name AS slotName
+       FROM task_comments tc JOIN users u ON u.id=tc.user_id
+       LEFT JOIN submissions s ON s.id=tc.submission_id
+       LEFT JOIN claims c ON c.id=s.claim_id
+       LEFT JOIN slots sl ON sl.id=c.slot_id
+       LEFT JOIN reviews r ON r.submission_id=s.id
+       WHERE tc.task_id=? AND (tc.submission_id IS NULL OR ?=1 OR c.user_id=? OR r.decision='approved')
+       ORDER BY tc.created_at DESC,tc.id DESC LIMIT 100`,
+      taskId,
+      taskManageableByUser ? 1 : 0,
+      user.id,
+    ).reverse();
     return {
       ...task,
+      checklist: JSON.parse(task.checklist_json || '[]'),
+      comments,
       materials: all(
         'SELECT m.id,m.title,m.category,m.audience FROM task_materials tm JOIN work_materials m ON m.id=tm.material_id WHERE tm.task_id=? ORDER BY m.pinned DESC,m.title',
         taskId,
@@ -199,7 +216,7 @@ export function createTaskDomain({ db, get, all, run }) {
   const reviewQueue = (user) => {
     const items = all(
       `SELECT t.id AS taskId,t.title AS taskTitle,t.deadline,s.name AS slotName,c.id AS claimId,
-      u.name,u.nickname,x.id AS submissionId,x.version,x.note,x.link,x.hours,x.created_at AS submittedAt,
+      u.name,u.nickname,x.id AS submissionId,x.version,x.note,x.link,x.hours,x.change_summary AS changeSummary,x.created_at AS submittedAt,
       (SELECT r.note FROM reviews r JOIN submissions old ON old.id=r.submission_id WHERE old.claim_id=c.id AND old.version<x.version AND r.decision='revision' ORDER BY old.version DESC LIMIT 1) AS previousNote
       FROM claims c JOIN slots s ON s.id=c.slot_id JOIN tasks t ON t.id=s.task_id JOIN users u ON u.id=c.user_id
       JOIN submissions x ON x.claim_id=c.id AND x.version=(SELECT MAX(version) FROM submissions WHERE claim_id=c.id)

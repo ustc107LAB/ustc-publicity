@@ -7,11 +7,13 @@ import { requireMinister } from './permissions.mjs';
 import { createHttpServer } from './http-server.mjs';
 import { createAccountRoutes } from './routes/accounts.mjs';
 import { createTaskRoutes } from './routes/tasks.mjs';
+import { createShowcaseRoutes } from './routes/showcase.mjs';
 import { createReportRoutes } from './routes/reports.mjs';
 import { createStatisticsRoutes } from './routes/statistics.mjs';
 import { createDownloadRoutes } from './routes/downloads.mjs';
 import { createBackupRoutes } from './routes/backups.mjs';
 import { createNotificationRoutes } from './routes/notifications.mjs';
+import { createDraftRoutes } from './routes/drafts.mjs';
 import { createWorkMaterialRoutes } from './routes/materials.mjs';
 import { createAssistantRoutes } from './routes/assistant.mjs';
 import { createObservability } from './observability.mjs';
@@ -111,9 +113,11 @@ export function createApp({
     createDownloadRoutes({ get, uploadDir }),
     createBackupRoutes({ requireMinister, backupService }),
     createNotificationRoutes(databaseContext),
+    createDraftRoutes(databaseContext),
     accounts.privateRoutes,
     createWorkMaterialRoutes({ ...databaseContext, uploadDir, materialIndexJobs }),
     createTaskRoutes({ ...databaseContext, uploadDir, deadlineReminders }),
+    createShowcaseRoutes(databaseContext),
     createStatisticsRoutes({ all, requireMinister }),
     createReportRoutes({ all, requireMinister }),
   ];

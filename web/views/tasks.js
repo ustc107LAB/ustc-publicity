@@ -35,6 +35,11 @@ function taskCard(t) {
   return `<article class="card task-card${available ? ' task-card-available' : ''}"><div class="task-card-top">${badge(lifecycle(t))}<span class="card-deadline ${t.overdue ? 'late-text' : ''}">${deadlineHint(t)}</span></div><div class="task-card-copy"><h3>${esc(t.title)}</h3><p class="card-description">${esc(t.description)}</p></div>${available ? `<div class="availability-callout"><span>可立即认领</span><strong>还剩 ${t.capacity - t.filled} 个名额</strong></div>` : !t.complete ? `<p class="small">${t.overdue ? '已截止认领' : '岗位已满'}</p>` : ''}<div class="tags task-tags">${t.slots.map((slot) => `<span class="tag">${esc(slot.name)} <b>${slot.filled}/${slot.capacity}</b></span>`).join('')}${t.reviewPending ? `<span class="badge review">${t.reviewPending} 份待审核</span>` : ''}</div>${mine ? `<div class="mine-summary"><span>我的进度：${[...new Set(t.mine.map((c) => personalLabels[c.status]))].join(' / ')}</span><span>已填报工作时长：<strong>${t.mineHours || 0} 小时</strong></span></div>` : ''}<footer class="task-bottom"><span class="small">已认领 ${t.filled} / ${t.capacity} 人次</span><button class="${mine || available ? 'primary' : ''}" data-action="task" data-id="${t.id}" ${mine && next?.id ? `data-claim="${next.id}"` : ''}>${action}</button></footer></article>`;
 }
 export function renderCards() {
+  const key = JSON.stringify([S.view, S.filter, S.query.trim().toLowerCase()]);
+  if (key !== S.taskListKey) {
+    S.taskListKey = key;
+    S.taskVisibleCount = 24;
+  }
   const tasks = S.tasks
     .filter((t) => matchesTask(t, S.view, S.filter, S.query))
     .sort(
@@ -42,10 +47,17 @@ export function renderCards() {
         Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0) ||
         Date.parse(a.deadline) - Date.parse(b.deadline),
     );
+  const visible = tasks.slice(0, S.taskVisibleCount);
   $('#cards').innerHTML = tasks.length
-    ? tasks.map(taskCard).join('')
+    ? visible.map(taskCard).join('') +
+      (visible.length < tasks.length
+        ? `<button class="task-more" data-action="tasks-more">再加载 ${Math.min(24, tasks.length - visible.length)} 个任务</button>`
+        : '')
     : '<div class="empty">暂无符合条件的任务<p>可以调整筛选条件，或稍后再来看看。</p><button data-action="clear-task-filter">清除筛选</button></div>';
-  $('#result-count').textContent = tasks.length + ' 个任务';
+  $('#result-count').textContent =
+    visible.length < tasks.length
+      ? `已显示 ${visible.length} / ${tasks.length} 个任务`
+      : `${tasks.length} 个任务`;
 }
 export function renderList() {
   const mine = S.view === 'mine',

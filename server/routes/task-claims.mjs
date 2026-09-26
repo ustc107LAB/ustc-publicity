@@ -51,7 +51,22 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
       if (!['active', 'revision'].includes(claim.status)) fail(409, '当前状态不能提交，请刷新查看');
       const note = str(input.note, '完成说明', 4000, true),
         url = link(input.link),
-        hours = number(input.hours, '累计实际工时', 0.1, 200);
+        hours = number(input.hours, '累计实际工时', 0.1, 200),
+        changeSummary = str(input.changeSummary, '本次修改', 1000, true);
+      const required = JSON.parse(domain.taskExists(claim.task_id).checklist_json || '[]');
+      const confirmed =
+        input.checklistDone === undefined
+          ? []
+          : Array.isArray(input.checklistDone)
+            ? input.checklistDone
+            : [input.checklistDone];
+      if (
+        confirmed.some((item) => typeof item !== 'string') ||
+        new Set(confirmed).size !== confirmed.length ||
+        confirmed.length !== required.length ||
+        confirmed.some((item) => !required.includes(item))
+      )
+        fail(400, '请确认当前任务交付清单的每一项');
       const store = uploaded
         ? attachmentService.withUploadedAttachments
         : attachmentService.withStoredAttachments;
@@ -65,6 +80,11 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
             domain.requireActive(domain.taskExists(current.task_id));
             if (!['active', 'revision'].includes(current.status))
               fail(409, '当前状态不能提交，请刷新查看');
+            const currentChecklist = JSON.parse(
+              domain.taskExists(current.task_id).checklist_json || '[]',
+            );
+            if (JSON.stringify(currentChecklist) !== JSON.stringify(required))
+              fail(409, '任务交付清单已更新，请刷新后确认再提交');
             if (!note && !url && !attachments.length)
               fail(400, '请至少提交文字说明、作品链接或一个附件');
             const version = get(
@@ -72,7 +92,7 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
               current.id,
             ).n;
             run(
-              'INSERT INTO submissions (id,claim_id,version,note,link,hours,created_at) VALUES (?,?,?,?,?,?,?)',
+              'INSERT INTO submissions (id,claim_id,version,note,link,hours,created_at,checklist_json,change_summary) VALUES (?,?,?,?,?,?,?,?,?)',
               id(),
               current.id,
               version,
@@ -80,6 +100,8 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
               url,
               hours,
               now(),
+              JSON.stringify(required),
+              changeSummary,
             );
             const submissionId = get(
               'SELECT id FROM submissions WHERE claim_id=? AND version=?',

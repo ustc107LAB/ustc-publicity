@@ -3,6 +3,64 @@ import { esc } from './ui.js';
 const types = new Set(['create', 'edit', 'submit', 'material']);
 const memory = new Map();
 const prefix = 'publicity-draft:';
+const remoteQueues = new Map();
+const remoteTimers = new Map();
+const remoteSnapshots = new Map();
+function remoteKey(form) {
+  const source = form.querySelector('[name="sourceTaskId"]')?.value || '';
+  return `${form.dataset.form}:${form.dataset.id || source || 'new'}`;
+}
+function remoteUrl(key) {
+  return `/api/drafts?key=${encodeURIComponent(key)}`;
+}
+function queueRemote(key, method, content) {
+  const [owner, draft] = key.split('|');
+  const previous = remoteQueues.get(key) || Promise.resolve();
+  const pending = previous
+    .catch(() => {})
+    .then(async () => {
+      if (S.me?.id !== owner) return;
+      const response = await fetch(remoteUrl(draft), {
+        method,
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: method === 'PUT' ? { 'Content-Type': 'application/json' } : {},
+        body: method === 'PUT' ? JSON.stringify({ content }) : undefined,
+      });
+      if (!response.ok) throw Error('草稿同步失败');
+    });
+  remoteQueues.set(key, pending);
+  pending.then(
+    () => {
+      if (remoteQueues.get(key) === pending) remoteQueues.delete(key);
+    },
+    () => {
+      if (remoteQueues.get(key) === pending) remoteQueues.delete(key);
+    },
+  );
+  return pending;
+}
+function scheduleRemote(key, content, immediate = false, form) {
+  clearTimeout(remoteTimers.get(key));
+  remoteSnapshots.set(key, content);
+  const flush = () => {
+    remoteTimers.delete(key);
+    const latest = remoteSnapshots.get(key);
+    remoteSnapshots.delete(key);
+    queueRemote(key, latest ? 'PUT' : 'DELETE', latest)
+      .then(() => {
+        const status = form?._draftReady && form.querySelector('.draft-status');
+        if (status && JSON.stringify(snapshotForm(form)) === JSON.stringify(latest))
+          status.textContent = '草稿已同步到账号；附件需在重新打开后选择。';
+      })
+      .catch(() => {
+        const status = form?._draftReady && form.querySelector('.draft-status');
+        if (status) status.textContent = '草稿已保存在本机，账号同步失败；请检查网络。';
+      });
+  };
+  if (immediate) flush();
+  else remoteTimers.set(key, setTimeout(flush, 500));
+}
 function storageGet(key) {
   try {
     return sessionStorage.getItem(key) || memory.get(key);
@@ -49,66 +107,73 @@ export function snapshotForm(form) {
   );
   return { fields, slots, files };
 }
-export function saveDraft(form) {
+export function saveDraft(form, immediate = false) {
   if (!form?._draftKey || !form._draftReady) return;
   const snapshot = snapshotForm(form);
   const serialized = JSON.stringify(snapshot);
   form._dirty = serialized !== form._initialDraft;
+  form._draftTouched = true;
   if (form._dirty) storageSet(form._draftKey, JSON.stringify({ ...snapshot, savedAt: Date.now() }));
   else storageRemove(form._draftKey);
+  if (form._dirty || form._remoteLoaded)
+    scheduleRemote(form._remoteDraftKey, form._dirty ? snapshot : null, immediate, form);
   const status = form.querySelector('.draft-status');
   if (status)
     status.textContent = form._dirty
-      ? '草稿已保存在当前浏览器标签页；附件需在重新打开后选择。'
+      ? '草稿已保存在本机，正在同步到账号；附件需在重新打开后选择。'
       : '填写内容会自动保存为草稿。';
+}
+function restoreDraft(form, saved) {
+  form._restoredFields = saved.fields;
+  const picker = form.querySelector('.material-picker');
+  if (picker)
+    for (const id of saved.fields?.materialIds || []) {
+      if (![...picker.querySelectorAll('input')].some((input) => input.value === id)) {
+        const label = document.createElement('label');
+        label.className = 'check';
+        label.innerHTML = `<input type="checkbox" name="materialIds" value="${esc(id)}" checked>草稿关联资料（点击选择部门资料查看标题）`;
+        picker.append(label);
+      }
+    }
+  if (saved.slots?.length && form.querySelector('#slots')) {
+    form.querySelector('#slots').innerHTML = saved.slots
+      .map(
+        (slot) =>
+          `<div class="slot-form">${slot.slotId ? `<input type="hidden" name="slotId" value="${esc(slot.slotId)}">` : ''}<label>岗位名称<input name="slotName" maxlength="30" required value="${esc(slot.slotName)}"></label><label>所需人数<input name="capacity" type="number" min="1" max="20" required value="${esc(slot.capacity)}"></label><label>每人预计工时<input name="hours" type="number" min="0.5" max="100" step="0.5" required value="${esc(slot.hours)}"></label><label>阶段时间（可选，北京时间）<input name="stageDeadline" type="datetime-local" value="${esc(slot.stageDeadline || '')}"></label><button type="button" class="ghost" data-action="remove-slot">移除</button></div>`,
+      )
+      .join('');
+  }
+  for (const field of [...form.elements]) {
+    if (
+      !field.name ||
+      field.closest('.slot-form') ||
+      ['file', 'password', 'submit', 'button'].includes(field.type)
+    )
+      continue;
+    const values = saved.fields?.[field.name] || [];
+    if (['checkbox', 'radio'].includes(field.type)) field.checked = values.includes(field.value);
+    else if (values.length) field.value = values[0];
+  }
 }
 export function attachDraft(form) {
   if (!form?.querySelectorAll || !form.elements) return;
   const key = draftKey(form);
   if (!key) return;
   form._draftKey = key;
+  form._remoteDraftKey = `${S.me.id}|${remoteKey(form)}`;
   form._initialDraft = JSON.stringify(snapshotForm(form));
   let saved;
   try {
     saved = JSON.parse(storageGet(key) || 'null');
   } catch {}
-  if (saved?.savedAt && Date.now() - saved.savedAt < 7 * 86400000) {
-    form._restoredFields = saved.fields;
-    const picker = form.querySelector('.material-picker');
-    if (picker)
-      for (const id of saved.fields?.materialIds || []) {
-        if (![...picker.querySelectorAll('input')].some((input) => input.value === id)) {
-          const label = document.createElement('label');
-          label.className = 'check';
-          label.innerHTML = `<input type="checkbox" name="materialIds" value="${esc(id)}" checked>草稿关联资料（点击选择部门资料查看标题）`;
-          picker.append(label);
-        }
-      }
-    if (saved.slots?.length && form.querySelector('#slots')) {
-      form.querySelector('#slots').innerHTML = saved.slots
-        .map(
-          (slot) =>
-            `<div class="slot-form">${slot.slotId ? `<input type="hidden" name="slotId" value="${esc(slot.slotId)}">` : ''}<label>岗位名称<input name="slotName" maxlength="30" required value="${esc(slot.slotName)}"></label><label>所需人数<input name="capacity" type="number" min="1" max="20" required value="${esc(slot.capacity)}"></label><label>每人预计工时<input name="hours" type="number" min="0.5" max="100" step="0.5" required value="${esc(slot.hours)}"></label><button type="button" class="ghost" data-action="remove-slot">移除</button></div>`,
-        )
-        .join('');
-    }
-    for (const field of [...form.elements]) {
-      if (
-        !field.name ||
-        field.closest('.slot-form') ||
-        ['file', 'password', 'submit', 'button'].includes(field.type)
-      )
-        continue;
-      const values = saved.fields?.[field.name] || [];
-      if (['checkbox', 'radio'].includes(field.type)) field.checked = values.includes(field.value);
-      else if (values.length) field.value = values[0];
-    }
-  } else if (saved) {
+  if (saved?.savedAt && Date.now() - saved.savedAt < 7 * 86400000) restoreDraft(form, saved);
+  else if (saved) {
     storageRemove(key);
     saved = null;
   }
   form._draftReady = true;
   form._dirty = Boolean(saved);
+  form._remoteLoaded = false;
   const status = document.createElement('p');
   status.className = 'small draft-status';
   status.setAttribute('role', 'status');
@@ -116,9 +181,41 @@ export function attachDraft(form) {
     ? `已恢复草稿${saved.files?.length ? '；请重新选择附件：' + saved.files.join('、') : ''}。`
     : '填写内容会自动保存为草稿。';
   form.prepend(status);
+  const restoredSnapshot = JSON.stringify(snapshotForm(form));
+  const userId = S.me?.id;
+  fetch(remoteUrl(remoteKey(form)), { credentials: 'same-origin' })
+    .then(async (response) => {
+      if (!response.ok) throw Error('草稿读取失败');
+      return response.json();
+    })
+    .then((remote) => {
+      form._remoteLoaded = true;
+      if (!form._draftReady || S.me?.id !== userId || form._draftTouched) return;
+      if (JSON.stringify(snapshotForm(form)) !== restoredSnapshot) return;
+      const remoteTime = Date.parse(remote.updatedAt || '') || 0;
+      if (remote.content && remoteTime > (saved?.savedAt || 0)) {
+        restoreDraft(form, remote.content);
+        form._dirty = true;
+        status.textContent = `已从账号恢复草稿${remote.content.files?.length ? '；请重新选择附件：' + remote.content.files.join('、') : ''}。`;
+        storageSet(key, JSON.stringify({ ...remote.content, savedAt: remoteTime }));
+      } else if (saved && remoteTime < saved.savedAt) {
+        scheduleRemote(form._remoteDraftKey, {
+          fields: saved.fields,
+          slots: saved.slots,
+          files: saved.files,
+        });
+      }
+    })
+    .catch(() => {
+      if (!form._draftReady || form._draftTouched) return;
+      status.textContent = saved
+        ? '已恢复本机草稿；账号同步暂不可用，请保持此标签页。'
+        : '账号草稿暂不可用，填写内容仍会保存在本机标签页。';
+    });
 }
 export function clearDraft(form) {
   if (form?._draftKey) storageRemove(form._draftKey);
+  if (form?._remoteDraftKey) scheduleRemote(form._remoteDraftKey, null, true);
   if (form) {
     form._dirty = false;
     form._draftReady = false;
@@ -140,7 +237,7 @@ export function closeDialog({ force = false } = {}) {
       '操作正在进行。上传可点“取消上传”；保存完成前请稍候。';
     return false;
   }
-  saveDraft(form);
+  saveDraft(form, true);
   if (
     !force &&
     form?._dirty &&
@@ -149,12 +246,13 @@ export function closeDialog({ force = false } = {}) {
   )
     return false;
   dialog.close();
+  if (form) form._draftReady = false;
   return true;
 }
 export function preserveExpiredSession() {
   const dialog = document.querySelector('#dialog');
   const form = dialog?.querySelector?.('form');
-  saveDraft(form);
+  saveDraft(form, true);
   const sourceId = form?.querySelector('[name="sourceTaskId"]')?.value;
   S.resume = {
     sourceId,
@@ -178,7 +276,7 @@ export function registerDraftEvents() {
   });
   window.addEventListener('beforeunload', (event) => {
     const form = document.querySelector('#dialog')?.querySelector?.('form');
-    saveDraft(form);
+    saveDraft(form, true);
     if (form?._dirty || form?._controller) {
       event.preventDefault();
       event.returnValue = '';

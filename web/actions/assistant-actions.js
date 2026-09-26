@@ -33,7 +33,7 @@ export const isNearBottom = (element) =>
 
 function safeHash(value) {
   const hash = String(value || '');
-  return /^#(?:all|mine|materials|notifications|review|team|account|assistant|task\/[a-f0-9-]{36}(?:\/claim\/[a-f0-9-]{36})?(?:\/submission\/[a-f0-9-]{36})?|materials\/[a-f0-9-]{36})$/i.test(
+  return /^#(?:all|mine|week|materials|notifications|review|team|account|assistant|task\/[a-f0-9-]{36}(?:\/claim\/[a-f0-9-]{36})?(?:\/submission\/[a-f0-9-]{36})?|materials\/[a-f0-9-]{36})$/i.test(
     hash,
   )
     ? hash
@@ -54,12 +54,17 @@ function contextBeforeAssistant() {
 
 function suggestions() {
   if (entryContext?.taskId)
-    return ['这个任务还缺几人？', '我在这个任务中的进度是什么？', '这个任务什么时候截止？'];
+    return [
+      '这个任务还缺几人？',
+      '我在这个任务中的进度是什么？',
+      '请根据这个任务的要求，列出交付前自查清单。',
+      '请结合这个任务的退回意见，帮我核对修改是否完整。',
+    ];
   return [
     '我有哪些待办？',
+    '请帮我起草一份宣传任务说明，包含岗位分工、交付清单和时间节点；先问我缺少的活动信息。',
+    '我会附上一份稿件，请按部门工作资料检查事实、格式和交付要求。',
     '我过去做过哪些任务？累计工时多少？',
-    '按照工作资料帮我润色通知',
-    '为什么天空是蓝色的？',
   ];
 }
 

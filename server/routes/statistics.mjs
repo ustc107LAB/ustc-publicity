@@ -8,29 +8,28 @@ export function createStatisticsRoutes({ all, requireMinister }) {
         requestUrl?.searchParams.has('from') || requestUrl?.searchParams.has('to')
           ? exportRange(requestUrl.searchParams)
           : null;
-      return all(
-        'SELECT id,name,nickname,student_id AS studentId,position,status,role,access_role AS accessRole FROM users ORDER BY created_at',
-      ).map((u) => {
-        const claims = all(
-          `SELECT c.status,s.hours,(SELECT x.created_at FROM submissions x WHERE x.claim_id=c.id ORDER BY x.version DESC LIMIT 1) AS submittedAt,(SELECT x.hours FROM submissions x WHERE x.claim_id=c.id ORDER BY x.version DESC LIMIT 1) AS actual FROM claims c JOIN slots s ON s.id=c.slot_id WHERE c.user_id=? AND c.status!='withdrawn'`,
-          u.id,
-        );
-        const active = claims.filter((c) => c.status !== 'approved'),
-          completed = claims.filter(
-            (c) =>
-              c.status === 'approved' &&
-              (!range || (c.submittedAt >= range.start && c.submittedAt < range.end)),
-          );
-        return {
-          ...u,
-          period: range ? { from: range.from, to: range.to } : null,
-          active: active.length,
-          pending: active.filter((c) => c.status === 'submitted').length,
-          plannedHours: active.reduce((n, c) => n + c.hours, 0),
-          completed: completed.length,
-          actualHours: completed.reduce((n, c) => n + c.actual, 0),
-        };
-      });
+      const rows = all(
+        `SELECT u.id,u.name,u.nickname,u.student_id AS studentId,u.position,u.status,u.role,u.access_role AS accessRole,
+        COUNT(CASE WHEN c.status NOT IN ('approved','withdrawn') THEN 1 END) AS active,
+        COUNT(CASE WHEN c.status='submitted' THEN 1 END) AS pending,
+        COALESCE(SUM(CASE WHEN c.status NOT IN ('approved','withdrawn') THEN s.hours ELSE 0 END),0) AS plannedHours,
+        COUNT(CASE WHEN c.status='approved' AND (? IS NULL OR (x.created_at>=? AND x.created_at<?)) THEN 1 END) AS completed,
+        COALESCE(SUM(CASE WHEN c.status='approved' AND (? IS NULL OR (x.created_at>=? AND x.created_at<?)) THEN x.hours ELSE 0 END),0) AS actualHours
+        FROM users u LEFT JOIN claims c ON c.user_id=u.id AND c.status!='withdrawn'
+        LEFT JOIN slots s ON s.id=c.slot_id
+        LEFT JOIN submissions x ON x.claim_id=c.id AND x.version=(SELECT MAX(version) FROM submissions WHERE claim_id=c.id)
+        GROUP BY u.id ORDER BY u.created_at`,
+        range?.start || null,
+        range?.start || null,
+        range?.end || null,
+        range?.start || null,
+        range?.start || null,
+        range?.end || null,
+      );
+      return rows.map((row) => ({
+        ...row,
+        period: range ? { from: range.from, to: range.to } : null,
+      }));
     }
   };
 }

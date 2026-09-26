@@ -5,6 +5,9 @@ import { closeDialog } from './drafts.js';
 import { shell } from './views/shell.js';
 import { renderList } from './views/tasks.js';
 import { renderReviews } from './views/reviews.js';
+import { renderShowcase } from './views/showcase.js';
+import { currentWeekStart, renderWeek } from './views/week.js';
+import { showcasePath } from './actions/showcase-actions.js';
 import { renderTeam } from './views/team.js';
 import { renderAccount } from './views/account.js';
 import { renderDetail } from './views/detail.js';
@@ -50,6 +53,8 @@ export async function navigate() {
   S.view = [
     ...lists,
     'materials',
+    'showcase',
+    'week',
     'notifications',
     'team',
     'account',
@@ -58,7 +63,8 @@ export async function navigate() {
   ].includes(view)
     ? view
     : 'all';
-  if (S.view === 'task' && lists.includes(previousView)) S.listReturn = previousView;
+  if (S.view === 'task' && (lists.includes(previousView) || previousView === 'week'))
+    S.listReturn = previousView;
   if (lists.includes(S.view)) {
     const saved = S.nextListState?.view === S.view ? S.nextListState : S.listStates[S.view];
     S.filter = saved?.filter || '全部';
@@ -81,7 +87,16 @@ export async function navigate() {
         : api('/api/notifications/summary', 'GET', undefined, options).catch(() => null);
     let pageRequest = Promise.resolve(null);
     if (S.view === 'materials') pageRequest = api('/api/materials', 'GET', undefined, options);
-    else if (S.view === 'task' && id)
+    else if (S.view === 'showcase') pageRequest = api(showcasePath(), 'GET', undefined, options);
+    else if (S.view === 'week') {
+      S.weekStart ||= currentWeekStart();
+      pageRequest = api(
+        '/api/tasks/week?' + new URLSearchParams({ start: S.weekStart }),
+        'GET',
+        undefined,
+        options,
+      );
+    } else if (S.view === 'task' && id)
       pageRequest = api('/api/tasks/' + encodeURIComponent(id), 'GET', undefined, options);
     else if (S.view === 'review') pageRequest = api('/api/reviews', 'GET', undefined, options);
     else if (S.view === 'team') {
@@ -115,7 +130,15 @@ export async function navigate() {
     if (registrations) S.registrations = registrations;
     shell();
     if (S.view === 'notifications') renderNotifications();
-    else if (S.view === 'materials') {
+    else if (S.view === 'showcase') {
+      S.showcaseItems = pageData.items;
+      S.showcaseCursor = pageData.nextCursor;
+      renderShowcase();
+    } else if (S.view === 'week') {
+      S.weekEvents = pageData.events;
+      S.weekTruncated = pageData.truncated;
+      renderWeek();
+    } else if (S.view === 'materials') {
       S.materials = pageData;
       renderMaterials();
     } else if (S.view === 'task' && id) {

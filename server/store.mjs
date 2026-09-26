@@ -591,6 +591,82 @@ export function openStore(path) {
       db.exec('PRAGMA user_version = 12');
     });
   }
+  if (schemaVersion < 13) {
+    transaction(db, () => {
+      const columns = db
+        .prepare('PRAGMA table_info(tasks)')
+        .all()
+        .map((column) => column.name);
+      if (!columns.includes('revision'))
+        db.exec('ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+      if (!columns.includes('checklist_json'))
+        db.exec("ALTER TABLE tasks ADD COLUMN checklist_json TEXT NOT NULL DEFAULT '[]'");
+      if (
+        !db
+          .prepare('PRAGMA table_info(submissions)')
+          .all()
+          .some((column) => column.name === 'checklist_json')
+      )
+        db.exec("ALTER TABLE submissions ADD COLUMN checklist_json TEXT NOT NULL DEFAULT '[]'");
+      if (
+        !db
+          .prepare('PRAGMA table_info(submissions)')
+          .all()
+          .some((column) => column.name === 'change_summary')
+      )
+        db.exec("ALTER TABLE submissions ADD COLUMN change_summary TEXT NOT NULL DEFAULT ''");
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS task_comments (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          submission_id TEXT REFERENCES submissions(id) ON DELETE CASCADE,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          content TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id,created_at,id);
+        CREATE TABLE IF NOT EXISTS published_works (
+          submission_id TEXT PRIMARY KEY REFERENCES submissions(id) ON DELETE CASCADE,
+          channel TEXT NOT NULL,
+          url TEXT NOT NULL,
+          published_at TEXT,
+          note TEXT NOT NULL DEFAULT '',
+          featured INTEGER NOT NULL DEFAULT 0 CHECK(featured IN (0,1)),
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_published_works_date ON published_works(published_at);
+      `);
+      db.exec('PRAGMA user_version = 13');
+    });
+  }
+  if (schemaVersion < 14) {
+    transaction(db, () => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS account_drafts (
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          draft_key TEXT NOT NULL,
+          content_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (user_id, draft_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_account_drafts_updated ON account_drafts(updated_at);
+      `);
+      db.exec('PRAGMA user_version = 14');
+    });
+  }
+  if (schemaVersion < 15) {
+    transaction(db, () => {
+      if (
+        !db
+          .prepare('PRAGMA table_info(slots)')
+          .all()
+          .some((column) => column.name === 'stage_deadline')
+      )
+        db.exec('ALTER TABLE slots ADD COLUMN stage_deadline TEXT');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_slots_stage_deadline ON slots(stage_deadline)');
+      db.exec('PRAGMA user_version = 15');
+    });
+  }
   // Keep indexes that depend on migrated columns after every column migration.
   // Running this unconditionally also repairs a version-6 database if a prior
   // process stopped after changing the schema but before creating the index.

@@ -4,6 +4,7 @@ import { $, attachmentList, esc, fmt } from '../ui.js';
 function reviewItem(item) {
   const preview = `<details class="review-queue-preview"><summary>预览本次成果与修改要求</summary>
     ${item.previousNote ? `<p class="review-note">上次修改要求：${esc(item.previousNote)}</p>` : ''}
+    ${item.changeSummary ? `<p class="review-note">本次修改：${esc(item.changeSummary)}</p>` : ''}
     <p class="text">${esc(item.note || '未填写文字说明')}</p>
     ${item.link ? `<a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">打开作品链接 ↗</a>` : ''}
     ${attachmentList(item.attachments)}</details>`;
