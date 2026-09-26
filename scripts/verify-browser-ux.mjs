@@ -54,7 +54,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   let browser;
   try {
     browser = await chromium.launch({
-      channel: process.env.UX_BROWSER_CHANNEL || 'msedge',
+      ...(process.env.UX_BROWSER_CHANNEL === 'chromium'
+        ? {}
+        : { channel: process.env.UX_BROWSER_CHANNEL || 'msedge' }),
       headless: true,
     });
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
@@ -166,6 +168,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('#dialog [name="audience"]').fill('文案,摄影');
     await page.locator('#dialog [name="link"]').fill('https://example.com/rules');
     await page.locator('#dialog [name="pinned"]').check();
+    await page.locator('#dialog [type="submit"]').scrollIntoViewIfNeeded();
     await page.locator('#dialog [type="submit"]').click();
     await page.locator('.material-card').waitFor();
     await page.locator('#material-search').fill('writing');
@@ -341,6 +344,15 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('#assistant-latest').click();
     await page.locator('.copy-answer').waitFor();
     await page.locator('.copy-answer').click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('#dialog')?.open ||
+        document.querySelector('#toast')?.textContent === '回答已复制',
+    );
+    if (await page.locator('#dialog').evaluate((dialog) => dialog.open)) {
+      assert.match(await page.locator('#dialog').textContent(), /当前浏览器限制自动复制/);
+      await page.locator('#dialog [data-action="close"]').first().click();
+    }
     await page.locator('[data-action="assistant-back"]').click();
     await page.locator('[data-action="nav"][data-view="all"]').first().click();
     await page.locator('#search').fill('不存在的任务 visual-empty');

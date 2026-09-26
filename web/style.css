@@ -1654,9 +1654,13 @@ dialog.dialog-assistant-settings > form {
   overscroll-behavior: contain;
 }
 dialog form > .actions {
+  position: sticky;
+  bottom: -30px;
   justify-content: flex-end;
   border-top: 1px solid var(--line);
   padding-top: 16px;
+  background: var(--surface);
+  z-index: 2;
 }
 input[type='file'] {
   background: var(--surface);

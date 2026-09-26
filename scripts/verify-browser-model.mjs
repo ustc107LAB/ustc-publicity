@@ -32,7 +32,9 @@ try {
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   browser = await chromium.launch({
-    channel: process.env.UX_BROWSER_CHANNEL || 'msedge',
+    ...(process.env.UX_BROWSER_CHANNEL === 'chromium'
+      ? {}
+      : { channel: process.env.UX_BROWSER_CHANNEL || 'msedge' }),
     headless: true,
   });
   const page = await browser.newPage();
