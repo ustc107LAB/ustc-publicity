@@ -2,14 +2,17 @@ import { preserveExpiredSession } from './drafts.js';
 import { S } from './state.js';
 import { renderAuth } from './views/auth.js';
 export async function api(path, method = 'GET', data, options = {}) {
-  const { signal, onUploadProgress } = options;
+  const { signal, onUploadProgress, idempotencyKey } = options;
   const formData = typeof FormData !== 'undefined' && data instanceof FormData;
   if (formData && typeof XMLHttpRequest !== 'undefined' && onUploadProgress)
     return xhrApi(path, method, data, options);
   const r = await fetch(path, {
     method,
     credentials: 'same-origin',
-    headers: formData ? {} : { 'Content-Type': 'application/json' },
+    headers: {
+      ...(formData ? {} : { 'Content-Type': 'application/json' }),
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+    },
     body: data === undefined ? undefined : formData ? data : JSON.stringify(data),
     signal,
   });
@@ -30,10 +33,11 @@ export async function api(path, method = 'GET', data, options = {}) {
   return b;
 }
 
-function xhrApi(path, method, data, { signal, onUploadProgress }) {
+function xhrApi(path, method, data, { signal, onUploadProgress, idempotencyKey }) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(method, path);
+    if (idempotencyKey) xhr.setRequestHeader('Idempotency-Key', idempotencyKey);
     xhr.withCredentials = true;
     xhr.responseType = 'text';
     xhr.upload.addEventListener('progress', (event) => {

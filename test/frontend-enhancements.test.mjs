@@ -223,7 +223,7 @@ test('发布任务时浏览器把岗位和附件组成 multipart 请求', async 
   assert.equal(result.result.id, 'new-task');
   assert.equal(captured.path, '/api/tasks');
   assert.equal(captured.options.method, 'POST');
-  assert.deepEqual(captured.options.headers, {});
+  assert.match(captured.options.headers['Idempotency-Key'], /^[a-f0-9-]{36}$/);
   assert(captured.options.body instanceof FormData);
   assert.equal(captured.options.body.get('sourceTaskId'), sourceTaskId);
   assert.equal(captured.options.body.get('reuseAttachments'), attachmentId);

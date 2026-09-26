@@ -1,8 +1,19 @@
 import { fail } from '../validation.mjs';
+import { taskPage } from '../tasks/list-page.mjs';
+import { taskDashboard } from '../tasks/dashboard.mjs';
 
 export function createTaskQueryRoutes({ domain, all, deadlineReminders }) {
   return async function taskQueries({ path, method, user, requestUrl }) {
     if (path === '/api/reviews' && method === 'GET') return domain.reviewQueue(user);
+    if (path === '/api/tasks/dashboard' && method === 'GET') return taskDashboard(domain, user);
+    if (path === '/api/tasks/page' && method === 'GET') {
+      const page = taskPage(all, user, requestUrl.searchParams);
+      return {
+        items: domain.taskSummaries(user, page.ids),
+        total: page.total,
+        nextCursor: page.nextCursor,
+      };
+    }
     if (path === '/api/tasks' && method === 'GET') {
       deadlineReminders.enqueue(user.id);
       return domain.taskSummaries(user);

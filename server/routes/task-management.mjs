@@ -13,6 +13,7 @@ import {
   requireTaskOwnerOrMinister,
 } from '../permissions.mjs';
 import { notify } from '../notifications.mjs';
+import { remember, replay, requestKey } from '../idempotency.mjs';
 
 const resourceId = /^[a-f0-9-]{36}$/;
 
@@ -166,9 +167,14 @@ export function createTaskManagementRoutes({
   return async function taskManagement({ req, path, method, user }) {
     if (path === '/api/tasks' && method === 'POST') {
       requireTaskManager(user);
+      const key = requestKey(req);
+      const saved = replay(get, user.id, 'task-create', key);
+      if (saved) return saved;
       const { input, uploaded } = await readTaskInput(req);
       return await storeAttachments(uploaded, input.attachments, user, (appended) =>
         transaction(db, () => {
+          const prior = replay(get, user.id, 'task-create', key);
+          if (prior) return prior;
           if (input.removeAttachments.length) fail(400, '新任务不能移除附件');
           let reused = [];
           if (input.sourceTaskId) {
@@ -197,6 +203,12 @@ export function createTaskManagementRoutes({
             'active',
             JSON.stringify(input.checklist || []),
           );
+          run(
+            'UPDATE tasks SET original_creator_id=?,original_creator_name=? WHERE id=?',
+            user.id,
+            user.nickname || user.name,
+            taskId,
+          );
           saveMaterials(taskId, input.materialIds || []);
           input.slots.forEach((slot) =>
             run(
@@ -221,7 +233,7 @@ export function createTaskManagementRoutes({
                 ? ` · 附 ${reused.length + appended.length} 个文件`
                 : ''),
           );
-          return { id: taskId };
+          return remember(run, user.id, 'task-create', key, { id: taskId });
         }),
       );
     }
@@ -356,6 +368,9 @@ export function createTaskManagementRoutes({
           });
           removedSlots.forEach((slot) =>
             run('UPDATE slots SET deleted_at=? WHERE id=?', now(), slot.id),
+          );
+          removedSlots.forEach((slot) =>
+            run('UPDATE slots SET depends_on_slot_id=NULL WHERE depends_on_slot_id=?', slot.id),
           );
           input.removeAttachments.forEach((attachmentId) =>
             run(

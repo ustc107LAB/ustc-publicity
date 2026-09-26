@@ -73,15 +73,41 @@ export function createTaskDomain({ db, get, all, run }) {
       });
       submissionsByClaim.set(submission.claim_id, list);
     }
+    const slotsById = new Map(slots.map((slot) => [slot.id, slot]));
+    const approvedBySlot = new Map();
+    for (const claim of claims) {
+      if (claim.status !== 'approved') continue;
+      const count = approvedBySlot.get(claim.slot_id) || 0;
+      approvedBySlot.set(claim.slot_id, count + 1);
+    }
     const detailSlots = slots.map((slot) => {
       const slotClaims = claims.filter((claim) => claim.slot_id === slot.id);
+      const predecessor = slotsById.get(slot.depends_on_slot_id);
+      const handoffReady = predecessor
+        ? (approvedBySlot.get(predecessor.id) || 0) >= predecessor.capacity
+        : true;
+      const handoffSubmission =
+        handoffReady && predecessor
+          ? submissions.find(
+              (submission) =>
+                submission.decision === 'approved' &&
+                claims.some(
+                  (claim) => claim.id === submission.claim_id && claim.slot_id === predecessor.id,
+                ),
+            )
+          : null;
       return {
         ...slot,
+        predecessorName: predecessor?.name || null,
+        handoffReady,
+        handoffSubmissionId: handoffSubmission?.id || null,
         filled: slotClaims.filter((claim) => claim.status !== 'withdrawn').length,
         claims: slotClaims.map((claim) => {
           const claimSubmissions = submissionsByClaim.get(claim.id) || [];
           return {
             ...claim,
+            blocker_reason:
+              taskManageableByUser || claim.user_id === user.id ? claim.blocker_reason : '',
             submissions:
               taskManageableByUser || claim.user_id === user.id
                 ? claimSubmissions
@@ -112,6 +138,10 @@ export function createTaskDomain({ db, get, all, run }) {
     ).reverse();
     return {
       ...task,
+      currentOwnerName: (() => {
+        const owner = get('SELECT name,nickname FROM users WHERE id=?', task.created_by);
+        return owner?.nickname || owner?.name || '';
+      })(),
       checklist: JSON.parse(task.checklist_json || '[]'),
       comments,
       materials: all(
@@ -124,16 +154,23 @@ export function createTaskDomain({ db, get, all, run }) {
       events,
     };
   };
-  const taskSummaries = (user) => {
-    const tasks = all('SELECT * FROM tasks ORDER BY created_at DESC,rowid DESC');
+  const taskSummaries = (user, ids = null) => {
+    if (ids && !ids.length) return [];
+    const selected = ids ? ` WHERE id IN (${ids.map(() => '?').join(',')})` : '';
+    const tasks = all(
+      `SELECT * FROM tasks${selected} ORDER BY created_at DESC,rowid DESC`,
+      ...(ids || []),
+    );
     if (!tasks.length) return [];
     // Fetch slots and claims for every task at once; grouping in memory replaces
     // two queries per task with two queries per request.
     const slots = all(
-      `SELECT s.*, (SELECT COUNT(*) FROM claims c WHERE c.slot_id=s.id AND c.status!='withdrawn') AS filled FROM slots s WHERE s.deleted_at IS NULL ORDER BY s.rowid`,
+      `SELECT s.*, (SELECT COUNT(*) FROM claims c WHERE c.slot_id=s.id AND c.status!='withdrawn') AS filled FROM slots s WHERE s.deleted_at IS NULL${ids ? ` AND s.task_id IN (${ids.map(() => '?').join(',')})` : ''} ORDER BY s.rowid`,
+      ...(ids || []),
     );
     const claims = all(
-      `SELECT c.*,(SELECT x.hours FROM submissions x WHERE x.claim_id=c.id ORDER BY x.version DESC LIMIT 1) AS actual_hours FROM claims c JOIN slots s ON s.id=c.slot_id WHERE s.deleted_at IS NULL ORDER BY c.rowid`,
+      `SELECT c.*,(SELECT x.hours FROM submissions x WHERE x.claim_id=c.id ORDER BY x.version DESC LIMIT 1) AS actual_hours FROM claims c JOIN slots s ON s.id=c.slot_id WHERE s.deleted_at IS NULL${ids ? ` AND s.task_id IN (${ids.map(() => '?').join(',')})` : ''} ORDER BY c.rowid`,
+      ...(ids || []),
     );
     const slotsByTask = new Map(),
       claimsBySlot = new Map();
@@ -217,6 +254,9 @@ export function createTaskDomain({ db, get, all, run }) {
     const items = all(
       `SELECT t.id AS taskId,t.title AS taskTitle,t.deadline,s.name AS slotName,c.id AS claimId,
       u.name,u.nickname,x.id AS submissionId,x.version,x.note,x.link,x.hours,x.change_summary AS changeSummary,x.created_at AS submittedAt,
+      (SELECT old.id FROM submissions old WHERE old.claim_id=c.id AND old.version=x.version-1) AS previousSubmissionId,
+      (SELECT old.note FROM submissions old WHERE old.claim_id=c.id AND old.version=x.version-1) AS previousText,
+      (SELECT old.link FROM submissions old WHERE old.claim_id=c.id AND old.version=x.version-1) AS previousLink,
       (SELECT r.note FROM reviews r JOIN submissions old ON old.id=r.submission_id WHERE old.claim_id=c.id AND old.version<x.version AND r.decision='revision' ORDER BY old.version DESC LIMIT 1) AS previousNote
       FROM claims c JOIN slots s ON s.id=c.slot_id JOIN tasks t ON t.id=s.task_id JOIN users u ON u.id=c.user_id
       JOIN submissions x ON x.claim_id=c.id AND x.version=(SELECT MAX(version) FROM submissions WHERE claim_id=c.id)
@@ -234,9 +274,16 @@ export function createTaskDomain({ db, get, all, run }) {
       user.access_role,
       user.id,
     );
+    const bySubmission = new Map();
+    for (const attachment of attachments) {
+      if (!bySubmission.has(attachment.submission_id))
+        bySubmission.set(attachment.submission_id, []);
+      bySubmission.get(attachment.submission_id).push(attachment);
+    }
     return items.map((item) => ({
       ...item,
-      attachments: attachments.filter((a) => a.submission_id === item.submissionId),
+      attachments: bySubmission.get(item.submissionId) || [],
+      previousAttachments: bySubmission.get(item.previousSubmissionId) || [],
     }));
   };
   return {

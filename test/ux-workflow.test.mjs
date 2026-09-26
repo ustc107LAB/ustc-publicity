@@ -288,9 +288,14 @@ test('version 7 upgrade retains existing accounts, task records, materials and n
     );
     db.close();
     const upgraded = openStore(path);
-    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 15);
+    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 21);
     assert.deepEqual(upgraded.prepare('SELECT * FROM users ORDER BY id').all(), users);
-    assert.deepEqual(upgraded.prepare('SELECT * FROM tasks ORDER BY id').all(), tasks);
+    const upgradedTasks = upgraded.prepare('SELECT * FROM tasks ORDER BY id').all();
+    assert.deepEqual(
+      upgradedTasks.map(({ original_creator_id, original_creator_name, ...rest }) => rest),
+      tasks.map(({ original_creator_id, original_creator_name, ...rest }) => rest),
+    );
+    assert.ok(upgradedTasks.every((task) => task.original_creator_id === task.created_by));
     assert.equal(
       upgraded.prepare('SELECT pinned FROM work_materials WHERE id=?').get(materialId).pinned,
       0,

@@ -117,7 +117,7 @@ export function createApp({
     accounts.privateRoutes,
     createWorkMaterialRoutes({ ...databaseContext, uploadDir, materialIndexJobs }),
     createTaskRoutes({ ...databaseContext, uploadDir, deadlineReminders }),
-    createShowcaseRoutes(databaseContext),
+    createShowcaseRoutes({ ...databaseContext, materialIndexJobs }),
     createStatisticsRoutes({ all, requireMinister }),
     createReportRoutes({ all, requireMinister }),
   ];

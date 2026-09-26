@@ -279,6 +279,8 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#dialog').innerHTML, /若浏览器限制自动复制/);
   assert.match(nodes.get('#cards').innerHTML, /data-action="task"/);
   assert.match(nodes.get('#cards').innerHTML, /查看并认领/);
+  const seedTask = S.tasks[0];
+  const taskId = seedTask.id;
   for (const [route, text] of [
     ['#team', '待审核注册'],
     ['#account', '个人信息'],
@@ -292,7 +294,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     assert.equal(nodes.get('#dialog').open, false);
     assert.match(nodes.get('#main').innerHTML, new RegExp(text));
   }
-  location.hash = '#task/' + S.tasks[0].id;
+  location.hash = '#task/' + taskId;
   await navigate();
   assert.match(nodes.get('#main').innerHTML, /工作要求/);
   assert.match(nodes.get('#main').innerHTML, /工作记录/);
@@ -339,9 +341,10 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   S.view = 'all';
   S.tasks = [
     {
-      ...S.tasks[0],
+      ...seedTask,
       id: 'available-task',
       title: '可认领任务',
+      created_at: '2026-01-01T08:00:00.000Z',
       status: '待认领',
       taskStatus: 'active',
       filled: 0,
@@ -349,7 +352,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
       slots: [{ name: '文案', filled: 0, capacity: 1 }],
     },
     {
-      ...S.tasks[0],
+      ...seedTask,
       id: 'new-task',
       title: '最新发布任务',
       created_at: '2026-02-01T08:00:00.000Z',
@@ -360,7 +363,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
       slots: [{ name: '摄影', filled: 1, capacity: 1 }],
     },
     {
-      ...S.tasks[0],
+      ...seedTask,
       id: 'withdrawn-task',
       title: '已撤回任务',
       status: '已撤回',
@@ -370,6 +373,7 @@ test('browser entry initializes and navigates all views through the real HTTP AP
       slots: [{ name: '摄影', filled: 0, capacity: 1 }],
     },
   ];
+  S.taskPaging = false;
   renderList();
   assert.match(nodes.get('#main').innerHTML, /待认领任务<\/span><strong class="value">1<\/strong>/);
   assert.doesNotMatch(nodes.get('#cards').innerHTML, /已撤回任务/);

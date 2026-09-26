@@ -150,7 +150,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     const createdHash = await page.evaluate(() => location.hash);
     await page.locator('[data-action="nav"][data-view="all"]').first().click();
     await page.locator('#search').fill('Browser draft');
-    await page.locator('#cards [data-action="task"]').click();
+    await page
+      .locator('#cards .task-card')
+      .filter({ hasText: 'Browser draft title' })
+      .locator('[data-action="task"]')
+      .click();
     await page.locator('.back').click();
     assert.equal(await page.locator('#search').inputValue(), 'Browser draft');
     await page.locator('[data-action="nav"][data-view="materials"]').first().click();
@@ -166,9 +170,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('#material-audience').selectOption('摄影');
     assert.equal(await page.locator('.material-card').count(), 1);
     await page.evaluate((hash) => (location.hash = hash), createdHash);
-    await page
-      .locator('[data-action="edit-task"]')
-      .evaluate((el) => (el.closest('details').open = true));
+    await page.waitForFunction(
+      (hash) => location.hash === hash && document.querySelector('.task-requirements'),
+      createdHash,
+    );
+    await page.locator('.task-more summary').click();
     await page.locator('[data-action="edit-task"]').click();
     await page.locator('[data-action="choose-materials"]').click();
     await page.locator('[name="materialIds"]').check();
@@ -244,15 +250,25 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await staff.locator('[data-action="submit"]').first().click();
     assert.ok((await staff.locator('#dialog .review-note').textContent()).includes('事实来源'));
     await staff.locator('#dialog [name="note"]').fill('Revision submitted with sources');
+    await staff.locator('#dialog [name="changeSummary"]').fill('补充了事实来源和出处。');
     await staff.locator('#dialog [type="submit"]').click();
     await staff.waitForFunction(() => !document.querySelector('#dialog').open);
     await page.reload();
     await page.locator('[data-action="queue-review"]').click();
-    assert.ok((await page.locator('#dialog .notice').textContent()).includes('事实来源'));
+    assert.ok(
+      (await page.locator('#dialog .review-comparison').first().textContent()).includes('事实来源'),
+    );
     await page.locator('#dialog [type="submit"]').click();
-    await page.waitForFunction(() => !document.querySelector('#dialog').open);
+    await page
+      .waitForFunction(() => !document.querySelector('#dialog').open)
+      .catch(async (error) => {
+        throw new Error(
+          `${error.message}; review form: ${await page.locator('#dialog').innerText()}`,
+        );
+      });
     await staff.locator('.mobile-bottom-nav [data-view="mine"]').click();
     await staff.locator('[data-filter="已验收"]').click();
+    await staff.locator('#cards .task-card').first().waitFor();
     assert.equal(await staff.locator('#cards .task-card').count(), 1);
     await staff.locator('.mobile-bottom-nav [data-view="notifications"]').click();
     await staff.locator('#notification-type').selectOption('review');
@@ -284,7 +300,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await staff.locator('#dialog [type="submit"]').click();
     await staff.locator('[data-action="cancel-upload"]').waitFor({ state: 'visible' });
     await staff.locator('[data-action="cancel-upload"]').click();
-    await staff.locator('.form-error').filter({ hasText: '已停止传输' }).waitFor();
+    await staff.locator('.form-error').filter({ hasText: '传输已停止' }).waitFor();
     assert.equal(await staff.locator('#dialog [name="note"]').inputValue(), 'Cancel this upload');
     await cdp.send('Network.emulateNetworkConditions', {
       offline: false,
@@ -294,6 +310,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     });
     assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM submissions').get().n, before);
     await staff.close();
+    await page.evaluate((hash) => (location.hash = hash), createdHash);
+    await page.locator('[data-action="save-task-template"]').click();
+    await page.locator('#dialog [name="title"]').fill('浏览器验证模板');
+    await page.locator('#dialog [type="submit"]').click();
+    await page.waitForFunction(() => !document.querySelector('#dialog').open);
+    await page.locator('[data-action="nav"][data-view="team"]').first().click();
+    await page.locator('[data-action="semester-report"]').click();
+    await page.locator('#dialog [type="submit"]').click();
+    await page.locator('.semester-report').waitFor();
+    assert.ok((await page.locator('.semester-report').textContent()).includes('任务与交接清单'));
+    await page.locator('#dialog [data-action="close"]').first().click();
     // Streaming must respect reading history; the provider is a local stub, no model network calls.
     await page.locator('[data-action="assistant-open"]').first().click();
     await page.locator('#assistant-question').fill('请写一个简单的校园故事');
@@ -343,6 +370,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'personal-completion',
             'notification-deep-link',
             'throttled-upload-cancel',
+            'department-template-save',
+            'semester-report-preview',
             'assistant-reading-scroll-copy',
           ],
         },

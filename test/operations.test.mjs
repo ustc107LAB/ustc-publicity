@@ -110,3 +110,47 @@ test('后台截止提醒无需打开任务列表即可生成且保持去重', ()
     db.close();
   }
 });
+
+test('阶段提醒只发送给仍需交付的成员', () => {
+  const db = openStore(':memory:');
+  seedDemo(db);
+  const statements = createStatements(db);
+  const task = statements.get('SELECT id FROM tasks ORDER BY rowid LIMIT 1');
+  const slot = statements.get(
+    'SELECT id FROM slots WHERE task_id=? ORDER BY rowid LIMIT 1',
+    task.id,
+  );
+  const due = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+  statements.run('UPDATE tasks SET deadline=? WHERE id=?', due, task.id);
+  statements.run('UPDATE slots SET stage_deadline=? WHERE id=?', due, slot.id);
+  const claimId = id();
+  statements.run(
+    'INSERT INTO claims (id,slot_id,user_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+    claimId,
+    slot.id,
+    'member-b',
+    'submitted',
+    now(),
+    now(),
+  );
+  const reminders = createDeadlineReminderService({ ...statements, intervalMs: 60000 });
+  try {
+    assert.equal(reminders.enqueue('member-b'), 0);
+    assert.equal(
+      statements.get(
+        "SELECT COUNT(*) AS n FROM notifications WHERE user_id='member-b' AND type='deadline'",
+      ).n,
+      0,
+    );
+    statements.run("UPDATE claims SET status='revision' WHERE id=?", claimId);
+    assert.equal(reminders.enqueue('member-b'), 2);
+    assert.equal(reminders.enqueue('member-b'), 0);
+    const titles = statements
+      .all("SELECT title FROM notifications WHERE user_id='member-b' AND type='deadline'")
+      .map((row) => row.title);
+    assert.deepEqual(titles.sort(), ['任务即将截止', '岗位阶段目标即将到期'].sort());
+  } finally {
+    reminders.close();
+    db.close();
+  }
+});

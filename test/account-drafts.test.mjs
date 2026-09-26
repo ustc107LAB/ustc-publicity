@@ -52,13 +52,26 @@ test('drafts survive a restart, remain private, and can be cleared', async (t) =
     (await f.request(path, a, 'PUT', { content: { ...content, files: [12] } })).status,
     400,
   );
-  assert.equal((await f.request(path, a, 'PUT', { content })).status, 200);
+  const first = await f.request(path, a, 'PUT', { content, expectedRevision: 0 });
+  assert.equal(first.status, 200);
+  assert.equal(first.data.revision, 1);
+  assert.equal(
+    (await f.request(path, a, 'PUT', { content: { ...content, files: [] }, expectedRevision: 0 }))
+      .status,
+    409,
+  );
+  assert.equal((await f.request(path, a)).data.revision, 1);
+  assert.equal(
+    (await f.request(path, a, 'PUT', { content, expectedRevision: 1 })).data.revision,
+    2,
+  );
   assert.equal((await f.request(path, b)).data.content, null);
   await f.stop();
   f = await start();
   const a2 = await f.login('minister');
   assert.deepEqual((await f.request(path, a2)).data.content, content);
-  assert.equal((await f.request(path, a2, 'DELETE')).status, 200);
+  assert.equal((await f.request(path + '&revision=1', a2, 'DELETE')).status, 409);
+  assert.equal((await f.request(path + '&revision=2', a2, 'DELETE')).status, 200);
   assert.equal((await f.request(path, a2)).data.content, null);
   await f.stop();
 });

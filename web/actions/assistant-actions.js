@@ -10,6 +10,8 @@ import { S } from '../state.js';
 import { $, avatar, esc, fmt, notify } from '../ui.js';
 import { formEnd, modal } from './shared.js';
 import { settingsForm } from '../views/assistant-settings.js';
+import { draftTaskFromAssistant } from './task-actions.js';
+import { isTaskManager } from '../ui.js';
 
 let conversations = [];
 let activeConversation = null;
@@ -58,12 +60,14 @@ function suggestions() {
       '这个任务还缺几人？',
       '我在这个任务中的进度是什么？',
       '请根据这个任务的要求，列出交付前自查清单。',
-      '请结合这个任务的退回意见，帮我核对修改是否完整。',
+      '请对照当前任务交付清单和关联资料，检查我附上的稿件：逐项列问题、依据和修改建议，无法核实的内容请标明。',
+      '请对照最新退回意见与我附上的修订稿，逐项列出已解决和仍需修改的地方。',
     ];
   return [
     '我有哪些待办？',
-    '请帮我起草一份宣传任务说明，包含岗位分工、交付清单和时间节点；先问我缺少的活动信息。',
+    '我会提供活动通知。请据此起草宣传任务，缺失信息标为待确认；最后用 ```json 代码块给出 title、description、deadline（北京时间 YYYY-MM-DDTHH:mm）、slots（name、capacity、hours、可选 stageDeadline）和 checklist，供我人工核对后填入表单。',
     '我会附上一份稿件，请按部门工作资料检查事实、格式和交付要求。',
+    '请根据我本周已验收的工作记录起草周报，逐项标明来源；查不到的数据请明确说明。',
     '我过去做过哪些任务？累计工时多少？',
   ];
 }
@@ -127,7 +131,7 @@ function messageMarkup(message) {
     message.role === 'assistant' && message.id
       ? `<div class="assistant-feedback"><span>这个回答有帮助吗？</span><button type="button" class="${message.feedback?.rating === 'up' ? 'active' : ''}" data-action="assistant-feedback-up" data-id="${message.id}" aria-label="有帮助">👍</button><button type="button" class="${message.feedback?.rating === 'down' ? 'active' : ''}" data-action="assistant-feedback-down" data-id="${message.id}" aria-label="没帮助">👎</button></div>`
       : '';
-  return `<div class="assistant-message assistant-message-${message.role}">${messageAvatar(message.role)}<div class="assistant-message-body"><span class="assistant-message-author">${message.role === 'assistant' ? '小宣' : '我'}</span><p>${esc(message.content).replace(/\n/g, '<br>')}</p>${attachmentMarkup}${message.role === 'assistant' ? `<button class="ghost copy-answer" type="button" data-action="assistant-copy" data-index="${messages.indexOf(message)}">复制回答</button>` + generalNote + evidence + links + followups + feedback : ''}</div></div>`;
+  return `<div class="assistant-message assistant-message-${message.role}">${messageAvatar(message.role)}<div class="assistant-message-body"><span class="assistant-message-author">${message.role === 'assistant' ? '小宣' : '我'}</span><p>${esc(message.content).replace(/\n/g, '<br>')}</p>${attachmentMarkup}${message.role === 'assistant' ? `<button class="ghost copy-answer" type="button" data-action="assistant-copy" data-index="${messages.indexOf(message)}">复制回答</button>${isTaskManager(S.me) ? `<button class="ghost" type="button" data-action="assistant-task-draft" data-index="${messages.indexOf(message)}">填入任务草稿</button>` : ''}` + generalNote + evidence + links + followups + feedback : ''}</div></div>`;
 }
 
 function selectedFileMarkup() {
@@ -314,6 +318,12 @@ export async function handleAssistantAction(action, button) {
       );
       document.querySelector('.copy-answer-text')?.select();
     }
+    return true;
+  }
+  if (action === 'assistant-task-draft') {
+    const message = messages[Number(button.dataset.index)];
+    if (!isTaskManager(S.me) || message?.role !== 'assistant') return true;
+    await draftTaskFromAssistant(message.content);
     return true;
   }
   if (action === 'assistant-latest') {

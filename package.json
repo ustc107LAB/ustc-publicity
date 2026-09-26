@@ -17,6 +17,7 @@
     "test:browser-model": "node scripts/verify-browser-model.mjs"
   },
   "devDependencies": {
+    "playwright": "^1.61.1",
     "prettier": "3.6.2"
   },
   "dependencies": {

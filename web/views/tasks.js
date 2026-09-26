@@ -47,33 +47,35 @@ export function renderCards() {
         Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0) ||
         Date.parse(a.deadline) - Date.parse(b.deadline),
     );
-  const visible = tasks.slice(0, S.taskVisibleCount);
+  const visible = S.taskPaging ? tasks : tasks.slice(0, S.taskVisibleCount);
+  const total = S.taskPaging ? S.taskTotal : tasks.length;
   $('#cards').innerHTML = tasks.length
     ? visible.map(taskCard).join('') +
-      (visible.length < tasks.length
-        ? `<button class="task-more" data-action="tasks-more">再加载 ${Math.min(24, tasks.length - visible.length)} 个任务</button>`
+      ((S.taskPaging ? S.taskNextCursor : visible.length < tasks.length)
+        ? `<button class="task-more" data-action="tasks-more">再加载 ${Math.min(24, total - visible.length)} 个任务</button>`
         : '')
     : '<div class="empty">暂无符合条件的任务<p>可以调整筛选条件，或稍后再来看看。</p><button data-action="clear-task-filter">清除筛选</button></div>';
   $('#result-count').textContent =
-    visible.length < tasks.length
-      ? `已显示 ${visible.length} / ${tasks.length} 个任务`
-      : `${tasks.length} 个任务`;
+    visible.length < total ? `已显示 ${visible.length} / ${total} 个任务` : `${total} 个任务`;
 }
 export function renderList() {
   const mine = S.view === 'mine',
-    manager = isTaskManager(S.me);
-  const inHand = S.tasks.reduce(
-    (n, t) => n + t.mine.filter((c) => c.status !== 'approved').length,
-    0,
-  );
-  const pending = S.tasks.reduce(
-    (n, t) =>
-      n + (manager ? t.reviewPending || 0 : t.mine.filter((c) => c.status === 'submitted').length),
-    0,
-  );
-  const available = S.tasks.filter(canRecruit).length;
-  const focus = [];
-  for (const task of S.tasks) {
+    manager = isTaskManager(S.me),
+    dashboard = S.taskPaging ? S.taskDashboard : null;
+  const inHand =
+    dashboard?.inHand ??
+    S.tasks.reduce((n, t) => n + t.mine.filter((c) => c.status !== 'approved').length, 0);
+  const pending =
+    dashboard?.pending ??
+    S.tasks.reduce(
+      (n, t) =>
+        n +
+        (manager ? t.reviewPending || 0 : t.mine.filter((c) => c.status === 'submitted').length),
+      0,
+    );
+  const available = dashboard?.available ?? S.tasks.filter(canRecruit).length;
+  const focus = dashboard ? [...dashboard.focus] : [];
+  for (const task of dashboard ? [] : S.tasks) {
     if (task.taskStatus !== 'active' || task.complete) continue;
     if (manager && task.reviewPending)
       focus.push({
@@ -124,8 +126,8 @@ export function renderList() {
     ],
     [
       mine
-        ? S.tasks.reduce((n, t) => n + (t.mineHours || 0), 0)
-        : S.tasks.filter((t) => t.complete).length,
+        ? (dashboard?.mineHours ?? S.tasks.reduce((n, t) => n + (t.mineHours || 0), 0))
+        : (dashboard?.completed ?? S.tasks.filter((t) => t.complete).length),
       mine ? '我的已填报时长' : '已完成任务',
       mine ? 'mine' : 'all',
       mine ? '全部' : '已完成',
@@ -143,6 +145,10 @@ export function renderList() {
   if (isMinister(S.me) && S.registrations.length)
     focusButtons.unshift(
       `<button data-action="nav" data-view="team"><span>${S.registrations.length} 份注册申请</span><strong>审核成员 →</strong></button>`,
+    );
+  if (dashboard?.focusTruncated)
+    focusButtons.push(
+      '<span class="small">仅显示最紧急的 30 项待办，请使用任务筛选查看其余事项。</span>',
     );
   const focusBoard = focusButtons.length
     ? `<section class="focus-board" aria-label="优先处理"><div><h2>优先处理</h2><p class="small">${manager ? '反馈成果，安排协作' : '先处理修改和临近截止的工作'}</p></div><div class="focus-items">${focusButtons.slice(0, 2).join('')}${focusButtons.length > 2 ? `<details class="focus-more"><summary>还有 ${focusButtons.length - 2} 项待办</summary>${focusButtons.slice(2).join('')}</details>` : ''}</div></section>`

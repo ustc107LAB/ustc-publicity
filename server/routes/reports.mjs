@@ -43,6 +43,90 @@ function exportFilename(from, to) {
 
 export function createReportRoutes({ all, requireMinister }) {
   return async function reports({ path, method, requestUrl, user }) {
+    if (path === '/api/reports/semester' && method === 'GET') {
+      requireMinister(user);
+      const semester = requestUrl.searchParams.get('semester') || '';
+      if (!/^20\d{2}-(spring|autumn)$/.test(semester)) fail(400, '学期格式无效');
+      const [yearText, term] = semester.split('-');
+      const year = Number(yearText);
+      const from = `${year}-${term === 'spring' ? '03' : '09'}-01`;
+      const to = term === 'spring' ? `${year}-09-01` : `${year + 1}-03-01`;
+      const startAt = new Date(`${from}T00:00:00+08:00`).toISOString();
+      const endAt = new Date(`${to}T00:00:00+08:00`).toISOString();
+      const tasks = all(
+        `SELECT t.id,t.title,t.deadline,t.status,t.original_creator_name,
+         COALESCE(NULLIF(u.nickname,''),u.name) AS ownerName,
+         (SELECT MAX(r.created_at) FROM reviews r JOIN submissions x ON x.id=r.submission_id
+          JOIN claims c ON c.id=x.claim_id JOIN slots s ON s.id=c.slot_id
+          WHERE s.task_id=t.id AND r.decision='approved') AS completedAt,
+         (SELECT COUNT(*) FROM reviews r JOIN submissions x ON x.id=r.submission_id
+          JOIN claims c ON c.id=x.claim_id JOIN slots s ON s.id=c.slot_id
+          WHERE s.task_id=t.id AND r.decision='revision') AS revisionCount,
+         (SELECT COUNT(*) FROM claims c JOIN slots s ON s.id=c.slot_id
+          WHERE s.task_id=t.id AND c.status='submitted') AS pendingReviews,
+         (SELECT COUNT(*) FROM claims c JOIN slots s ON s.id=c.slot_id
+          WHERE s.task_id=t.id AND c.blocker_reason!='' AND c.status IN ('active','revision')) AS blockers
+         FROM tasks t JOIN users u ON u.id=t.created_by
+         WHERE t.deadline>=? AND t.deadline<? ORDER BY t.deadline,t.id`,
+        startAt,
+        endAt,
+      );
+      const slotRows = all(
+        `SELECT s.task_id AS taskId,s.capacity,
+         SUM(CASE WHEN c.status='approved' THEN 1 ELSE 0 END) AS approved
+         FROM slots s LEFT JOIN claims c ON c.slot_id=s.id
+         WHERE s.deleted_at IS NULL AND s.task_id IN
+          (SELECT id FROM tasks WHERE deadline>=? AND deadline<?)
+         GROUP BY s.id`,
+        startAt,
+        endAt,
+      );
+      const byTask = new Map();
+      for (const slot of slotRows) {
+        const progress = byTask.get(slot.taskId) || { capacity: 0, approved: 0, ready: true };
+        progress.capacity += slot.capacity;
+        progress.approved += slot.approved || 0;
+        progress.ready &&= (slot.approved || 0) >= slot.capacity;
+        byTask.set(slot.taskId, progress);
+      }
+      const items = tasks.map((task) => {
+        const progress = byTask.get(task.id) || { capacity: 0, approved: 0, ready: false };
+        const complete = task.status === 'active' && progress.capacity > 0 && progress.ready;
+        const late =
+          task.status === 'active' &&
+          (complete
+            ? Date.parse(task.completedAt || '') > Date.parse(task.deadline)
+            : Date.now() > Date.parse(task.deadline));
+        return { ...task, ...progress, complete, late };
+      });
+      const featured = all(
+        `SELECT x.id AS submissionId,t.id AS taskId,t.title AS taskTitle,
+         COALESCE(NULLIF(u.nickname,''),u.name) AS author,p.url AS publishedUrl
+         FROM published_works p JOIN submissions x ON x.id=p.submission_id
+         JOIN claims c ON c.id=x.claim_id JOIN slots s ON s.id=c.slot_id
+         JOIN tasks t ON t.id=s.task_id JOIN users u ON u.id=c.user_id
+         JOIN reviews r ON r.submission_id=x.id AND r.decision='approved'
+         WHERE p.featured=1 AND r.created_at>=? AND r.created_at<?
+         ORDER BY r.created_at DESC,x.id DESC`,
+        startAt,
+        endAt,
+      );
+      return {
+        semester,
+        from,
+        to,
+        generatedAt: new Date().toISOString(),
+        metrics: {
+          tasks: items.length,
+          completed: items.filter((item) => item.complete).length,
+          overdue: items.filter((item) => item.late).length,
+          revisions: items.reduce((total, item) => total + item.revisionCount, 0),
+          open: items.filter((item) => item.status === 'active' && !item.complete).length,
+        },
+        tasks: items,
+        featured,
+      };
+    }
     if (path === '/api/exports/work-records' && method === 'GET') {
       requireMinister(user);
       const range = exportRange(requestUrl.searchParams);

@@ -9,8 +9,9 @@ import { id, now, record, transaction } from '../store.mjs';
 import { fail, link, number, str } from '../validation.mjs';
 import { requireMinister, requireTaskOwnerOrMinister } from '../permissions.mjs';
 import { notify } from '../notifications.mjs';
+import { remember, replay, requestKey } from '../idempotency.mjs';
 
-export function createTaskClaimRoutes({ db, get, run, domain, attachmentService, uploadDir }) {
+export function createTaskClaimRoutes({ db, get, all, run, domain, attachmentService, uploadDir }) {
   return async function taskClaims({ req, path, method, user }) {
     const claimMatch = path.match(/^\/api\/slots\/([^/]+)\/claim$/);
     if (claimMatch && method === 'POST')
@@ -28,6 +29,11 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
     const actionMatch = path.match(/^\/api\/claims\/([^/]+)\/(submit|withdraw|cancel|review)$/);
     if (!actionMatch || method !== 'POST') return;
     const [, claimId, action] = actionMatch;
+    const key = action === 'submit' ? requestKey(req) : null;
+    if (key) {
+      const saved = replay(get, user.id, `claim-submit:${claimId}`, key);
+      if (saved) return saved;
+    }
     const uploaded = action === 'submit' && isMultipart(req);
     const parsed = uploaded
       ? await multipart(req, {
@@ -75,6 +81,8 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
         user,
         (attachments) =>
           transaction(db, () => {
+            const prior = replay(get, user.id, `claim-submit:${claimId}`, key);
+            if (prior) return prior;
             const current = get(claimQuery, claimId);
             if (!current) fail(404, '认领记录不存在');
             domain.requireActive(domain.taskExists(current.task_id));
@@ -147,7 +155,10 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
                   ' 版成果，等待验收。',
                 dedupeKey: 'review-pending:' + submissionId,
               });
-            return { version };
+            return remember(run, user.id, `claim-submit:${claimId}`, key, {
+              version,
+              submissionId,
+            });
           }),
         TASK_ATTACHMENT_EXTENSIONS,
       );
@@ -255,6 +266,32 @@ export function createTaskClaimRoutes({ db, get, run, domain, attachmentService,
             (note ? ' 审核意见：' + note : ''),
           dedupeKey: 'review:' + submission.id,
         });
+        if (input.decision === 'approved') {
+          const sourceSlot = get('SELECT capacity FROM slots WHERE id=?', claim.slot_id);
+          const approved = get(
+            "SELECT COUNT(*) AS n FROM claims WHERE slot_id=? AND status='approved'",
+            claim.slot_id,
+          ).n;
+          if (approved >= sourceSlot.capacity) {
+            const downstream = all(
+              `SELECT c.id AS claim_id,c.user_id,s.name AS slot_name
+               FROM slots s JOIN claims c ON c.slot_id=s.id
+               WHERE s.depends_on_slot_id=? AND s.deleted_at IS NULL AND c.status IN ('active','revision')`,
+              claim.slot_id,
+            );
+            for (const next of downstream)
+              notify(run, {
+                userId: next.user_id,
+                taskId: claim.task_id,
+                claimId: next.claim_id,
+                submissionId: submission.id,
+                type: 'handoff-ready',
+                title: '前置岗位已交付',
+                content: `《${reviewedTask.title}》的「${claim.slot_name}」已完成验收，你的「${next.slot_name}」可以继续推进。`,
+                dedupeKey: `handoff-ready:${submission.id}:${next.user_id}`,
+              });
+          }
+        }
         return { ok: true };
       });
     } catch (error) {

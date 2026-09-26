@@ -8,6 +8,7 @@ export function renderNotifications() {
       ['review', '成果审核'],
       ['deadline', '截止提醒'],
       ['change', '任务变更'],
+      ['collaboration', '协作交接'],
     ]
       .map(
         ([value, label]) =>

@@ -1,11 +1,12 @@
 import { body } from '../http-body.mjs';
-import { now, record, transaction } from '../store.mjs';
+import { id, now, record, transaction } from '../store.mjs';
 import { canManageTask, requireTaskOwnerOrMinister } from '../permissions.mjs';
 import { fail, link, str } from '../validation.mjs';
+import { requireMinister } from '../permissions.mjs';
 
 const uuid = /^[a-f0-9-]{36}$/;
 
-export function createShowcaseRoutes({ db, get, all, run }) {
+export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
   return async function showcase({ req, path, method, user, requestUrl }) {
     if (path === '/api/showcase' && method === 'GET') {
       const params = requestUrl.searchParams;
@@ -44,6 +45,7 @@ export function createShowcaseRoutes({ db, get, all, run }) {
         t.id AS taskId,t.title AS taskTitle,t.created_by AS createdBy,s.name AS slotName,
         u.name,u.nickname,r.created_at AS approvedAt,
         p.channel,p.url AS publishedUrl,p.published_at AS publishedAt,p.note AS publicationNote,
+        (SELECT m.id FROM work_materials m WHERE m.source_submission_id=x.id) AS promotedMaterialId,
         COALESCE(p.featured,0) AS featured
         FROM submissions x JOIN reviews r ON r.submission_id=x.id
         JOIN claims c ON c.id=x.claim_id JOIN slots s ON s.id=c.slot_id
@@ -77,6 +79,58 @@ export function createShowcaseRoutes({ db, get, all, run }) {
         })),
         nextCursor: rows.length > limit && last ? `${last.approvedAt}|${last.submissionId}` : null,
       };
+    }
+    const promoteMatch = path.match(/^\/api\/showcase\/([a-f0-9-]{36})\/promote$/);
+    if (promoteMatch && method === 'POST') {
+      requireMinister(user);
+      const source = get(
+        `SELECT x.id,x.link,p.featured,t.id AS task_id,t.title
+         FROM submissions x JOIN claims c ON c.id=x.claim_id
+         JOIN slots s ON s.id=c.slot_id JOIN tasks t ON t.id=s.task_id
+         JOIN reviews r ON r.submission_id=x.id AND r.decision='approved'
+         JOIN published_works p ON p.submission_id=x.id WHERE x.id=?`,
+        promoteMatch[1],
+      );
+      if (!source || !source.featured) fail(409, '请先将已验收成果标为优秀示例');
+      const input = await body(req, 8192);
+      const title = str(input.title, '示例标题', 80);
+      const description = str(input.description, '优秀之处与使用说明', 4000);
+      const audience = str(input.audience, '适用岗位', 100, true);
+      const attachments = all(
+        'SELECT attachment_id FROM submission_attachments WHERE submission_id=? ORDER BY position',
+        source.id,
+      );
+      if (!source.link && !attachments.length) fail(400, '成果须有链接或附件才能转为工作资料');
+      const result = transaction(db, () => {
+        const old = get('SELECT id FROM work_materials WHERE source_submission_id=?', source.id);
+        if (old) return { id: old.id, existing: true };
+        const materialId = id();
+        run(
+          `INSERT INTO work_materials (id,category,title,description,link,created_by,created_at,updated_at,audience,source_submission_id)
+           VALUES (?,'example',?,?,?,?,?,?,?,?)`,
+          materialId,
+          title,
+          description,
+          source.link,
+          user.id,
+          now(),
+          now(),
+          audience,
+          source.id,
+        );
+        attachments.forEach((attachment, position) =>
+          run(
+            'INSERT INTO work_material_attachments VALUES (?,?,?)',
+            materialId,
+            attachment.attachment_id,
+            position,
+          ),
+        );
+        record(db, source.task_id, user.id, '整理优秀成果', `${source.title} → ${title}`);
+        return { id: materialId, existing: false };
+      });
+      if (!result.existing) await materialIndexJobs?.run(result.id);
+      return result;
     }
     const match = path.match(/^\/api\/showcase\/([^/]+)$/);
     if (!match || method !== 'PUT') return;

@@ -13,6 +13,11 @@ import {
 import { renderReviews } from './views/reviews.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderTeam } from './views/team.js';
+import {
+  showSemesterPicker,
+  renderSemesterReport,
+  downloadSemesterReport,
+} from './views/semester-report.js';
 import { currentWeekStart, shiftWeek } from './views/week.js';
 import { renderMaterialResults } from './views/materials.js';
 import {
@@ -44,6 +49,7 @@ import {
   stopNotificationPolling,
   refreshNotificationSummary,
 } from './notification-polling.js';
+let taskSearchTimer = null;
 
 function showAbout() {
   const name = esc(S.me?.nickname || S.me?.name || '创作者');
@@ -75,6 +81,10 @@ async function finishLogin(user) {
     S.tasks = [];
     S.taskVisibleCount = 24;
     S.taskListKey = '';
+    S.taskTemplates = [];
+    S.taskPaging = false;
+    S.taskDashboard = null;
+    S.taskNextCursor = null;
     S.weekStart = '';
     S.weekEvents = [];
     S.materials = [];
@@ -135,6 +145,15 @@ async function click(action, button) {
   }
   if (action === 'reload') {
     await navigate();
+    return;
+  }
+  if (action === 'semester-report') {
+    showSemesterPicker();
+    return;
+  }
+  if (action === 'semester-download') {
+    if (!S.semesterReport) throw Error('请先生成学期报告');
+    downloadSemesterReport(S.semesterReport);
     return;
   }
   if (action === 'week-shift' || action === 'week-today') {
@@ -276,6 +295,7 @@ async function click(action, button) {
     return;
   }
   if (action === 'logout') {
+    clearTimeout(taskSearchTimer);
     await api('/api/logout', 'POST', {});
     clearUserDrafts(S.me.id);
     clearBrowserModel(S.me.id);
@@ -288,6 +308,9 @@ async function click(action, button) {
     S.registrations = [];
     S.reviews = [];
     S.tasks = [];
+    S.taskPaging = false;
+    S.taskDashboard = null;
+    S.taskNextCursor = null;
     S.materials = [];
     S.detail = null;
     S.reviewTask = null;
@@ -355,6 +378,13 @@ async function submitForm(form) {
       renderTeam();
       return;
     }
+    if (type === 'semester-report') {
+      S.semesterReport = await api(
+        '/api/reports/semester?' + new URLSearchParams({ semester: data.semester }),
+      );
+      renderSemesterReport(S.semesterReport);
+      return;
+    }
     if (type === 'showcase-search') {
       S.showcaseQuery = data.query?.trim() || '';
       S.showcaseSemester = data.semester || '';
@@ -398,7 +428,9 @@ async function submitForm(form) {
     if (errorBox)
       errorBox.textContent =
         error.name === 'AbortError'
-          ? '已停止传输，填写和所选文件仍保留。若文件已传完，请先刷新任务确认保存结果，再决定是否重试。'
+          ? ['create', 'submit'].includes(type)
+            ? '传输已停止，填写仍保留。重新点击提交会使用同一请求标识确认结果，不会重复创建任务或成果。'
+            : '已停止传输，填写和所选文件仍保留。若文件已传完，请先刷新任务确认保存结果，再决定是否重试。'
           : error.message || '连接失败，请稍后重试';
   } finally {
     delete form.dataset.busy;
@@ -492,7 +524,21 @@ export function registerEvents() {
     const target = event.target;
     if (target.id === 'search') {
       S.query = target.value;
-      updateTaskCards();
+      if (S.taskPaging) {
+        clearTimeout(taskSearchTimer);
+        const position = target.selectionStart;
+        taskSearchTimer = setTimeout(async () => {
+          await navigate();
+          const input = document.getElementById('search');
+          if (input) {
+            input.focus();
+            input.setSelectionRange(
+              Math.min(position, input.value.length),
+              Math.min(position, input.value.length),
+            );
+          }
+        }, 350);
+      } else updateTaskCards();
     }
     if (target.id === 'material-search') {
       S.materialQuery = target.value;

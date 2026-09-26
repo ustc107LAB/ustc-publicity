@@ -6,6 +6,8 @@ const prefix = 'publicity-draft:';
 const remoteQueues = new Map();
 const remoteTimers = new Map();
 const remoteSnapshots = new Map();
+const remoteVersions = new Map();
+const remoteConflicts = new Map();
 function remoteKey(form) {
   const source = form.querySelector('[name="sourceTaskId"]')?.value || '';
   return `${form.dataset.form}:${form.dataset.id || source || 'new'}`;
@@ -20,14 +22,31 @@ function queueRemote(key, method, content) {
     .catch(() => {})
     .then(async () => {
       if (S.me?.id !== owner) return;
-      const response = await fetch(remoteUrl(draft), {
-        method,
-        credentials: 'same-origin',
-        keepalive: true,
-        headers: method === 'PUT' ? { 'Content-Type': 'application/json' } : {},
-        body: method === 'PUT' ? JSON.stringify({ content }) : undefined,
-      });
+      const version = remoteVersions.get(key) ?? 0;
+      const response = await fetch(
+        remoteUrl(draft) + (method === 'DELETE' ? `&revision=${version}` : ''),
+        {
+          method,
+          credentials: 'same-origin',
+          keepalive: true,
+          headers: method === 'PUT' ? { 'Content-Type': 'application/json' } : {},
+          body:
+            method === 'PUT' ? JSON.stringify({ content, expectedRevision: version }) : undefined,
+        },
+      );
+      if (response.status === 409) {
+        const current = await fetch(remoteUrl(draft), { credentials: 'same-origin' });
+        if (current.ok) {
+          const remote = await current.json();
+          remoteVersions.set(key, remote.revision || 0);
+          remoteConflicts.set(key, remote);
+        }
+        throw Error('draft_conflict');
+      }
       if (!response.ok) throw Error('草稿同步失败');
+      if (method === 'PUT') remoteVersions.set(key, (await response.json()).revision);
+      else remoteVersions.set(key, 0);
+      remoteConflicts.delete(key);
     });
   remoteQueues.set(key, pending);
   pending.then(
@@ -53,9 +72,13 @@ function scheduleRemote(key, content, immediate = false, form) {
         if (status && JSON.stringify(snapshotForm(form)) === JSON.stringify(latest))
           status.textContent = '草稿已同步到账号；附件需在重新打开后选择。';
       })
-      .catch(() => {
+      .catch((error) => {
         const status = form?._draftReady && form.querySelector('.draft-status');
-        if (status) status.textContent = '草稿已保存在本机，账号同步失败；请检查网络。';
+        if (!status) return;
+        if (error.message === 'draft_conflict') {
+          status.innerHTML =
+            '账号草稿已在其他设备修改。本机填写仍保留。 <button type="button" data-draft-choice="local">用本机版本覆盖</button> <button type="button" data-draft-choice="remote">使用账号版本</button>';
+        } else status.textContent = '草稿已保存在本机，账号同步失败；请检查网络。';
       });
   };
   if (immediate) flush();
@@ -152,7 +175,7 @@ function restoreDraft(form, saved) {
       continue;
     const values = saved.fields?.[field.name] || [];
     if (['checkbox', 'radio'].includes(field.type)) field.checked = values.includes(field.value);
-    else if (values.length) field.value = values[0];
+    else field.value = values[0] ?? '';
   }
 }
 export function attachDraft(form) {
@@ -189,6 +212,7 @@ export function attachDraft(form) {
       return response.json();
     })
     .then((remote) => {
+      remoteVersions.set(form._remoteDraftKey, remote.revision || 0);
       form._remoteLoaded = true;
       if (!form._draftReady || S.me?.id !== userId || form._draftTouched) return;
       if (JSON.stringify(snapshotForm(form)) !== restoredSnapshot) return;
@@ -268,6 +292,27 @@ export function preserveExpiredSession() {
   closeDialog({ force: true });
 }
 export function registerDraftEvents() {
+  document.querySelector('#dialog')?.addEventListener?.('click', (event) => {
+    const choice = event.target.closest?.('[data-draft-choice]');
+    if (!choice) return;
+    const form = choice.closest?.('form');
+    const key = form?._remoteDraftKey;
+    const remote = remoteConflicts.get(key);
+    if (!form?._draftReady || !remote) return;
+    const status = form.querySelector('.draft-status');
+    if (choice.dataset.draftChoice === 'remote') {
+      if (remote.content) {
+        restoreDraft(form, remote.content);
+        storageSet(form._draftKey, JSON.stringify({ ...remote.content, savedAt: Date.now() }));
+        form._dirty = true;
+      }
+      remoteConflicts.delete(key);
+      if (status) status.textContent = '已使用账号版本；附件仍需重新选择。';
+    } else {
+      scheduleRemote(key, snapshotForm(form), true, form);
+      if (status) status.textContent = '正在保存本机版本…';
+    }
+  });
   for (const type of ['input', 'change'])
     document.addEventListener(type, (event) => saveDraft(event.target.closest?.('form')));
   document.querySelector('#dialog')?.addEventListener?.('cancel', (event) => {

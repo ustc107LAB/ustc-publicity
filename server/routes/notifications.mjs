@@ -23,6 +23,7 @@ export function createNotificationRoutes({ get, all, run }) {
         deadline: "type LIKE '%deadline%'",
         assignment: "type='assignment'",
         change: "type IN ('task-updated','task-withdrawn','claim-cancelled')",
+        collaboration: "type IN ('task-blocked','handoff-ready','task-comment','task-handover')",
       };
       if (type) {
         if (!groups[type]) fail(400, '通知类型无效');

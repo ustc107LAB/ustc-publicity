@@ -22,6 +22,15 @@ export async function handleShowcaseAction(action, button) {
     renderShowcase();
     return true;
   }
+  if (action === 'showcase-promote') {
+    const item = S.showcaseItems.find((entry) => entry.submissionId === button.dataset.id);
+    if (!item?.featured || item.promotedMaterialId) throw Error('成果状态已变化，请刷新');
+    modal(
+      '整理为部门示例',
+      `<form data-form="showcase-promote" data-id="${esc(item.submissionId)}"><p class="small">保留原作者、任务与验收版本；原附件会复用。请补充可供新成员学习的说明。</p><label>示例标题<input name="title" maxlength="80" required value="${esc(item.taskTitle + ' · ' + item.slotName)}"></label><label>优秀之处与使用说明<textarea name="description" maxlength="4000" required placeholder="说明值得借鉴的做法、适用场景和注意事项"></textarea></label><label>适用岗位<input name="audience" maxlength="100" value="${esc(item.slotName)}"></label>${formEnd('加入工作资料')}</form>`,
+    );
+    return true;
+  }
   if (action !== 'showcase-edit') return false;
   const item = S.showcaseItems.find((entry) => entry.submissionId === button.dataset.id);
   if (!item || !item.canManage) throw Error('成果已更新，请刷新页面');
@@ -33,6 +42,14 @@ export async function handleShowcaseAction(action, button) {
 }
 
 export async function submitShowcaseForm(type, form, data) {
+  if (type === 'showcase-promote') {
+    const result = await api(
+      '/api/showcase/' + encodeURIComponent(form.dataset.id) + '/promote',
+      'POST',
+      data,
+    );
+    return { result, message: result.existing ? '这份成果已在工作资料中' : '已加入工作资料' };
+  }
   if (type !== 'showcase-save') return null;
   await api('/api/showcase/' + encodeURIComponent(form.dataset.id), 'PUT', {
     channel: data.channel,

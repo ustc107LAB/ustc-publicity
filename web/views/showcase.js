@@ -1,5 +1,5 @@
 import { S } from '../state.js';
-import { $, attachmentList, esc, fmt } from '../ui.js';
+import { $, attachmentList, esc, fmt, isMinister } from '../ui.js';
 
 function semesterOptions() {
   const year = new Date().getFullYear();
@@ -22,7 +22,7 @@ function card(item) {
     item.channel || item.publishedUrl || item.publishedAt
       ? `<p class="showcase-publication">${esc(item.channel || '发布记录')}${item.publishedAt ? ` · ${fmt(item.publishedAt)} 发布` : ' · 待填写发布时间'}${item.publishedUrl ? ` · <a href="${esc(item.publishedUrl)}" target="_blank" rel="noopener noreferrer">查看发布内容 ↗</a>` : ''}</p>`
       : '';
-  return `<article class="card showcase-card"><div class="row wrap"><span class="badge">${esc(item.slotName)}</span>${item.featured ? '<span class="badge showcase-featured">优秀示例</span>' : ''}</div><h2>${esc(item.taskTitle)}</h2><p class="small">${esc(item.nickname || item.name)} · 第 ${item.version} 版 · ${fmt(item.approvedAt)} 验收</p>${item.submissionNote ? `<p class="text">${esc(item.submissionNote)}</p>` : ''}${item.link ? `<p><a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">打开成果链接 ↗</a></p>` : ''}${attachmentList(item.attachments)}${publication}${item.publicationNote ? `<p class="small">${esc(item.publicationNote)}</p>` : ''}<div class="actions"><a href="#task/${encodeURIComponent(item.taskId)}">查看任务</a>${item.canManage ? `<button data-action="showcase-edit" data-id="${esc(item.submissionId)}">${item.channel || item.publishedUrl || item.publishedAt || item.publicationNote ? '修改发布记录' : '记录发布信息'}</button>` : ''}</div></article>`;
+  return `<article class="card showcase-card"><div class="row wrap"><span class="badge">${esc(item.slotName)}</span>${item.featured ? '<span class="badge showcase-featured">优秀示例</span>' : ''}</div><h2>${esc(item.taskTitle)}</h2><p class="small">${esc(item.nickname || item.name)} · 第 ${item.version} 版 · ${fmt(item.approvedAt)} 验收</p>${item.submissionNote ? `<p class="text">${esc(item.submissionNote)}</p>` : ''}${item.link ? `<p><a href="${esc(item.link)}" target="_blank" rel="noopener noreferrer">打开成果链接 ↗</a></p>` : ''}${attachmentList(item.attachments)}${publication}${item.publicationNote ? `<p class="small">${esc(item.publicationNote)}</p>` : ''}<div class="actions"><a href="#task/${encodeURIComponent(item.taskId)}">查看任务</a>${item.promotedMaterialId ? `<a href="#materials/${encodeURIComponent(item.promotedMaterialId)}">查看部门示例</a>` : isMinister(S.me) && item.featured && (item.link || item.attachments.length) ? `<button data-action="showcase-promote" data-id="${esc(item.submissionId)}">整理为部门示例</button>` : ''}${item.canManage ? `<button data-action="showcase-edit" data-id="${esc(item.submissionId)}">${item.channel || item.publishedUrl || item.publishedAt || item.publicationNote ? '修改发布记录' : '记录发布信息'}</button>` : ''}</div></article>`;
 }
 
 export function renderShowcase() {

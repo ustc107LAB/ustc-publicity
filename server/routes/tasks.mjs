@@ -4,6 +4,8 @@ import { createTaskClaimRoutes } from './task-claims.mjs';
 import { createTaskManagementRoutes } from './task-management.mjs';
 import { createTaskQueryRoutes } from './task-queries.mjs';
 import { createTaskCommentRoutes } from './task-comments.mjs';
+import { createTaskHandoffRoutes } from './task-handoffs.mjs';
+import { createTaskTemplateRoutes } from './task-templates.mjs';
 
 export function createTaskRoutes(context) {
   const domain = createTaskDomain(context);
@@ -18,10 +20,13 @@ export function createTaskRoutes(context) {
       deadlineReminders: context.deadlineReminders,
     }),
     createTaskCommentRoutes({ ...context, domain }),
+    createTaskHandoffRoutes({ ...context, domain }),
+    createTaskTemplateRoutes({ ...context, domain }),
     createTaskManagementRoutes({ ...context, domain, attachmentService }),
     createTaskClaimRoutes({
       db: context.db,
       get: context.get,
+      all: context.all,
       run: context.run,
       domain,
       attachmentService,

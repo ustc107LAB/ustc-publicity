@@ -44,29 +44,58 @@ export function createDraftRoutes({ get, run }) {
     if (!draftKey.test(key)) fail(400, '草稿标识无效');
     if (method === 'GET') {
       const row = get(
-        'SELECT content_json,updated_at FROM account_drafts WHERE user_id=? AND draft_key=?',
+        'SELECT content_json,updated_at,revision FROM account_drafts WHERE user_id=? AND draft_key=?',
         user.id,
         key,
       );
       return row
-        ? { content: JSON.parse(row.content_json), updatedAt: row.updated_at }
-        : { content: null };
+        ? {
+            content: JSON.parse(row.content_json),
+            updatedAt: row.updated_at,
+            revision: row.revision,
+          }
+        : { content: null, revision: 0 };
     }
     if (method === 'PUT') {
       const input = await body(req, 65536);
       const content = validateContent(input.content);
+      const expectedRevision = input.expectedRevision;
+      if (
+        expectedRevision !== undefined &&
+        (!Number.isInteger(expectedRevision) || expectedRevision < 0)
+      )
+        fail(400, '草稿版本无效');
+      const current = get(
+        'SELECT revision FROM account_drafts WHERE user_id=? AND draft_key=?',
+        user.id,
+        key,
+      );
+      if (expectedRevision !== undefined && expectedRevision !== (current?.revision || 0))
+        fail(409, '草稿已在另一设备更新，请选择要保留的版本');
       const updatedAt = now();
       run(
-        `INSERT INTO account_drafts (user_id,draft_key,content_json,updated_at) VALUES (?,?,?,?)
-         ON CONFLICT(user_id,draft_key) DO UPDATE SET content_json=excluded.content_json,updated_at=excluded.updated_at`,
+        `INSERT INTO account_drafts (user_id,draft_key,content_json,updated_at,revision) VALUES (?,?,?,?,?)
+         ON CONFLICT(user_id,draft_key) DO UPDATE SET content_json=excluded.content_json,updated_at=excluded.updated_at,revision=excluded.revision`,
         user.id,
         key,
         JSON.stringify(content),
         updatedAt,
+        (current?.revision || 0) + 1,
       );
-      return { ok: true, updatedAt };
+      return { ok: true, updatedAt, revision: (current?.revision || 0) + 1 };
     }
     if (method === 'DELETE') {
+      const expectedRevision = requestUrl.searchParams.get('revision');
+      if (expectedRevision !== null) {
+        if (!/^\d+$/.test(expectedRevision)) fail(400, '草稿版本无效');
+        const current = get(
+          'SELECT revision FROM account_drafts WHERE user_id=? AND draft_key=?',
+          user.id,
+          key,
+        );
+        if (Number(expectedRevision) !== (current?.revision || 0))
+          fail(409, '草稿已在另一设备更新，请选择要保留的版本');
+      }
       run('DELETE FROM account_drafts WHERE user_id=? AND draft_key=?', user.id, key);
       return { ok: true };
     }

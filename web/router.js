@@ -29,6 +29,11 @@ export function taskHash(id, claimId = '', submissionId = '') {
     (submissionId ? '/submission/' + encodeURIComponent(submissionId) : '')
   );
 }
+export function taskPagePath(cursor = '') {
+  const params = new URLSearchParams({ view: S.view, filter: S.filter, q: S.query });
+  if (cursor) params.set('cursor', cursor);
+  return '/api/tasks/page?' + params;
+}
 export function notificationPath(cursor) {
   const params = new URLSearchParams({ limit: '50' });
   if (S.notificationFilter.unread) params.set('unread', '1');
@@ -107,7 +112,10 @@ export async function navigate() {
         api('/api/admin/registrations', 'GET', undefined, options),
       ]);
     } else if (['all', 'mine', 'managed'].includes(S.view)) {
-      pageRequest = api('/api/tasks', 'GET', undefined, options);
+      pageRequest = Promise.all([
+        api(taskPagePath(), 'GET', undefined, options),
+        api('/api/tasks/dashboard', 'GET', undefined, options),
+      ]);
     }
     const registrationRequest =
       isMinister(S.me) && ['all', 'mine', 'managed'].includes(S.view)
@@ -152,7 +160,12 @@ export async function navigate() {
       renderTeam();
     } else if (S.view === 'account') renderAccount();
     else {
-      S.tasks = pageData || [];
+      const [page, dashboard] = pageData;
+      S.tasks = page.items;
+      S.taskTotal = page.total;
+      S.taskNextCursor = page.nextCursor;
+      S.taskDashboard = dashboard;
+      S.taskPaging = true;
       renderList();
     }
     const restore = () => {

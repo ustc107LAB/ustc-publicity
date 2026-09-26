@@ -69,6 +69,43 @@ function renderDetail() {
         '',
       )}</div><aside class="detail-sidebar"><section class="card audit-card"><h2 class="section-title">工作记录</h2>${task.events.map((event) => `<div class="audit"><strong>${esc(event.action)} · ${esc(event.name)}</strong><p>${esc(event.detail)}</p><time class="small">${fmt(event.created_at)}</time></div>`).join('') || '<p class="muted">暂无记录</p>'}</section></aside></div>`;
   const main = $('#main');
+  main
+    .querySelector?.('.task-heading-main > div')
+    ?.insertAdjacentHTML(
+      'beforeend',
+      `<p class="small">发布者：${esc(task.original_creator_name || task.currentOwnerName)} · 当前负责人：${esc(task.currentOwnerName)}</p>`,
+    );
+  if (isMinister(S.me))
+    main
+      .querySelector?.('.task-manager-actions')
+      ?.insertAdjacentHTML(
+        'beforeend',
+        `<button type="button" data-action="save-task-template">保存为部门模板</button>${!withdrawn && !done ? '<button type="button" data-action="task-handover">交接负责人</button>' : ''}`,
+      );
+  for (const [index, slot] of task.slots.entries()) {
+    const card = main.querySelectorAll?.('.slot-card')?.[index];
+    if (!card) continue;
+    const handoff = slot.predecessorName
+      ? `<p class="small review-note">前置岗位：${esc(slot.predecessorName)} · ${slot.handoffReady ? (slot.handoffSubmissionId ? `<a href="#task/${encodeURIComponent(task.id)}/submission/${encodeURIComponent(slot.handoffSubmissionId)}">查看已验收交付 ↗</a>` : '已完成') : '等待验收交付'}</p>`
+      : '';
+    const manage = canManage
+      ? `<button type="button" data-action="slot-dependency" data-id="${esc(slot.id)}">设置前置岗位</button>`
+      : '';
+    card
+      .querySelector('.slot-header')
+      ?.insertAdjacentHTML('afterend', `<div class="slot-handoff">${handoff}${manage}</div>`);
+    for (const claim of slot.claims) {
+      const container = main.querySelector?.(`#claim-${claim.id}`);
+      if (!container) continue;
+      const active = ['active', 'revision'].includes(claim.status);
+      const canEditBlocker = active && (claim.user_id === S.me.id || canManage);
+      if (!claim.blocker_reason && !canEditBlocker) continue;
+      container.insertAdjacentHTML(
+        'beforeend',
+        `<div class="claim-blocker">${claim.blocker_reason ? `<p class="review-note">当前受阻：${esc(claim.blocker_reason)}</p>` : ''}${canEditBlocker ? `<button type="button" data-action="claim-blocker" data-id="${esc(claim.id)}">${claim.blocker_reason ? '更新或解除阻塞' : '报告受阻'}</button>` : ''}</div>`,
+      );
+    }
+  }
   if (task.checklist?.length)
     main
       .querySelector?.('.task-requirements')

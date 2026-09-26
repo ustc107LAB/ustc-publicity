@@ -12,6 +12,7 @@ export const assets = Object.freeze({
   '/views/reviews.js': 'views/reviews.js',
   '/views/showcase.js': 'views/showcase.js',
   '/views/week.js': 'views/week.js',
+  '/views/semester-report.js': 'views/semester-report.js',
   '/actions/showcase-actions.js': 'actions/showcase-actions.js',
   '/views/assistant-settings.js': 'views/assistant-settings.js',
   '/ui.js': 'ui.js',

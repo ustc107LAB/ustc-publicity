@@ -126,6 +126,17 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materia
     (uploaded
       ? attachmentService.withUploadedAttachments
       : attachmentService.withStoredAttachments)(values, user, write);
+  const unreferenced = (attachmentId) =>
+    !get(
+      `SELECT 1 WHERE EXISTS(SELECT 1 FROM work_material_attachments WHERE attachment_id=?)
+       OR EXISTS(SELECT 1 FROM submission_attachments WHERE attachment_id=?)
+       OR EXISTS(SELECT 1 FROM task_attachments WHERE attachment_id=?)
+       OR EXISTS(SELECT 1 FROM users WHERE avatar_attachment_id=?)`,
+      attachmentId,
+      attachmentId,
+      attachmentId,
+      attachmentId,
+    );
 
   return async function materials({ req, path, method, user }) {
     if (path === '/api/materials' && method === 'GET') return materialList();
@@ -195,9 +206,7 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materia
           if (remaining + appended.length > 5) fail(400, '每条工作资料最多保留 5 个附件');
           if (!input.link && remaining + appended.length === 0)
             fail(400, '请至少保留一个资料链接或附件');
-          const removed = input.removeAttachments.map((attachmentId) =>
-            currentById.get(attachmentId),
-          );
+          const removed = [];
           run(
             'UPDATE work_materials SET category=?,title=?,description=?,link=?,updated_at=?,pinned=?,audience=? WHERE id=?',
             input.category,
@@ -215,7 +224,10 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materia
               material.id,
               attachmentId,
             );
-            run('DELETE FROM attachments WHERE id=?', attachmentId);
+            if (unreferenced(attachmentId)) {
+              run('DELETE FROM attachments WHERE id=?', attachmentId);
+              removed.push(currentById.get(attachmentId));
+            }
           });
           const retained = current.filter(
             (attachment) => !input.removeAttachments.includes(attachment.id),
@@ -247,15 +259,14 @@ export function createWorkMaterialRoutes({ db, get, all, run, uploadDir, materia
       );
       const result = transaction(db, () => {
         run('DELETE FROM work_material_attachments WHERE work_material_id=?', material.id);
-        attachments.forEach((attachment) =>
-          run('DELETE FROM attachments WHERE id=?', attachment.id),
-        );
+        const removed = attachments.filter((attachment) => unreferenced(attachment.id));
+        removed.forEach((attachment) => run('DELETE FROM attachments WHERE id=?', attachment.id));
         run('DELETE FROM work_materials WHERE id=?', material.id);
         record(db, null, user.id, '删除工作资料', material.title);
-        return { ok: true };
+        return { ok: true, removed };
       });
-      await attachmentService.removeFiles(attachments);
-      return result;
+      await attachmentService.removeFiles(result.removed);
+      return { ok: true };
     }
   };
 }

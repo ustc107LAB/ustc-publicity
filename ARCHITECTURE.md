@@ -19,12 +19,15 @@
 | `server/permissions.mjs`                                      | 部长/副部长/干事的角色判断、全局权限及“任务发布者或部长”授权工具       |
 | `server/routes/tasks.mjs`                                     | 任务子路由的聚合与共享领域、附件服务装配                               |
 | `server/tasks/domain.mjs`                                     | 任务查询模型、岗位/认领计算、结项与可修改规则、认领创建                |
+| `server/tasks/list-page.mjs`、`server/tasks/dashboard.mjs`     | 任务列表的服务端筛选/游标分页及独立概览                              |
 | `server/routes/task-queries.mjs`                              | 任务列表、详情与截止提醒查询路由                                       |
+| `server/routes/task-handoffs.mjs`、`server/routes/task-templates.mjs` | 岗位前置/受阻、负责人交接与部门模板                        |
 | `server/routes/task-comments.mjs`                             | 任务留言写入、成果版本可见权限与定向站内提醒                           |
 | `server/routes/showcase.mjs`                                  | 已验收成果检索、分页和发布记录维护                                     |
 | `server/routes/drafts.mjs`                                    | 当前账号的文字草稿读取、限量保存与删除                                 |
 | `server/routes/task-management.mjs`                           | 发布、修改、复制任务附件、撤回、按学号指派及可指派成员查询路由         |
 | `server/routes/task-claims.mjs`                               | 认领、提交成果、成员退出、部长取消认领、审核及审核人记录路由           |
+| `server/idempotency.mjs`                                      | 任务发布与成果提交的请求标识和结果重放                               |
 | `server/routes/materials.mjs`                                 | 工作要求/示例资料的部长维护、链接与附件关联、全体成员只读查询          |
 | `server/routes/statistics.mjs`                                | 部门人员投入统计                                                       |
 | `server/routes/reports.mjs`                                   | 导出日期校验、工作记录查询及工作簿内容                                 |
@@ -49,7 +52,7 @@
 
 功能路由通过参数接收必要的依赖。返回 `undefined` 表示没有匹配路由；匹配后返回结果或抛出带状态码的错误。公开登录接口先处理，其余接口统一鉴权后分派；全局操作通过 `requireMinister(user)`，任务级操作通过 `requireTaskOwnerOrMinister(task, user)`。注册时，正确的一次性邀请码仅能自动创建已审核的干事账号，并在同一事务中轮换为数据库保存的新码；不填写邀请码的申请则保持待审核。附件由 `createAttachmentService()` 持久化；浏览器的任务、成果和工作资料文件通过受限的 multipart 流解析到 `uploads/.pending/`，再原子移动并在同一事务中关联元数据。任一步骤失败都会回收本次新写入或暂存文件。JSON Base64 上传仅为旧客户端兼容保留，其 70 MiB 请求上限可覆盖完整的 5×10 MiB 附件。附件下载从磁盘流式返回；完整备份先在临时目录逐项计算大小与 SHA-256、确认快照前后附件集合未变化，再流式返回 ZIP，避免大附件同时驻留内存。事务边界与原有接口保持一致。
 
-查询性能按“每条语句只做一次预编译、每类数据只查一次”组织：`createStatements()` 为每个连接缓存预编译语句，`get/all/run` 不重复 `prepare`；任务列表与详情把逐任务、逐认领、逐提交的查询合并为按任务聚合的批量查询，再在内存中分组，语句数量与任务、岗位和提交数量解耦；资料附件与小宣追问也采用批量查询，避免逐行读取。工作资料检索先由 FTS5 trigram 索引选出最多 120 个候选片段，再进行关键词与本地向量混合排序。后台提醒写入前一次性读取已有去重键。白名单静态资源按修订缓存在内存中，配合 ETag 让重复访问只返回 304。
+查询性能按“每条语句只做一次预编译、每类数据只查一次”组织：`createStatements()` 为每个连接缓存预编译语句，`get/all/run` 不重复 `prepare`；任务分页先在 SQLite 中完成权限、筛选、搜索与游标定位，再只为该页批量读取岗位和认领。概览由独立接口计算，当前仍遍历完整任务摘要，因此任务数很大时概览查询需要继续优化。详情把逐认领、逐提交的查询合并为按任务聚合的批量查询。资料附件与小宣追问也采用批量查询，避免逐行读取。工作资料检索先由 FTS5 trigram 索引选出最多 120 个候选片段，再进行关键词与本地向量混合排序。后台提醒写入前一次性读取已有去重键。白名单静态资源按修订缓存在内存中，配合 ETag 让重复访问只返回 304。
 
 ## 前端
 
@@ -63,6 +66,7 @@
 | `web/drafts.js`                   | 表单快照、本机暂存、账号草稿同步与恢复                                        |
 | `web/views/week.js`              | 按北京时间显示一周的任务截止与岗位阶段目标                                   |
 | `web/views/showcase.js`、`web/actions/showcase-actions.js` | 成果库列表、筛选、分页与发布记录表单                         |
+| `web/views/semester-report.js`   | 学期报告预览与 Markdown 下载                                                |
 | `web/notification-polling.js`     | 登录且页面可见时轮询未读摘要并更新导航角标                                   |
 | `web/views/`                      | 登录/等待审核、布局、任务列表、任务详情、工作资料、通知、成员、个人信息的渲染 |
 | `web/actions.js`                  | 统一事件注册、通用导航和各业务操作的分派                                      |

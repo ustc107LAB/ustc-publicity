@@ -667,6 +667,95 @@ export function openStore(path) {
       db.exec('PRAGMA user_version = 15');
     });
   }
+  if (schemaVersion < 16) {
+    transaction(db, () => {
+      if (
+        !db
+          .prepare('PRAGMA table_info(account_drafts)')
+          .all()
+          .some((column) => column.name === 'revision')
+      )
+        db.exec('ALTER TABLE account_drafts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+      db.exec('PRAGMA user_version = 16');
+    });
+  }
+  if (schemaVersion < 17) {
+    transaction(db, () => {
+      db.exec(`CREATE TABLE IF NOT EXISTS idempotency_records (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        operation TEXT NOT NULL,
+        request_key TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY(user_id,operation,request_key)
+      ); PRAGMA user_version = 17`);
+    });
+  }
+  if (schemaVersion < 18) {
+    transaction(db, () => {
+      const slotColumns = db
+        .prepare('PRAGMA table_info(slots)')
+        .all()
+        .map((column) => column.name);
+      if (!slotColumns.includes('depends_on_slot_id'))
+        db.exec('ALTER TABLE slots ADD COLUMN depends_on_slot_id TEXT REFERENCES slots(id)');
+      const claimColumns = db
+        .prepare('PRAGMA table_info(claims)')
+        .all()
+        .map((column) => column.name);
+      if (!claimColumns.includes('blocker_reason'))
+        db.exec("ALTER TABLE claims ADD COLUMN blocker_reason TEXT NOT NULL DEFAULT ''");
+      db.exec('PRAGMA user_version = 18');
+    });
+  }
+  if (schemaVersion < 19) {
+    transaction(db, () => {
+      if (
+        !db
+          .prepare('PRAGMA table_info(work_materials)')
+          .all()
+          .some((column) => column.name === 'source_submission_id')
+      )
+        db.exec(
+          'ALTER TABLE work_materials ADD COLUMN source_submission_id TEXT REFERENCES submissions(id) ON DELETE SET NULL',
+        );
+      db.exec(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_material_source_submission ON work_materials(source_submission_id)',
+      );
+      db.exec('PRAGMA user_version = 19');
+    });
+  }
+  if (schemaVersion < 20) {
+    transaction(db, () => {
+      db.exec(`CREATE TABLE IF NOT EXISTS task_templates (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        reference TEXT NOT NULL,
+        slots_json TEXT NOT NULL,
+        checklist_json TEXT NOT NULL,
+        material_ids_json TEXT NOT NULL,
+        created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        updated_at TEXT NOT NULL
+      ); PRAGMA user_version = 20`);
+    });
+  }
+  if (schemaVersion < 21) {
+    transaction(db, () => {
+      const columns = db
+        .prepare('PRAGMA table_info(tasks)')
+        .all()
+        .map((column) => column.name);
+      if (!columns.includes('original_creator_id'))
+        db.exec('ALTER TABLE tasks ADD COLUMN original_creator_id TEXT');
+      if (!columns.includes('original_creator_name'))
+        db.exec("ALTER TABLE tasks ADD COLUMN original_creator_name TEXT NOT NULL DEFAULT ''");
+      db.exec(`UPDATE tasks SET original_creator_id=created_by,
+        original_creator_name=COALESCE((SELECT COALESCE(NULLIF(u.nickname,''),u.name) FROM users u WHERE u.id=tasks.created_by),'')
+        WHERE original_creator_id IS NULL`);
+      db.exec('PRAGMA user_version = 21');
+    });
+  }
   // Keep indexes that depend on migrated columns after every column migration.
   // Running this unconditionally also repairs a version-6 database if a prior
   // process stopped after changing the schema but before creating the index.

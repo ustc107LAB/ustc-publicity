@@ -4,6 +4,11 @@ export const S = {
   tasks: [],
   taskVisibleCount: 24,
   taskListKey: '',
+  taskTemplates: [],
+  taskPaging: false,
+  taskDashboard: null,
+  taskTotal: 0,
+  taskNextCursor: null,
   materials: [],
   showcaseItems: [],
   showcaseCursor: null,
@@ -34,5 +39,6 @@ export const S = {
   teamQuery: '',
   teamSort: 'active',
   teamRange: null,
+  semesterReport: null,
   resume: null,
 };
