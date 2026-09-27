@@ -35,6 +35,7 @@
 | `server/routes/downloads.mjs`                                 | 附件/头像读取权限与文件流；`?preview=1` 内联显示，`?thumbnail=1` 按需生成受控缩略图 |
 | `server/routes/backups.mjs`、`server/backup-service.mjs`      | 部长完整备份、附件/数据库一致性校验、临时文件流与可选定时保留          |
 | `server/routes/assistant.mjs`                                 | 小宣 HTTP 路由、请求编排、资料和实时工具上下文                         |
+| `server/routes/assistant-control.mjs`                         | 小宣模型设置、连接检测、质量统计与浏览器直连控制接口                   |
 | `server/assistant-conversations.mjs`                          | 小宣会话、历史、偏好、用量和追问的持久化访问                           |
 | `server/assistant-provider.mjs`、`server/assistant-guardrails.mjs` | 上游模型协议、流解析、地址边界、限流、并发和共享额度保护           |
 | `server/assistant-credentials.mjs`                            | 使用工作空间密钥加密、解密每名成员的模型凭证                          |
@@ -49,7 +50,7 @@
 | `server/attachments.mjs`                                      | 附件类型、数量、大小校验；文件写入、元数据持久化和失败回收服务         |
 | `server/xlsx.mjs`、`server/archive.mjs`                       | OpenXML/备份 ZIP 编码与带校验的 ZIP 读取，不依赖 HTTP                  |
 | `server/validation.mjs`、`server/http-body.mjs`               | 输入校验与限量 JSON 请求读取                                           |
-| `server/store.mjs`、`server/password.mjs`                     | 数据结构/迁移/事务、预编译语句缓存与密码哈希                           |
+| `server/store.mjs`、`server/migrations/`、`server/password.mjs` | 初始结构与事务、按版本段排列的兼容迁移、预编译语句缓存与密码哈希       |
 
 功能路由通过参数接收必要的依赖。返回 `undefined` 表示没有匹配路由；匹配后返回结果或抛出带状态码的错误。公开登录接口先处理，其余接口统一鉴权后分派；全局操作通过 `requireMinister(user)`，任务级操作通过 `requireTaskOwnerOrMinister(task, user)`。注册时，正确的一次性邀请码仅能自动创建已审核的干事账号，并在同一事务中轮换为数据库保存的新码；不填写邀请码的申请则保持待审核。附件由 `createAttachmentService()` 持久化；浏览器的任务、成果和工作资料文件通过受限的 multipart 流解析到 `uploads/.pending/`，再原子移动并在同一事务中关联元数据。任一步骤失败都会回收本次新写入或暂存文件。JSON Base64 上传仅为旧客户端兼容保留，其 70 MiB 请求上限可覆盖完整的 5×10 MiB 附件。附件下载从磁盘流式返回；完整备份先在临时目录逐项计算大小与 SHA-256、确认快照前后附件集合未变化，再流式返回 ZIP，避免大附件同时驻留内存。事务边界与原有接口保持一致。
 
@@ -70,7 +71,9 @@
 | `web/views/semester-report.js`   | 学期报告预览与 Markdown 下载                                                |
 | `web/notification-polling.js`     | 登录且页面可见时轮询未读摘要并更新导航角标                                   |
 | `web/views/`                      | 登录/等待审核、布局、任务列表、任务详情、工作资料、通知、成员、个人信息的渲染 |
+| `web/views/detail-markup.js`、`web/views/about.js` | 任务详情各区块及关于页的独立 HTML 模板                     |
 | `web/actions.js`                  | 统一事件注册、通用导航和各业务操作的分派                                      |
+| `web/actions/navigation-actions.js`、`web/actions/notification-actions.js` | 导航与通知的独立事件处理 |
 | `web/actions/shared.js`           | 对话框、表单收尾、浏览器文件读取和粘贴图片合并等通用操作                      |
 | `web/actions/task-actions.js`     | 任务发布/复制预填、修改、认领、指派、提交、审核与任务筛选操作                 |
 | `web/actions/material-actions.js` | 工作资料新增、修改、删除与附件表单操作                                        |
@@ -78,16 +81,16 @@
 | `web/actions/assistant-actions.js` | 小宣全屏会话、个人设置、流式回答、停止/重试、来源、追问、反馈与质量概况      |
 | `web/views/assistant-settings.js` | 小宣模型设置表单与资料索引状态的渲染                                    |
 | `web/browser-tools.js`            | 可选浏览器工具接口；不支持时跳过                                              |
-| `web/style.css`                   | 排版、组件与响应式样式                                                        |
+| `web/style.css`、`web/collaboration.css` | 基础排版/组件、协作/成果库/周视图及打印样式                         |
 | `web/assistant-workspace.css`     | 小宣全屏工作区及其手机布局                                                    |
 
-依赖方向为状态及 UI 工具 → 页面渲染 → 导航 → 操作事件 → 启动入口。页面使用 `data-action` 和 `data-form` 交给统一事件处理。新增网页模块后，必须在 `server/web-assets.mjs` 中加入精确白名单，禁止改为任意路径读取。
+依赖方向为状态及 UI 工具 → 页面渲染 → 导航 → 操作事件 → 启动入口。页面使用 `data-action` 和 `data-form` 交给统一事件处理。新增网页模块后，必须在 `server/web-assets.mjs` 中加入精确白名单，禁止改为任意路径读取。`npm run check:source` 会检查本地导入、网页资源白名单、JS 语法和迁移版本连续性，并在 CI 中执行。
 
 文字草稿存于 `account_drafts`，键由已鉴权用户 ID 与表单类型/对象共同确定；接口只接受指定类型，限制请求大小与字段形状，不保存文件内容及凭证字段。浏览器先写当前标签页，再防抖同步到账号；远端读取不会覆盖用户已开始输入的内容。远端保存失败时本机草稿仍可恢复，成功提交后的删除操作按同一草稿的请求顺序执行。岗位阶段时间存于 `slots.stage_deadline`，为空表示只有任务总截止；旧客户端编辑时省略该字段会保留旧值。周视图使用 `GET /api/tasks/week?start=周一日期`，以北京时间的周一零点到下周一零点查询，不改变任务/岗位本身的权限与操作流程。
 
 ## 常见修改位置
 
-- 注册、个人资料与头像：`views/auth.js`、`views/account.js`、`actions/account-actions.js`、`routes/accounts.mjs`；需要新持久字段时在 `store.mjs` 增加兼容迁移。头像仅接受 PNG/JPG/JPEG/WEBP，最多 2 MiB，经受限 multipart 暂存、校验和原子移动后关联当前用户。
+- 注册、个人资料与头像：`views/auth.js`、`views/account.js`、`actions/account-actions.js`、`routes/accounts.mjs`；需要新持久字段时在 `server/migrations/` 追加兼容迁移。头像仅接受 PNG/JPG/JPEG/WEBP，最多 2 MiB，经受限 multipart 暂存、校验和原子移动后关联当前用户。
 - 邀请码复制：`actions/account-actions.js` 优先调用安全上下文中的 Clipboard API；旧式备用复制必须实际收到 `copy` 事件并写入 `clipboardData` 才能报告成功。邀请码始终显示在可全选的只读输入框中，自动复制失败时保留选区供电脑或手机手动复制。
 - 任务编辑、撤回、指派及提交/审核规则：`actions/task-actions.js`、`routes/task-management.mjs`、`routes/task-claims.mjs`、`tasks/domain.mjs`、`views/detail.js`。部长管理并撤回全部任务，且可取消尚未提交成果的成员认领；副部长仅编辑、指派和审核自己 `created_by` 的任务。任务附件通过 `task_attachments` 关联；“复制任务”由客户端预填并提交来源任务与选中的附件 ID，后端再次校验来源任务管理权限后复用附件记录，不复制文件。移除共享附件时仅在没有其他任务或资源引用后删除元数据和文件。
 - 附件预览与粘贴上传：`routes/downloads.mjs` 的 `previewableMimes` 与 `web/ui.js` 的 `canPreview` 必须同步维护，决定哪些类型可用 `?preview=1` 内联打开；附件列表只渲染预览链接，不生成图片或嵌入标签，确保点击前不请求原文件。`web/actions/shared.js` 的 `attachPastedImages()` 把剪贴板图片合并进表单文件输入，`web/actions.js` 负责在发布/编辑任务和提交成果的对话框中监听 `paste`。

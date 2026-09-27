@@ -1,8 +1,8 @@
 import { S } from './state.js';
 import { clearBrowserModel } from './browser-model.js';
-import { $, esc, notify } from './ui.js';
+import { $, notify } from './ui.js';
 import { api } from './api.js';
-import { navigate, taskHash, notificationPath, rememberList } from './router.js';
+import { navigate } from './router.js';
 import {
   clearDraft,
   clearUserDrafts,
@@ -10,25 +10,14 @@ import {
   closeDialog,
   registerDraftEvents,
 } from './drafts.js';
-import { renderReviews } from './views/reviews.js';
-import { renderNotifications } from './views/notifications.js';
 import { renderTeam } from './views/team.js';
-import {
-  showSemesterPicker,
-  renderSemesterReport,
-  downloadSemesterReport,
-} from './views/semester-report.js';
-import { currentWeekStart, shiftWeek, downloadWeekCalendar } from './views/week.js';
+import { renderSemesterReport } from './views/semester-report.js';
 import { renderMaterialResults } from './views/materials.js';
-import {
-  attachPastedImages,
-  formEnd,
-  modal,
-  renderSelectedFiles,
-  removeSelectedFile,
-} from './actions/shared.js';
+import { attachPastedImages, renderSelectedFiles, removeSelectedFile } from './actions/shared.js';
 import { renderAuth, renderPending } from './views/auth.js';
 import { copyInvite, handleAccountAction, submitAccountForm } from './actions/account-actions.js';
+import { handleNotificationAction } from './actions/notification-actions.js';
+import { handleNavigationAction } from './actions/navigation-actions.js';
 import { handleMaterialAction, submitMaterialForm } from './actions/material-actions.js';
 import { handleShowcaseAction, submitShowcaseForm } from './actions/showcase-actions.js';
 import {
@@ -44,21 +33,8 @@ import {
   selectAssistantFiles,
   submitAssistantForm,
 } from './actions/assistant-actions.js';
-import {
-  startNotificationPolling,
-  stopNotificationPolling,
-  refreshNotificationSummary,
-} from './notification-polling.js';
+import { startNotificationPolling, stopNotificationPolling } from './notification-polling.js';
 let taskSearchTimer = null;
-
-function showAbout() {
-  const name = esc(S.me?.nickname || S.me?.name || '创作者');
-  modal(
-    '关于宣传部协作台',
-    `<section class="about-intro"><button type="button" class="about-pet-scene assistant-pet-button" data-action="assistant-open" aria-label="和小宣对话" ${S.config.assistantEnabled ? '' : 'disabled'}><span class="pet-spark pet-spark-one"></span><span class="pet-spark pet-spark-two"></span><span class="pet-orbit"></span><span class="pet"><span class="pet-antenna"></span><span class="pet-face"><i></i><i></i><b></b></span><span class="pet-cheek pet-cheek-left"></span><span class="pet-cheek pet-cheek-right"></span></span><span class="pet-shadow"></span></button><div class="about-copy"><p class="about-kicker">HELLO，${name}</p><h3>让每一份热情都有回响</h3><p>这里是中国科学技术大学网络空间安全学院学生会宣传部的协作空间：发现任务、清晰交接、沉淀完成的作品。</p><p class="about-pet-note">${S.config.assistantEnabled ? '小宣可以查询协作台信息，也能回答简单日常问题，点击它聊一聊吧。' : '小宣会在这里守候每一次灵感、认领和验收。'}</p>${S.config.assistantEnabled ? '<button type="button" class="primary assistant-about-button" data-action="assistant-open">问问小宣</button>' : ''}</div></section><section class="about-features" aria-label="协作台功能"><div><strong>清楚分工</strong><span>任务、岗位与进度一目了然</span></div><div><strong>安心交付</strong><span>成果审核后沉淀为共享作品</span></div><div><strong>持续协作</strong><span>资料、通知与记录都留在同一处</span></div></section><p class="about-footer">愿每一次认真完成，都能成为下一次创作的起点。</p>`,
-    true,
-  );
-}
 
 async function finishLogin(user) {
   const resume = S.resume,
@@ -136,107 +112,7 @@ async function click(action, button, event) {
     await finishLogin(result.user);
     return;
   }
-  if (action === 'about') {
-    showAbout();
-    return;
-  }
-  if (action === 'nav') {
-    if (button.dataset.view === 'review') S.reviewTask = null;
-    rememberList();
-    if (location.hash === '#' + button.dataset.view) await navigate();
-    else location.hash = button.dataset.view;
-    return;
-  }
-  if (action === 'reload') {
-    await navigate();
-    return;
-  }
-  if (action === 'semester-report') {
-    showSemesterPicker();
-    return;
-  }
-  if (action === 'semester-download') {
-    if (!S.semesterReport) throw Error('请先生成学期报告');
-    downloadSemesterReport(S.semesterReport);
-    return;
-  }
-  if (action === 'week-shift' || action === 'week-today') {
-    S.weekStart =
-      action === 'week-today'
-        ? currentWeekStart()
-        : shiftWeek(S.weekStart || currentWeekStart(), Number(button.dataset.weeks));
-    await navigate();
-    return;
-  }
-  if (action === 'semester-print') {
-    if (!S.semesterReport) throw Error('请先生成学期报告');
-    window.print();
-    return;
-  }
-  if (action === 'week-export') {
-    downloadWeekCalendar();
-    return;
-  }
-  if (action === 'mobile-more') {
-    modal(
-      '更多功能',
-      `<div class="more-menu"><button data-action="nav" data-view="week">周视图</button><button data-action="nav" data-view="materials">工作资料</button><button data-action="nav" data-view="showcase">成果库</button>${['minister', 'vice_minister'].includes(S.me.accessRole) ? '<button data-action="nav" data-view="review">成果审核</button><button data-action="nav" data-view="managed">我负责的任务</button>' : ''}${S.me.accessRole === 'minister' ? '<button data-action="nav" data-view="team">成员与账号</button>' : ''}${S.config.assistantEnabled ? '<button data-action="assistant-open">问问小宣</button>' : ''}<button data-action="nav" data-view="account">个人信息</button></div>`,
-    );
-    return;
-  }
-  if (action === 'metric') {
-    if (button.dataset.view === 'review') S.reviewTask = null;
-    rememberList();
-    S.nextListState = {
-      view: button.dataset.view,
-      filter: button.dataset.filter,
-      query: '',
-      scroll: 0,
-    };
-    if (location.hash === '#' + button.dataset.view) await navigate();
-    else location.hash = button.dataset.view;
-    return;
-  }
-  if (action === 'clear-task-filter') {
-    S.filter = '全部';
-    S.query = '';
-    S.nextListState = { view: S.view, filter: '全部', query: '', scroll: 0 };
-    await navigate();
-    return;
-  }
-  if (action === 'review-task') {
-    S.reviewTask = button.dataset.id;
-    location.hash = 'review';
-    return;
-  }
-  if (action === 'review-clear') {
-    S.reviewTask = null;
-    renderReviews();
-    return;
-  }
-  if (action === 'team-range-clear') {
-    S.teamRange = null;
-    await navigate();
-    return;
-  }
-  if (action === 'choose-my-work') {
-    const claims = S.detail.slots.flatMap((slot) =>
-      slot.claims
-        .filter(
-          (claim) => claim.user_id === S.me.id && ['active', 'revision'].includes(claim.status),
-        )
-        .map((claim) => ({ ...claim, slot: slot.name })),
-    );
-    modal(
-      '选择要提交的岗位',
-      `<div class="more-menu">${claims.map((claim) => `<button data-action="submit" data-id="${claim.id}">${esc(claim.slot)} · ${claim.status === 'revision' ? '修改并重交' : '提交成果'}</button>`).join('')}</div>`,
-    );
-    return;
-  }
-  if (action === 'focus-slots') {
-    document.getElementById('task-slots')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    return;
-  }
+  if (await handleNavigationAction(action, button)) return;
   if (action === 'remove-file') {
     removeSelectedFile(button);
     return;
@@ -245,68 +121,7 @@ async function click(action, button, event) {
     button.closest('form')._controller?.abort();
     return;
   }
-  if (action === 'notifications-more') {
-    const data = await api(notificationPath(S.notificationCursor));
-    const seen = new Set(S.notifications.map((item) => item.id));
-    S.notifications.push(...data.items.filter((item) => !seen.has(item.id)));
-    S.notificationCursor = data.nextCursor;
-    S.notificationUnread = data.unread;
-    S.notificationReadCount = data.readCount;
-    renderNotifications();
-    return;
-  }
-  if (action === 'notification-filter') {
-    S.notificationFilter.unread = button.dataset.unread === '1';
-    await navigate();
-    return;
-  }
-  if (action === 'notifications-read-all') {
-    await api('/api/notifications/read-all', 'POST', {});
-    S.notifications.forEach((item) => {
-      item.readAt ||= new Date().toISOString();
-    });
-    S.notificationUnread = 0;
-    await navigate();
-    return;
-  }
-  if (action === 'notification-read' || action === 'notification-delete') {
-    await api(
-      '/api/notifications/' +
-        encodeURIComponent(button.dataset.id) +
-        '/' +
-        (action === 'notification-read' ? 'read' : 'delete'),
-      'POST',
-      {},
-    );
-    const item = S.notifications.find((item) => item.id === button.dataset.id);
-    if (action === 'notification-delete') {
-      S.notifications = S.notifications.filter((item) => item.id !== button.dataset.id);
-      S.notificationReadCount = Math.max(0, S.notificationReadCount - 1);
-    } else if (item && !item.readAt) {
-      item.readAt = new Date().toISOString();
-      S.notificationUnread = Math.max(0, S.notificationUnread - 1);
-      S.notificationReadCount++;
-      if (S.notificationFilter.unread)
-        S.notifications = S.notifications.filter((other) => other.id !== item.id);
-    }
-    renderNotifications();
-    await refreshNotificationSummary();
-    return;
-  }
-  if (action === 'notifications-delete-read') {
-    modal(
-      '清空已读通知',
-      '<form data-form="notifications-delete-read"><div class="notice">清空所有已读通知（包含尚未加载的历史），未读通知保留；操作不可撤销。</div>' +
-        formEnd('确认清空') +
-        '</form>',
-    );
-    return;
-  }
-  if (action === 'notification-open') {
-    await api('/api/notifications/' + encodeURIComponent(button.dataset.id) + '/read', 'POST', {});
-    location.hash = taskHash(button.dataset.task, button.dataset.claim, button.dataset.submission);
-    return;
-  }
+  if (await handleNotificationAction(action, button)) return;
   if (action === 'logout') {
     clearTimeout(taskSearchTimer);
     await api('/api/logout', 'POST', {});

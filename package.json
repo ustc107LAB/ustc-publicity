@@ -10,6 +10,7 @@
     "web": "node server/web.mjs",
     "web:demo": "node server/web.mjs --demo",
     "test": "node --test test/*.test.mjs",
+    "check:source": "node scripts/check-source.mjs",
     "members": "node --env-file-if-exists=.env server/manage.mjs",
     "format": "prettier --write \"server/**/*.mjs\" \"scripts/**/*.mjs\" \"web/**/*.{js,css,html}\" \"test/**/*.mjs\"",
     "format:check": "prettier --check \"server/**/*.mjs\" \"scripts/**/*.mjs\" \"web/**/*.{js,css,html}\" \"test/**/*.mjs\"",

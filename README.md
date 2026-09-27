@@ -183,9 +183,9 @@ node scripts/restore-backup.mjs --input "D:\safe-backups\ustc-publicity-backup.z
 
 运行 `npm test` 检查权限、并发认领、历史版本、网页登录、学号注册审核、部长/副部长分级、附件提交、Excel 导出、后台提醒、健康检查、指标接口和备份恢复流程。还覆盖前端模块加载和轻量 DOM 环境下的页面导航，以及小宣规则检索、来源标注和旧版数据库迁移；详细结果见 `验证记录.md`。浏览器检查使用独立演示数据，不能替代真实手机、公网或压力测试。
 
-代码已按功能拆分，目录职责、依赖方向和常见修改位置见 [ARCHITECTURE.md](ARCHITECTURE.md)。开发时先 `npm ci` 安装锁定版本的运行及格式工具，再用 `npm run format` 整理代码、`npm run format:check` 检查格式。
+代码已按功能拆分，目录职责、依赖方向和常见修改位置见 [ARCHITECTURE.md](ARCHITECTURE.md)。开发时先 `npm ci` 安装锁定版本的运行及格式工具，再用 `npm run format` 整理代码、`npm run format:check` 检查格式、`npm run check:source` 检查 JS 语法、本地导入、网页资源白名单和迁移版本连续性。
 
-仓库中的 `.github/workflows/checks.yml` 会在提交到 `main` 或发起 Pull Request 时执行依赖安装、格式检查、单元/接口测试及 Chromium 浏览器脚本。它验证演示数据中的关键交互，不能代替正式站点与真实手机的验收。
+仓库中的 `.github/workflows/checks.yml` 会在提交到 `main` 或发起 Pull Request 时执行依赖安装、格式与源码结构检查、单元/接口测试及 Chromium 浏览器脚本。它验证演示数据中的关键交互，不能代替正式站点与真实手机的验收。
 
 - `web/`：自适应网页界面。
 - `server/`：登录、会话、数据库、任务及成果 API。

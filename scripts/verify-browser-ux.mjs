@@ -84,6 +84,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('.focus-more summary').click();
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(dir, 'desktop-home.png'), fullPage: true });
+    await page.locator('.sidebar [data-action="about"]').click();
+    assert.match(await page.locator('#dialog .about-copy').textContent(), /让每一份热情都有回响/);
+    await page.locator('#dialog [data-action="close"]').click();
     await page.locator('#search').fill('临时搜索');
     await page.locator('[data-action="create"]').click();
     await page.waitForTimeout(450);
@@ -487,6 +490,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
           checks: [
             'responsive-layout-320-390-768-1024-1440',
             'priority-disclosure',
+            'about-dialog-module',
             'form-width-and-detail-reading-order',
             'empty-filter-recovery',
             'search-does-not-close-new-task-form',
