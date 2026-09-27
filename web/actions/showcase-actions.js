@@ -17,7 +17,33 @@ export function showcasePath(cursor = '') {
   return '/api/showcase?' + params;
 }
 
+export function formatPublishedDate(value) {
+  const date = String(value || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date)
+    ? `${date.slice(0, 4)}年${date.slice(5, 7)}月${date.slice(8, 10)}日`
+    : '';
+}
+
+export function parsePublishedDate(value) {
+  if (!String(value || '').trim()) return null;
+  const match = String(value)
+    .trim()
+    .match(/^(\d{4})\s*[年/.-]\s*(\d{1,2})\s*[月/.-]\s*(\d{1,2})\s*日?$/);
+  if (!match) throw Error('发布时间请按“2026年09月27日”填写');
+  const iso = `${match[1]}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  const date = new Date(iso + 'T00:00:00Z');
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== iso)
+    throw Error('发布时间不是有效日期');
+  return iso;
+}
+
 export async function handleShowcaseAction(action, button) {
+  if (action === 'showcase-pick-date') {
+    const picker = button.closest('form')?.querySelector('.published-date-picker');
+    if (picker?.showPicker) picker.showPicker();
+    else picker?.focus();
+    return true;
+  }
   if (action === 'showcase-preview') {
     const card = button.closest('.showcase-card');
     card.querySelector('.showcase-preview')?.remove();
@@ -70,13 +96,13 @@ export async function handleShowcaseAction(action, button) {
   if (!item || !item.canManage) throw Error('成果已更新，请刷新页面');
   modal(
     '成果发布记录',
-    `<form data-form="showcase-save" data-id="${esc(item.submissionId)}"><p class="small">${esc(item.taskTitle)} · ${esc(item.slotName)} · 第 ${item.version} 版</p><label>发布渠道<input name="channel" maxlength="80" placeholder="如学院公众号" value="${esc(item.channel || '')}"></label><label>发布链接<input name="url" type="url" maxlength="2000" placeholder="https://…" value="${esc(item.publishedUrl || '')}"></label><label>发布时间<input name="publishedAt" type="date" value="${esc(item.publishedAt?.slice(0, 10) || '')}"></label><label>备注<textarea name="note" maxlength="500" placeholder="如原文件位置、授权说明…">${esc(item.publicationNote || '')}</textarea></label><label class="check"><input type="checkbox" name="featured" value="1" ${item.featured ? 'checked' : ''}>设为优秀示例</label>${formEnd('保存发布记录')}</form>`,
+    `<form data-form="showcase-save" data-id="${esc(item.submissionId)}"><p class="small">${esc(item.taskTitle)} · ${esc(item.slotName)} · 第 ${item.version} 版</p><label>发布渠道<input name="channel" maxlength="80" placeholder="如学院公众号" value="${esc(item.channel || '')}"></label><label>发布链接<input name="url" type="url" maxlength="2000" placeholder="https://…" value="${esc(item.publishedUrl || '')}"></label><label>发布时间（年/月/日）<span class="published-date-control"><input name="publishedAt" type="text" maxlength="12" placeholder="年/月/日" value="${esc(formatPublishedDate(item.publishedAt))}" autocomplete="off"><button type="button" class="published-date-button" data-action="showcase-pick-date" aria-label="从日历选择发布时间">📅</button><input class="published-date-picker" type="date" value="${esc(item.publishedAt?.slice(0, 10) || '')}" tabindex="-1" aria-hidden="true"></span></label><label>备注<textarea name="note" maxlength="500" placeholder="如原文件位置、授权说明…">${esc(item.publicationNote || '')}</textarea></label><label class="check"><input type="checkbox" name="featured" value="1" ${item.featured ? 'checked' : ''}>设为优秀示例</label>${formEnd('保存发布记录')}</form>`,
   );
   document
     .querySelector('#dialog form[data-form="showcase-save"] label.check')
     ?.insertAdjacentHTML(
       'beforebegin',
-      `<label>作品类型<select name="category">${['', '推文', '海报', '摄影', '视频', '其他'].map((value) => `<option value="${value}" ${item.category === value ? 'selected' : ''}>${value || '未分类'}</option>`).join('')}</select></label><label>活动类型<select name="activityType">${['', '迎新', '科普', '节庆', '日常', '其他'].map((value) => `<option value="${value}" ${item.activityType === value ? 'selected' : ''}>${value || '未分类'}</option>`).join('')}</select></label><label>主题标签（逗号分隔，最多 5 个）<input name="tags" maxlength="120" value="${esc((item.tags || []).join('，'))}" placeholder="如迎新，科普"></label><label>素材来源与署名<input name="sourceCredit" maxlength="200" value="${esc(item.sourceCredit || '')}"></label><label>使用范围<input name="useScope" maxlength="200" value="${esc(item.useScope || '')}" placeholder="如部门内部复用，公开发布须再次确认"></label>`,
+      `<label>作品类型<select name="category">${['', '推文', '新闻稿', '海报', '摄影', '其他', ...(item.category === '视频' ? ['视频'] : [])].map((value) => `<option value="${value}" ${item.category === value ? 'selected' : ''}>${value || '未分类'}${value === '视频' ? '（旧记录）' : ''}</option>`).join('')}</select></label><label>活动类型<select name="activityType">${['', '德', '智', '体', '美', '劳', '其他', ...(['迎新', '科普', '节庆', '日常'].includes(item.activityType) ? [item.activityType] : [])].map((value) => `<option value="${value}" ${item.activityType === value ? 'selected' : ''}>${value || '未分类'}${['迎新', '科普', '节庆', '日常'].includes(value) ? '（旧记录）' : ''}</option>`).join('')}</select></label><label>主题标签（逗号分隔，最多 5 个）<input name="tags" maxlength="120" value="${esc((item.tags || []).join('，'))}" placeholder="如迎新，科普"></label><label>素材来源与署名<input name="sourceCredit" maxlength="200" value="${esc(item.sourceCredit || '')}"></label><label>使用范围<input name="useScope" maxlength="200" value="${esc(item.useScope || '')}" placeholder="如部门内部复用，公开发布须再次确认"></label>`,
     );
   return true;
 }
@@ -94,7 +120,7 @@ export async function submitShowcaseForm(type, form, data) {
   await api('/api/showcase/' + encodeURIComponent(form.dataset.id), 'PUT', {
     channel: data.channel,
     url: data.url,
-    publishedAt: data.publishedAt || null,
+    publishedAt: parsePublishedDate(data.publishedAt),
     note: data.note,
     featured: data.featured === '1',
     category: data.category,

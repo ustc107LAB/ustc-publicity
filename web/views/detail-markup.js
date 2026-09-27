@@ -22,8 +22,14 @@ function renderHeading(task, context) {
       </div></details>`
       : '';
   const returnLabel =
-    { mine: '我的工作', review: '成果审核', managed: '我负责的任务', week: '周视图' }[listReturn] ||
-    '任务大厅';
+    {
+      mine: '我的工作',
+      'mine/month': '我的月历',
+      review: '成果审核',
+      managed: '我负责的任务',
+      materials: '工作资料',
+      'materials/showcase': '成果库',
+    }[listReturn] || '任务大厅';
   return `<div class="task-heading">
     <button class="ghost back" data-action="nav" data-view="${esc(listReturn || 'all')}">← 返回${returnLabel}</button>
     <div class="task-heading-main"><div>

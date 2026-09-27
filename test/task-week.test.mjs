@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { unzipSync } from 'fflate';
 import { createApp } from '../server/app.mjs';
-import { weekCalendar } from '../web/views/week.js';
+import { currentMonthStart, shiftMonth } from '../web/views/month.js';
 
 test('stage deadlines appear in the Beijing week and survive legacy edits', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'publicity-week-'));
@@ -87,11 +88,59 @@ test('stage deadlines appear in the Beijing week and survive legacy edits', asyn
   );
   assert.equal(events[0].mine, 1);
   assert.equal(events[0].slotName, '撰稿');
-  const calendar = weekCalendar(events, start);
-  assert.match(calendar.filename, /\.ics$/);
-  assert.match(calendar.content, /BEGIN:VCALENDAR\r\n/);
-  assert.equal((calendar.content.match(/BEGIN:VEVENT/g) || []).length, 2);
-  assert.match(calendar.content, /SUMMARY:下周专题/);
+  const monthStart = new Date(Date.parse(dueAt) + 8 * 3600000).toISOString().slice(0, 7) + '-01';
+  assert.equal((await request('/api/tasks/month?start=2026-09-22', member)).status, 400);
+  assert.equal((await request('/api/tasks/month?start=2026-02-01', member)).status, 200);
+  assert.equal((await fetch(base + '/api/tasks/month/export?start=' + monthStart)).status, 401);
+  const unrelated = await request('/api/tasks', minister, 'POST', {
+    title: '其他成员的任务',
+    description: '不应出现在本人的月历',
+    deadline: dueAt,
+    slots: [{ name: '摄影', capacity: 1, hours: 2, stageDeadline: stageAt }],
+  });
+  assert.equal(unrelated.status, 200);
+  const month = await request('/api/tasks/month?start=' + monthStart, member);
+  assert.equal(month.status, 200);
+  const expectedKinds = events
+    .filter((item) =>
+      new Date(Date.parse(item.dueAt) + 8 * 3600000)
+        .toISOString()
+        .startsWith(monthStart.slice(0, 7)),
+    )
+    .map((item) => item.kind);
+  assert.deepEqual(
+    month.data.events.filter((item) => item.taskId === created.data.id).map((item) => item.kind),
+    expectedKinds,
+  );
+  const stageMonth = new Date(Date.parse(stageAt) + 8 * 3600000).toISOString().slice(0, 7) + '-01';
+  assert.equal(
+    (await request('/api/tasks/month?start=' + stageMonth, member)).data.events.some(
+      (item) => item.kind === 'stage' && item.taskId === created.data.id,
+    ),
+    true,
+  );
+  assert.equal(
+    month.data.events.some((item) => item.taskId === unrelated.data.id),
+    false,
+  );
+  const ownerMonth = await request('/api/tasks/month?start=' + monthStart, minister);
+  assert.equal(
+    ownerMonth.data.events.some((item) => item.taskId === unrelated.data.id),
+    true,
+  );
+  const exportResponse = await fetch(base + '/api/tasks/month/export?start=' + monthStart, {
+    headers: { Cookie: member },
+  });
+  assert.equal(exportResponse.status, 200);
+  assert.match(exportResponse.headers.get('content-type'), /spreadsheetml/);
+  assert.match(exportResponse.headers.get('content-disposition'), /\.xlsx/);
+  const workbook = unzipSync(new Uint8Array(await exportResponse.arrayBuffer()));
+  assert.match(new TextDecoder().decode(workbook['xl/workbook.xml']), /月度安排/);
+  const sheet = new TextDecoder().decode(workbook['xl/worksheets/sheet1.xml']);
+  assert.match(sheet, /下周专题/);
+  assert.doesNotMatch(sheet, /其他成员的任务/);
+  assert.match(currentMonthStart(Date.parse(dueAt)), /^20\d{2}-\d{2}-01$/);
+  assert.equal(shiftMonth('2026-12-01', 1), '2027-01-01');
   const oldClientUpdate = {
     title: input.title,
     description: input.description + '。',

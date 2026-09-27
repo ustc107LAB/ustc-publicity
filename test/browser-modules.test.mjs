@@ -285,7 +285,9 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     ['#team', '待审核注册'],
     ['#account', '个人信息'],
     ['#materials', '工作资料'],
+    ['#materials/showcase', '成果库'],
     ['#mine', '我的工作'],
+    ['#mine/month', '月视图'],
     ['#notifications', '通知中心'],
     ['#review', '待审核'],
   ]) {
@@ -294,6 +296,8 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     assert.equal(nodes.get('#dialog').open, false);
     assert.match(nodes.get('#main').innerHTML, new RegExp(text));
   }
+  assert.doesNotMatch(nodes.get('#app').innerHTML, /data-view="week"/);
+  assert.doesNotMatch(nodes.get('#app').innerHTML, /data-view="showcase"/);
   location.hash = '#task/' + taskId;
   await navigate();
   assert.match(nodes.get('#main').innerHTML, /工作要求/);

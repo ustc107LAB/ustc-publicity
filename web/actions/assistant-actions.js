@@ -35,7 +35,7 @@ export const isNearBottom = (element) =>
 
 function safeHash(value) {
   const hash = String(value || '');
-  return /^#(?:all|mine|managed|week|materials|showcase|notifications|review|team|account|assistant|task\/[a-f0-9-]{36}(?:\/claim\/[a-f0-9-]{36})?(?:\/submission\/[a-f0-9-]{36})?|materials\/[a-f0-9-]{36})$/i.test(
+  return /^#(?:all|mine(?:\/month)?|managed|week|materials(?:\/showcase)?|showcase|notifications|review|team|account|assistant|task\/[a-f0-9-]{36}(?:\/claim\/[a-f0-9-]{36})?(?:\/submission\/[a-f0-9-]{36})?|materials\/[a-f0-9-]{36})$/i.test(
     hash,
   )
     ? hash

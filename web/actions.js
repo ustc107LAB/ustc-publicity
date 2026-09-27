@@ -19,7 +19,12 @@ import { copyInvite, handleAccountAction, submitAccountForm } from './actions/ac
 import { handleNotificationAction } from './actions/notification-actions.js';
 import { handleNavigationAction } from './actions/navigation-actions.js';
 import { handleMaterialAction, submitMaterialForm } from './actions/material-actions.js';
-import { handleShowcaseAction, submitShowcaseForm } from './actions/showcase-actions.js';
+import {
+  formatPublishedDate,
+  parsePublishedDate,
+  handleShowcaseAction,
+  submitShowcaseForm,
+} from './actions/showcase-actions.js';
 import {
   handleTaskAction,
   submitTaskForm,
@@ -61,8 +66,9 @@ async function finishLogin(user) {
     S.taskPaging = false;
     S.taskDashboard = null;
     S.taskNextCursor = null;
-    S.weekStart = '';
-    S.weekEvents = [];
+    S.monthStart = '';
+    S.monthEvents = [];
+    S.monthTruncated = false;
     S.materials = [];
     S.showcaseItems = [];
     S.showcaseCursor = null;
@@ -354,6 +360,18 @@ export function registerEvents() {
   });
   document.addEventListener('input', (event) => {
     const target = event.target;
+    if (target.name === 'publishedAt' && target.type === 'text') {
+      const picker = target
+        .closest('.published-date-control')
+        ?.querySelector('.published-date-picker');
+      if (picker) {
+        try {
+          picker.value = parsePublishedDate(target.value) || '';
+        } catch {
+          picker.value = '';
+        }
+      }
+    }
     if (target.id === 'search') {
       S.query = target.value;
       if (S.taskPaging) {
@@ -398,6 +416,12 @@ export function registerEvents() {
   document.addEventListener('change', async (event) => {
     const target = event.target;
     try {
+      if (target.classList?.contains('published-date-picker')) {
+        const text = target
+          .closest('.published-date-control')
+          ?.querySelector('[name="publishedAt"]');
+        if (text) text.value = formatPublishedDate(target.value);
+      }
       if (target.type === 'file') {
         if (target.closest('form')?.dataset.form === 'assistant') selectAssistantFiles(target);
         else renderSelectedFiles(target.closest('form'));

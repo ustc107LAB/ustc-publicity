@@ -5,6 +5,10 @@ import { fail, link, str } from '../validation.mjs';
 import { requireMinister } from '../permissions.mjs';
 
 const uuid = /^[a-f0-9-]{36}$/;
+const categories = ['推文', '新闻稿', '海报', '摄影', '其他'];
+const activityTypes = ['德', '智', '体', '美', '劳', '其他'];
+const oldCategories = ['视频'];
+const oldActivityTypes = ['迎新', '科普', '节庆', '日常'];
 
 export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
   return async function showcase({ req, path, method, user, requestUrl }) {
@@ -17,10 +21,10 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       const semester = params.get('semester') || '';
       if (semester && !/^20\d{2}-(spring|autumn)$/.test(semester)) fail(400, '学期格式无效');
       const category = params.get('category') || '';
-      if (category && !['推文', '海报', '摄影', '视频', '其他'].includes(category))
+      if (category && ![...categories, ...oldCategories].includes(category))
         fail(400, '作品类型无效');
       const activity = params.get('activity') || '';
-      if (activity && !['迎新', '科普', '节庆', '日常', '其他'].includes(activity))
+      if (activity && ![...activityTypes, ...oldActivityTypes].includes(activity))
         fail(400, '活动类型无效');
       const tag = (params.get('tag') || '').trim();
       if (tag.length > 20) fail(400, '标签过长');
@@ -213,13 +217,21 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       input.category === undefined
         ? previous?.category || ''
         : str(input.category, '作品类型', 20, true);
-    if (category && !['推文', '海报', '摄影', '视频', '其他'].includes(category))
+    if (
+      category &&
+      !categories.includes(category) &&
+      !(category === previous?.category && oldCategories.includes(category))
+    )
       fail(400, '作品类型无效');
     const activityType =
       input.activityType === undefined
         ? previous?.activity_type || ''
         : str(input.activityType, '活动类型', 20, true);
-    if (activityType && !['迎新', '科普', '节庆', '日常', '其他'].includes(activityType))
+    if (
+      activityType &&
+      !activityTypes.includes(activityType) &&
+      !(activityType === previous?.activity_type && oldActivityTypes.includes(activityType))
+    )
       fail(400, '活动类型无效');
     const tags = input.tags === undefined ? JSON.parse(previous?.tags_json || '[]') : input.tags;
     if (

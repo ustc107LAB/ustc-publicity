@@ -6,7 +6,7 @@ import { shell } from './views/shell.js';
 import { renderList } from './views/tasks.js';
 import { renderReviews } from './views/reviews.js';
 import { renderShowcase } from './views/showcase.js';
-import { currentWeekStart, renderWeek } from './views/week.js';
+import { currentMonthStart, renderMonth } from './views/month.js';
 import { showcasePath } from './actions/showcase-actions.js';
 import { renderTeam } from './views/team.js';
 import { renderAccount } from './views/account.js';
@@ -18,7 +18,7 @@ let routeSequence = 0,
   routeController = null;
 const lists = ['all', 'mine', 'managed', 'review'];
 export function rememberList() {
-  if (lists.includes(S.view))
+  if (lists.includes(S.view) && S.currentHash !== '#mine/month')
     S.listStates[S.view] = { filter: S.filter, query: S.query, scroll: globalThis.scrollY || 0 };
 }
 export function taskHash(id, claimId = '', submissionId = '') {
@@ -51,15 +51,18 @@ export async function navigate() {
   routeController?.abort();
   const controller = new AbortController();
   routeController = controller;
-  const seq = ++routeSequence,
-    route = location.hash.slice(1) || 'all',
-    [view, id, ...focus] = route.split('/');
+  const seq = ++routeSequence;
+  let route = location.hash.slice(1) || 'all';
+  if (route === 'week' || route === 'showcase') {
+    route = route === 'week' ? 'mine/month' : 'materials/showcase';
+    if (typeof history !== 'undefined') history.replaceState(null, '', '#' + route);
+    else location.hash = route;
+  }
+  const [view, id, ...focus] = route.split('/');
   const previousView = S.view;
   S.view = [
     ...lists,
     'materials',
-    'showcase',
-    'week',
     'notifications',
     'team',
     'account',
@@ -68,8 +71,13 @@ export async function navigate() {
   ].includes(view)
     ? view
     : 'all';
-  if (S.view === 'task' && (lists.includes(previousView) || previousView === 'week'))
-    S.listReturn = previousView;
+  if (S.view === 'task' && (lists.includes(previousView) || previousView === 'materials'))
+    S.listReturn =
+      S.currentHash === '#mine/month' || S.currentHash === '#materials/showcase'
+        ? S.currentHash.slice(1)
+        : previousView;
+  const mineMonth = S.view === 'mine' && id === 'month';
+  const materialShowcase = S.view === 'materials' && id === 'showcase';
   if (lists.includes(S.view)) {
     const saved = S.nextListState?.view === S.view ? S.nextListState : S.listStates[S.view];
     S.filter = saved?.filter || '全部';
@@ -91,12 +99,12 @@ export async function navigate() {
         ? api(notificationPath(), 'GET', undefined, options)
         : api('/api/notifications/summary', 'GET', undefined, options).catch(() => null);
     let pageRequest = Promise.resolve(null);
-    if (S.view === 'materials') pageRequest = api('/api/materials', 'GET', undefined, options);
-    else if (S.view === 'showcase') pageRequest = api(showcasePath(), 'GET', undefined, options);
-    else if (S.view === 'week') {
-      S.weekStart ||= currentWeekStart();
+    if (materialShowcase) pageRequest = api(showcasePath(), 'GET', undefined, options);
+    else if (S.view === 'materials') pageRequest = api('/api/materials', 'GET', undefined, options);
+    else if (mineMonth) {
+      S.monthStart ||= currentMonthStart();
       pageRequest = api(
-        '/api/tasks/week?' + new URLSearchParams({ start: S.weekStart }),
+        '/api/tasks/month?' + new URLSearchParams({ start: S.monthStart }),
         'GET',
         undefined,
         options,
@@ -145,14 +153,14 @@ export async function navigate() {
     if (registrations) S.registrations = registrations;
     shell();
     if (S.view === 'notifications') renderNotifications();
-    else if (S.view === 'showcase') {
+    else if (materialShowcase) {
       S.showcaseItems = pageData.items;
       S.showcaseCursor = pageData.nextCursor;
       renderShowcase();
-    } else if (S.view === 'week') {
-      S.weekEvents = pageData.events;
-      S.weekTruncated = pageData.truncated;
-      renderWeek();
+    } else if (mineMonth) {
+      S.monthEvents = pageData.events;
+      S.monthTruncated = pageData.truncated;
+      renderMonth();
     } else if (S.view === 'materials') {
       S.materials = pageData;
       renderMaterials();
@@ -182,7 +190,7 @@ export async function navigate() {
       const submissionIndex = focus.indexOf('submission'),
         claimIndex = focus.indexOf('claim');
       const focusId =
-        S.view === 'materials' && id
+        S.view === 'materials' && id && !materialShowcase
           ? 'material-' + id
           : submissionIndex >= 0
             ? 'submission-' + focus[submissionIndex + 1]
@@ -194,7 +202,11 @@ export async function navigate() {
         if (target.tagName === 'DETAILS') target.open = true;
         target.scrollIntoView({ block: 'center' });
         target.focus({ preventScroll: true });
-      } else window.scrollTo?.(0, lists.includes(S.view) ? S.listStates[S.view]?.scroll || 0 : 0);
+      } else
+        window.scrollTo?.(
+          0,
+          lists.includes(S.view) && !mineMonth ? S.listStates[S.view]?.scroll || 0 : 0,
+        );
     };
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore);
     else restore();

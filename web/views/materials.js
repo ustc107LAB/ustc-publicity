@@ -6,6 +6,10 @@ const categories = {
   example: '示例资料',
 };
 
+export function materialsTabs(active) {
+  return `<nav class="view-tabs" aria-label="工作资料分类"><a href="#materials" ${active === 'materials' ? 'aria-current="page"' : ''}>工作要求与示例</a><a href="#materials/showcase" ${active === 'showcase' ? 'aria-current="page"' : ''}>成果库</a></nav>`;
+}
+
 function materialCard(material) {
   const attachments = material.attachments || [];
   const indexed = attachments.filter((attachment) => attachment.index_status === 'ready').length;
@@ -57,7 +61,7 @@ function renderMaterials() {
     ),
   ];
   $('#main').innerHTML =
-    `<div class="page-heading row wrap"><div><h1>工作资料</h1><p class="muted">集中查看工作要求、格式规范和优秀示例。资料链接与附件仅供已审核成员使用。</p></div>${isMinister(S.me) ? '<button class="primary" data-action="create-material">＋ 新增资料</button>' : ''}</div><div class="notice">部长可以新增、编辑或删除资料；副部长和干事可查看、打开链接及下载附件。</div><div class="toolbar"><input id="material-search" type="search" placeholder="搜索资料、说明或文件名…" aria-label="搜索资料" value="${esc(S.materialQuery)}"><label>适用岗位<select id="material-audience"><option value="">全部岗位</option>${audiences.map((value) => `<option ${value === S.materialAudience ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select></label></div><div class="stack material-sections">${section('requirement')}${section('example')}</div>`;
+    `<div class="page-heading row wrap"><div><h1>工作资料</h1><p class="muted">集中查看工作要求、格式规范和优秀示例。资料链接与附件仅供已审核成员使用。</p></div>${isMinister(S.me) ? '<button class="primary" data-action="create-material">＋ 新增资料</button>' : ''}</div>${materialsTabs('materials')}<div class="notice">部长可以新增、编辑或删除资料；副部长和干事可查看、打开链接及下载附件。</div><div class="toolbar"><input id="material-search" type="search" placeholder="搜索资料、说明或文件名…" aria-label="搜索资料" value="${esc(S.materialQuery)}"><label>适用岗位<select id="material-audience"><option value="">全部岗位</option>${audiences.map((value) => `<option ${value === S.materialAudience ? 'selected' : ''}>${esc(value)}</option>`).join('')}</select></label></div><div class="stack material-sections">${section('requirement')}${section('example')}</div>`;
 }
 
 export { renderMaterials };

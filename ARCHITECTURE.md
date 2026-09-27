@@ -66,7 +66,7 @@
 | `web/ui.js`                       | DOM 查询、HTML 转义、日期、状态和提示                                         |
 | `web/router.js`                   | 根据 hash 并行加载数据并取消过期导航                                          |
 | `web/drafts.js`                   | 表单快照、本机暂存、账号草稿同步与恢复                                        |
-| `web/views/week.js`              | 按北京时间显示一周的任务截止与岗位阶段目标                                   |
+| `web/views/month.js`             | “我的工作”内按北京时间显示本人相关的月度截止与岗位节点，下载 Excel             |
 | `web/views/showcase.js`、`web/actions/showcase-actions.js` | 成果库列表、筛选、分页与发布记录表单                         |
 | `web/views/semester-report.js`   | 学期报告预览与 Markdown 下载                                                |
 | `web/notification-polling.js`     | 登录且页面可见时轮询未读摘要并更新导航角标                                   |
@@ -81,12 +81,12 @@
 | `web/actions/assistant-actions.js` | 小宣全屏会话、个人设置、流式回答、停止/重试、来源、追问、反馈与质量概况      |
 | `web/views/assistant-settings.js` | 小宣模型设置表单与资料索引状态的渲染                                    |
 | `web/browser-tools.js`            | 可选浏览器工具接口；不支持时跳过                                              |
-| `web/style.css`、`web/collaboration.css` | 基础排版/组件、协作/成果库/周视图及打印样式                         |
+| `web/style.css`、`web/collaboration.css` | 基础排版/组件、协作/成果库/月视图及打印样式                         |
 | `web/assistant-workspace.css`     | 小宣全屏工作区及其手机布局                                                    |
 
 依赖方向为状态及 UI 工具 → 页面渲染 → 导航 → 操作事件 → 启动入口。页面使用 `data-action` 和 `data-form` 交给统一事件处理。新增网页模块后，必须在 `server/web-assets.mjs` 中加入精确白名单，禁止改为任意路径读取。`npm run check:source` 会检查本地导入、网页资源白名单、JS 语法和迁移版本连续性，并在 CI 中执行。
 
-文字草稿存于 `account_drafts`，键由已鉴权用户 ID 与表单类型/对象共同确定；接口只接受指定类型，限制请求大小与字段形状，不保存文件内容及凭证字段。浏览器先写当前标签页，再防抖同步到账号；远端读取不会覆盖用户已开始输入的内容。远端保存失败时本机草稿仍可恢复，成功提交后的删除操作按同一草稿的请求顺序执行。岗位阶段时间存于 `slots.stage_deadline`，为空表示只有任务总截止；旧客户端编辑时省略该字段会保留旧值。周视图使用 `GET /api/tasks/week?start=周一日期`，以北京时间的周一零点到下周一零点查询，不改变任务/岗位本身的权限与操作流程。
+文字草稿存于 `account_drafts`，键由已鉴权用户 ID 与表单类型/对象共同确定；接口只接受指定类型，限制请求大小与字段形状，不保存文件内容及凭证字段。浏览器先写当前标签页，再防抖同步到账号；远端读取不会覆盖用户已开始输入的内容。远端保存失败时本机草稿仍可恢复，成功提交后的删除操作按同一草稿的请求顺序执行。岗位阶段时间存于 `slots.stage_deadline`，为空表示只有任务总截止；旧客户端编辑时省略该字段会保留旧值。月视图使用 `GET /api/tasks/month?start=月份首日`，以北京时间的月初至下月月初查询，只返回当前成员已认领或负责的活动任务与岗位节点；`GET /api/tasks/month/export` 复用相同范围和权限生成 Excel，旧的周接口继续兼容客户端。页面路由 `#mine/month` 和 `#materials/showcase` 分别归属“我的工作”和“工作资料”，旧独立页面链接会重定向。
 
 ## 常见修改位置
 

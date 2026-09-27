@@ -421,22 +421,54 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       fullPage: true,
     });
     await page.setViewportSize({ width: 1440, height: 960 });
-    await page.locator('[data-action="nav"][data-view="week"]').first().click();
+    await page.locator('[data-action="nav"][data-view="mine"]').first().click();
+    await page.locator('.view-tabs a[href="#mine/month"]').click();
+    await page.locator('.month-grid').waitFor();
+    await page.locator('[data-action="month-shift"][data-months="1"]').click();
+    await page.locator('[data-action="month-today"]').click();
     const calendarDownload = page.waitForEvent('download');
-    await page.locator('[data-action="week-export"]').click();
-    assert.match((await calendarDownload).suggestedFilename(), /\.ics$/);
-    await page.locator('[data-action="nav"][data-view="showcase"]').first().click();
+    await page.locator('[data-action="month-export"]').click();
+    assert.match((await calendarDownload).suggestedFilename(), /\.xlsx$/);
+    await page.screenshot({ path: join(dir, 'desktop-my-work-month.png'), fullPage: true });
+    await page.setViewportSize({ width: 1024, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.screenshot({ path: join(dir, 'mobile-my-work-month.png'), fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.locator('[data-action="nav"][data-view="materials"]').first().click();
+    await page.locator('.view-tabs a[href="#materials/showcase"]').click();
     await page.locator('.showcase-card').first().waitFor();
     await page.waitForFunction(
       () => document.querySelector('.showcase-thumb')?.naturalWidth === 480,
     );
     await page.locator('.showcase-card [data-action="showcase-edit"]').first().click();
-    await page.locator('#dialog [name="category"]').selectOption('海报');
-    await page.locator('#dialog [name="activityType"]').selectOption('迎新');
+    assert.equal(
+      await page.locator('#dialog [name="publishedAt"]').getAttribute('placeholder'),
+      '年/月/日',
+    );
+    await page.evaluate(() => {
+      document.querySelector('.published-date-picker').showPicker = () =>
+        (window.publishedPickerOpened = true);
+    });
+    await page.locator('[data-action="showcase-pick-date"]').click();
+    assert.equal(await page.evaluate(() => window.publishedPickerOpened), true);
+    await page.screenshot({ path: join(dir, 'desktop-published-date-placeholder.png') });
+    await page.locator('#dialog [name="channel"]').fill('学院公众号');
+    await page.locator('#dialog [name="url"]').fill('https://example.com/news');
+    await page.locator('#dialog [name="publishedAt"]').fill('2026年2月30日');
+    await page.locator('#dialog [type="submit"]').click();
+    await page.locator('#dialog .form-error').getByText('发布时间不是有效日期').waitFor();
+    await page.locator('#dialog [name="publishedAt"]').fill('2026年09月27日');
+    await page.locator('#dialog [name="category"]').selectOption('新闻稿');
+    await page.locator('#dialog [name="activityType"]').selectOption('德');
     await page.locator('#dialog [name="tags"]').fill('校园,活动');
     await page.locator('#dialog [type="submit"]').click();
     await page.locator('.showcase-card').filter({ hasText: '校园' }).first().waitFor();
-    await page.locator('[data-form="showcase-search"] [name="activity"]').selectOption('迎新');
+    await page.locator('.showcase-card [data-action="showcase-edit"]').first().click();
+    assert.equal(await page.locator('#dialog [name="publishedAt"]').inputValue(), '2026年09月27日');
+    await page.locator('#dialog header [data-action="close"]').click();
+    await page.locator('[data-form="showcase-search"] [name="activity"]').selectOption('德');
     await page.locator('[data-form="showcase-search"] [type="submit"]').click();
     await page.locator('.showcase-card').first().waitFor();
     await page.locator('.showcase-card [data-action="showcase-favorite"]').first().click();

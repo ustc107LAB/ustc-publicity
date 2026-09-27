@@ -6,6 +6,16 @@ import { join } from 'node:path';
 import { createApp } from '../server/app.mjs';
 import { openStore, seedDemo } from '../server/store.mjs';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { formatPublishedDate, parsePublishedDate } from '../web/actions/showcase-actions.js';
+
+test('发布时间按中文年月日显示并严格校验日期', () => {
+  assert.equal(formatPublishedDate('2026-09-27T00:00:00.000Z'), '2026年09月27日');
+  assert.equal(parsePublishedDate('2026年9月27日'), '2026-09-27');
+  assert.equal(parsePublishedDate('2026/09/27'), '2026-09-27');
+  assert.equal(parsePublishedDate(''), null);
+  assert.throws(() => parsePublishedDate('2026年2月30日'), /有效日期/);
+  assert.throws(() => parsePublishedDate('随便写'), /发布时间请按/);
+});
 
 async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'publicity-collaboration-'));
@@ -272,8 +282,8 @@ test('checklist, edit conflicts, private discussion and approved showcase keep t
         publishedAt: '2026-09-26',
         note: '源文件已归档',
         featured: true,
-        category: '海报',
-        activityType: '迎新',
+        category: '新闻稿',
+        activityType: '德',
         tags: ['迎新', '校园'],
         sourceCredit: '陈同学',
         useScope: '部门内部复用',
@@ -287,15 +297,15 @@ test('checklist, edit conflicts, private discussion and approved showcase keep t
   assert.equal(showcase.data.items[0].publishedUrl, 'https://example.com/poster');
   assert.equal(showcase.data.items[0].canManage, false);
   assert.deepEqual(showcase.data.items[0].tags, ['迎新', '校园']);
-  assert.equal(showcase.data.items[0].category, '海报');
-  assert.equal(showcase.data.items[0].activityType, '迎新');
+  assert.equal(showcase.data.items[0].category, '新闻稿');
+  assert.equal(showcase.data.items[0].activityType, '德');
   assert.equal(
-    (await f.request('/api/showcase?category=海报&tag=迎新', staff)).data.items.length,
+    (await f.request('/api/showcase?category=新闻稿&tag=迎新', staff)).data.items.length,
     1,
   );
   assert.equal((await f.request('/api/showcase?category=摄影', staff)).data.items.length, 0);
-  assert.equal((await f.request('/api/showcase?activity=迎新', staff)).data.items.length, 1);
-  assert.equal((await f.request('/api/showcase?activity=科普', staff)).data.items.length, 0);
+  assert.equal((await f.request('/api/showcase?activity=德', staff)).data.items.length, 1);
+  assert.equal((await f.request('/api/showcase?activity=智', staff)).data.items.length, 0);
   assert.equal(
     (await f.request(`/api/showcase/${submission.id}/favorite`, staff, 'PUT', { favorite: true }))
       .status,
@@ -304,6 +314,25 @@ test('checklist, edit conflicts, private discussion and approved showcase keep t
   assert.equal((await f.request('/api/showcase?favorites=1', staff)).data.items.length, 1);
   assert.equal((await f.request('/api/showcase?favorites=1', vice)).data.items.length, 0);
   assert.equal((await f.request('/api/showcase?semester=invalid', staff)).status, 400);
+  f.app.db
+    .prepare('UPDATE published_works SET category=?,activity_type=? WHERE submission_id=?')
+    .run('视频', '迎新', submission.id);
+  assert.equal(
+    (await f.request('/api/showcase?category=视频&activity=迎新', staff)).data.items.length,
+    1,
+  );
+  assert.equal(
+    (
+      await f.request('/api/showcase/' + submission.id, minister, 'PUT', {
+        category: '视频',
+        activityType: '迎新',
+        channel: '学院公众号',
+        url: 'https://example.com/poster',
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await f.request('/api/showcase', staff)).data.items[0].category, '视频');
   const anchored = await f.request(commentPath, minister, 'POST', {
     submissionId: submission.id,
     anchorType: 'text',

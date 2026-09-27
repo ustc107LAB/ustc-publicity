@@ -4,7 +4,7 @@ import { navigate, rememberList } from '../router.js';
 import { renderReviews } from '../views/reviews.js';
 import { showAbout } from '../views/about.js';
 import { showSemesterPicker, downloadSemesterReport } from '../views/semester-report.js';
-import { currentWeekStart, shiftWeek, downloadWeekCalendar } from '../views/week.js';
+import { currentMonthStart, shiftMonth, downloadMonthWorkbook } from '../views/month.js';
 import { modal } from './shared.js';
 
 const navigationActions = new Set([
@@ -13,10 +13,10 @@ const navigationActions = new Set([
   'reload',
   'semester-report',
   'semester-download',
-  'week-shift',
-  'week-today',
+  'month-shift',
+  'month-today',
   'semester-print',
-  'week-export',
+  'month-export',
   'mobile-more',
   'metric',
   'clear-task-filter',
@@ -36,9 +36,7 @@ export async function handleNavigationAction(action, button) {
 function showMoreMenu() {
   const manager = ['minister', 'vice_minister'].includes(S.me.accessRole);
   const items = [
-    ['week', '周视图'],
     ['materials', '工作资料'],
-    ['showcase', '成果库'],
     ...(manager
       ? [
           ['review', '成果审核'],
@@ -81,11 +79,11 @@ async function performNavigationAction(action, button) {
     downloadSemesterReport(S.semesterReport);
     return;
   }
-  if (action === 'week-shift' || action === 'week-today') {
-    S.weekStart =
-      action === 'week-today'
-        ? currentWeekStart()
-        : shiftWeek(S.weekStart || currentWeekStart(), Number(button.dataset.weeks));
+  if (action === 'month-shift' || action === 'month-today') {
+    S.monthStart =
+      action === 'month-today'
+        ? currentMonthStart()
+        : shiftMonth(S.monthStart || currentMonthStart(), Number(button.dataset.months));
     await navigate();
     return;
   }
@@ -94,8 +92,8 @@ async function performNavigationAction(action, button) {
     window.print();
     return;
   }
-  if (action === 'week-export') {
-    downloadWeekCalendar();
+  if (action === 'month-export') {
+    await downloadMonthWorkbook();
     return;
   }
   if (action === 'mobile-more') {
