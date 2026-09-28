@@ -58,21 +58,21 @@ function suggestions() {
   if (entryContext?.taskId)
     return [
       '这个任务还缺几人？',
-      '我在这个任务中的进度是什么？',
-      '请根据这个任务的要求，列出交付前自查清单。',
-      '请对照当前任务交付清单和关联资料，检查我附上的稿件：逐项列问题、依据和修改建议，无法核实的内容请标明。',
-      '请对照最新退回意见与我附上的修订稿，逐项列出已解决和仍需修改的地方。',
-      '请结合当前任务要求和我附上的稿件做投稿前检查：逐项列出交付清单是否满足、证据在哪里，以及还需人工确认的事实。',
+      '我在这个任务中进展如何？',
+      '交付前要检查什么？',
+      '帮我检查这份稿件',
+      '帮我核对修订稿',
+      '投稿前还要检查什么？',
     ];
   return [
     '我有哪些待办？',
-    '我会提供活动通知。请据此起草宣传任务，缺失信息标为待确认；最后用 ```json 代码块给出 title、description、deadline（北京时间 YYYY-MM-DDTHH:mm）、slots（name、capacity、hours、可选 stageDeadline）和 checklist，供我人工核对后填入表单。',
-    '我会附上一份稿件，请按部门工作资料检查事实、格式和交付要求。',
-    '我会附上退回意见和修订稿。请逐条核对：意见原文、修订位置、已修改的证据、尚未解决的问题；没有材料支持的地方标为待人工确认。',
-    '请根据我本周已验收的工作记录起草周报，逐项标明来源；查不到的数据请明确说明。',
-    '请汇总我当前负责的待审核成果和即将截止的任务，按需要我先处理的顺序列出；无法查询的状态请说明。',
-    '我是宣传部新成员，请根据现有工作资料和优秀示例，说明第一次认领、制作和提交成果时该怎么做，并给出可打开的依据。',
-    '我过去做过哪些任务？累计工时多少？',
+    '帮我根据活动通知起草任务',
+    '帮我检查稿件',
+    '帮我核对修订稿',
+    '帮我整理本周工作',
+    '哪些成果等我审核？',
+    '新成员如何提交成果？',
+    '我累计工作了多久？',
   ];
 }
 
@@ -218,7 +218,7 @@ function assistantWorkspaceMarkup() {
   const sendButton = pending
     ? '<button class="danger assistant-stop" type="button" data-action="assistant-stop">停止生成</button>'
     : `<button class="primary" type="submit" ${settings?.source === 'none' ? 'disabled' : ''}>发送</button>`;
-  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">${xiaoxuanPortrait()}</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${conversations.length ? conversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><button type="button" class="assistant-history-backdrop" data-action="assistant-toggle-history" aria-label="关闭对话记录"></button><main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录" aria-expanded="false">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${entryContext?.taskId ? `<div class="assistant-task-context">当前关联任务：<button data-action="assistant-navigate" data-hash="#task/${entryContext.taskId}">${esc(S.detail?.id === entryContext.taskId ? S.detail.title : '查看任务')}</button></div>` : ''}${configurationNotice}<div class="sr-only" id="assistant-reader-status" role="status" aria-live="polite" aria-atomic="true">${esc(announcement)}</div><div class="assistant-conversation assistant-page-conversation" role="log" aria-live="off">${conversation}${pendingMessage}</div><button type="button" id="assistant-latest" class="assistant-latest" data-action="assistant-latest" hidden>查看最新回答 ↓</button><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="输入问题，或添加附件后发送" ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(lastFailedQuestion)}</textarea>${sendButton}</div><div class="assistant-attachment-controls"><label class="assistant-attach-button">＋ 添加附件<input type="file" name="attachments" accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" multiple ${pending || settings?.source === 'none' ? 'disabled' : ''}></label><span>最多 5 个，单个不超过 10 MiB；${settings?.preferences?.visionEnabled ? '图片、DOCX 内嵌图片及扫描 PDF 页面会发送给当前模型' : '图片和扫描件暂不识别内容'}</span><span>文件或图片可直接拖到聊天区</span><span>Enter 发送 · Shift+Enter 换行</span></div><div class="assistant-selected-files">${selectedFileMarkup()}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div><p class="assistant-privacy-note">只向模型发送你允许的对话、协作台数据、附件文字${settings?.preferences?.visionEnabled ? '和本轮图片（含 DOCX 内嵌图及扫描 PDF 页面）' : ''}；附件原件保存在协作台；${settings?.source === 'browser' ? '模型请求从本机浏览器发出，配置跟随账号同步，Key 在服务器加密保存；对话仍保存在协作台。' : '模型请求由服务器发出，个人 Key 在服务端加密保存。'}</p></form></main></div>`;
+  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">${xiaoxuanPortrait()}</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${conversations.length ? conversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><button type="button" class="assistant-history-backdrop" data-action="assistant-toggle-history" aria-label="关闭对话记录"></button><main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录" aria-expanded="false">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${entryContext?.taskId ? `<div class="assistant-task-context">当前关联任务：<button data-action="assistant-navigate" data-hash="#task/${entryContext.taskId}">${esc(S.detail?.id === entryContext.taskId ? S.detail.title : '查看任务')}</button></div>` : ''}${configurationNotice}<div class="sr-only" id="assistant-reader-status" role="status" aria-live="polite" aria-atomic="true">${esc(announcement)}</div><div class="assistant-conversation assistant-page-conversation" role="log" aria-live="off">${conversation}${pendingMessage}</div><button type="button" id="assistant-latest" class="assistant-latest" data-action="assistant-latest" hidden>查看最新回答 ↓</button><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="输入问题，或添加附件后发送" ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(lastFailedQuestion)}</textarea>${sendButton}</div><div class="assistant-attachment-controls"><label class="assistant-attach-button">＋ 添加附件<input type="file" name="attachments" accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" multiple ${pending || settings?.source === 'none' ? 'disabled' : ''}></label><span>最多 5 个，单个不超过 10 MiB；${settings?.preferences?.visionEnabled ? '图片、DOCX 内嵌图片及扫描 PDF 页面会发送给当前模型' : '识图未开启：图片和扫描 PDF 无法读取内容；请先确认模型支持图片输入，再到设置中开启'}</span><span>Enter 发送 · Shift+Enter 换行</span></div><div class="assistant-selected-files">${selectedFileMarkup()}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div><p class="assistant-privacy-note">只向模型发送你允许的对话、协作台数据、附件文字${settings?.preferences?.visionEnabled ? '和本轮图片（含 DOCX 内嵌图及扫描 PDF 页面）' : ''}；附件原件保存在协作台；${settings?.source === 'browser' ? '模型请求从本机浏览器发出，配置跟随账号同步，Key 在服务器加密保存；对话仍保存在协作台。' : '模型请求由服务器发出，个人 Key 在服务端加密保存。'}</p></form></main></div>`;
 }
 
 function renderAssistantWorkspace() {
@@ -228,7 +228,9 @@ function renderAssistantWorkspace() {
   $('#app').innerHTML = assistantWorkspaceMarkup();
   renderedConversationId = activeConversation?.id;
   const conversation = $('.assistant-page-conversation');
-  if (conversation) conversation.scrollTop = follow ? conversation.scrollHeight : oldTop;
+  if (conversation)
+    conversation.scrollTop =
+      !messages.length && !pending ? 0 : follow ? conversation.scrollHeight : oldTop;
   const latest = document.getElementById?.('assistant-latest');
   if (latest) latest.hidden = follow;
   if (!pending && settings?.source !== 'none')

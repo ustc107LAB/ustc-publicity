@@ -523,6 +523,34 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('.showcase-grid .empty').waitFor();
     // Streaming must respect reading history; the provider is a local stub, no model network calls.
     await page.locator('[data-action="assistant-open"]').first().click();
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      const empty = page.locator('.assistant-page-conversation');
+      await empty.locator('.assistant-suggestions button').first().waitFor();
+      assert.equal(await empty.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        true,
+      );
+      assert.ok((await empty.textContent()).includes('帮我根据活动通知起草任务'));
+      assert.ok(!(await empty.textContent()).includes('```json'));
+      if (width === 390)
+        assert.equal(
+          await empty.evaluate(
+            (el) =>
+              el.querySelector('.assistant-page-empty strong').getBoundingClientRect().top >=
+              el.getBoundingClientRect().top,
+          ),
+          true,
+        );
+      await page.screenshot({
+        path: join(
+          dir,
+          width === 390 ? 'assistant-empty-mobile.png' : 'assistant-empty-desktop.png',
+        ),
+        fullPage: true,
+      });
+    }
     await page.locator('#assistant-question').fill('请写一个简单的校园故事');
     await page.locator('.assistant-form [type="submit"]').click();
     await page.waitForFunction(() => {
@@ -587,7 +615,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'selected-text-annotation-and-resolution',
             'quiet-hours-preferences-and-calendar-download',
             'showcase-activity-tags-favorites-and-thumbnail',
-            'assistant-reading-scroll-copy',
+            'assistant-empty-layout-and-reading-scroll-copy',
           ],
         },
         null,
