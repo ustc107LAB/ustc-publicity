@@ -519,6 +519,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({ path: join(dir, 'mobile-showcase-favorites.png'), fullPage: true });
     await page.setViewportSize({ width: 1440, height: 960 });
+    await page.locator('.showcase-card [data-action="showcase-favorite"]').first().click();
+    await page.locator('.showcase-grid .empty').waitFor();
     // Streaming must respect reading history; the provider is a local stub, no model network calls.
     await page.locator('[data-action="assistant-open"]').first().click();
     await page.locator('#assistant-question').fill('请写一个简单的校园故事');

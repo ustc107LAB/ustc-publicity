@@ -104,7 +104,9 @@ export async function handleShowcaseAction(action, button) {
       { favorite: !item.favorite },
     );
     item.favorite = result.favorite;
-    renderShowcaseResults();
+    if (S.showcaseFavorites && !result.favorite)
+      await refreshShowcaseFilters(document.querySelector('form[data-form="showcase-search"]'));
+    else renderShowcaseResults();
     return true;
   }
   if (action === 'showcase-new-task') {
