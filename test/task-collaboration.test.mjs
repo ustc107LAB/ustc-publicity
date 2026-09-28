@@ -755,7 +755,7 @@ test('version 12 workspaces gain collaboration tables without changing existing 
   old.close();
   const upgraded = openStore(path);
   try {
-    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 26);
+    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 27);
     assert.deepEqual(upgraded.prepare('SELECT id,title FROM tasks ORDER BY id').all(), before);
     assert.equal(upgraded.prepare('SELECT COUNT(*) AS n FROM task_comments').get().n, 0);
     assert.equal(upgraded.prepare('SELECT COUNT(*) AS n FROM published_works').get().n, 0);
@@ -765,6 +765,53 @@ test('version 12 workspaces gain collaboration tables without changing existing 
     );
   } finally {
     upgraded.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('version 26 workspace missing change_summary regains the review queue without losing submissions', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'publicity-review-migration-'));
+  const path = join(dir, 'workspace.sqlite');
+  const old = openStore(path);
+  seedDemo(old);
+  const slot = old.prepare('SELECT id FROM slots LIMIT 1').get().id;
+  const stamp = new Date().toISOString();
+  old
+    .prepare(
+      'INSERT INTO claims (id,slot_id,user_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+    )
+    .run('legacy-review-claim', slot, 'member-b', 'submitted', stamp, stamp);
+  old
+    .prepare(
+      'INSERT INTO submissions (id,claim_id,version,note,link,hours,created_at) VALUES (?,?,?,?,?,?,?)',
+    )
+    .run('legacy-review-submission', 'legacy-review-claim', 1, '原有成果说明', '', 2, stamp);
+  old.exec('ALTER TABLE submissions DROP COLUMN change_summary; PRAGMA user_version=26');
+  old.close();
+
+  const app = createApp({ demo: true, database: path, uploadDir: join(dir, 'uploads') });
+  try {
+    await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${app.server.address().port}`;
+    const login = await fetch(base + '/api/web/demo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account: 'minister' }),
+    });
+    assert.equal(login.status, 200);
+    const response = await fetch(base + '/api/reviews', {
+      headers: { Cookie: login.headers.get('set-cookie').split(';')[0] },
+    });
+    assert.equal(response.status, 200);
+    const queue = await response.json();
+    assert.equal(queue.length, 1);
+    assert.equal(queue[0].note, '原有成果说明');
+    assert.equal(queue[0].changeSummary, '');
+    assert.equal(app.db.prepare('PRAGMA user_version').get().user_version, 27);
+  } finally {
+    app.close();
+    await new Promise((resolve) => app.server.close(resolve));
+    app.db.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

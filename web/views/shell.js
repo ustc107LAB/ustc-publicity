@@ -24,14 +24,14 @@ function shell() {
     ['all', 'all', '任务大厅'],
     ['mine', 'mine', '我的工作'],
     ['materials', 'materials', '工作资料'],
-    ['notifications', 'notifications', '通知'],
+    ['notifications', 'notifications', '通知中心'],
     ...(isTaskManager(S.me) ? [['review', 'review', '成果审核']] : []),
     ...(isMinister(S.me) ? [['team', 'team', '成员与账号']] : []),
   ];
   const mobileNav = `<nav class="mobile-bottom-nav" aria-label="手机主导航">${[
     ['all', '任务'],
     ['mine', '我的工作'],
-    ['notifications', '通知'],
+    ['notifications', '通知中心'],
   ]
     .map(
       ([view, label]) =>

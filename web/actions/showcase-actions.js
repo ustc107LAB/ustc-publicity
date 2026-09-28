@@ -1,8 +1,10 @@
 import { S } from '../state.js';
 import { api } from '../api.js';
 import { esc } from '../ui.js';
-import { renderShowcase } from '../views/showcase.js';
+import { renderShowcaseResults } from '../views/showcase.js';
 import { formEnd, modal } from './shared.js';
+
+let filterController = null;
 
 export function showcasePath(cursor = '') {
   const params = new URLSearchParams({ limit: '24' });
@@ -15,6 +17,44 @@ export function showcasePath(cursor = '') {
   if (S.showcaseFavorites) params.set('favorites', '1');
   if (cursor) params.set('cursor', cursor);
   return '/api/showcase?' + params;
+}
+
+export async function refreshShowcaseFilters(form) {
+  if (!form.isConnected || S.currentHash !== '#materials/showcase') return;
+  const data = Object.fromEntries(new FormData(form));
+  S.showcaseQuery = data.query?.trim() || '';
+  S.showcaseSemester = data.semester || '';
+  S.showcaseFeatured = data.featured === '1';
+  S.showcaseCategory = data.category || '';
+  S.showcaseActivity = data.activity || '';
+  S.showcaseTag = data.tag?.trim() || '';
+  S.showcaseFavorites = data.favorites === '1';
+  filterController?.abort();
+  const controller = new AbortController();
+  filterController = controller;
+  const status = form.querySelector('.showcase-filter-status');
+  const results = form.parentElement.querySelector('.showcase-grid');
+  const more = form.parentElement.querySelector('.showcase-more button');
+  status.textContent = '正在筛选…';
+  results?.setAttribute('aria-busy', 'true');
+  if (more) more.disabled = true;
+  try {
+    const page = await api(showcasePath(), 'GET', undefined, { signal: controller.signal });
+    if (filterController !== controller || !form.isConnected) return;
+    S.showcaseItems = page.items;
+    S.showcaseCursor = page.nextCursor;
+    renderShowcaseResults();
+    status.textContent = `已显示 ${page.items.length} 项成果${page.nextCursor ? '，可加载更多' : ''}`;
+  } catch (error) {
+    if (error.name !== 'AbortError' && form.isConnected) status.textContent = error.message;
+  } finally {
+    if (filterController === controller) {
+      filterController = null;
+      results?.removeAttribute('aria-busy');
+      const currentMore = form.parentElement?.querySelector('.showcase-more button');
+      if (currentMore) currentMore.disabled = false;
+    }
+  }
 }
 
 export function formatPublishedDate(value) {
@@ -64,7 +104,7 @@ export async function handleShowcaseAction(action, button) {
       { favorite: !item.favorite },
     );
     item.favorite = result.favorite;
-    renderShowcase();
+    renderShowcaseResults();
     return true;
   }
   if (action === 'showcase-new-task') {
@@ -79,7 +119,7 @@ export async function handleShowcaseAction(action, button) {
     const page = await api(showcasePath(S.showcaseCursor));
     S.showcaseItems.push(...page.items);
     S.showcaseCursor = page.nextCursor;
-    renderShowcase();
+    renderShowcaseResults();
     return true;
   }
   if (action === 'showcase-promote') {

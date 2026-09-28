@@ -1,6 +1,13 @@
 import { esc, fmt } from '../ui.js';
 import { modal } from '../actions/shared.js';
 
+export function semesterLabel(value) {
+  const match = String(value || '').match(/^(20\d{2})-(spring|autumn)$/);
+  return match
+    ? `${match[1]}年${match[2] === 'spring' ? '春季' : '秋季'}学期`
+    : String(value || '');
+}
+
 export function showSemesterPicker() {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat('en-US', {
@@ -13,14 +20,12 @@ export function showSemesterPicker() {
       .map((part) => [part.type, Number(part.value)]),
   );
   const current = `${parts.month <= 2 ? parts.year - 1 : parts.year}-${parts.month >= 3 && parts.month <= 8 ? 'spring' : 'autumn'}`;
+  const selected = Number(current.slice(0, 4)) >= 2026 ? current : '2026-spring';
   const options = [];
-  for (let year = parts.year; year >= parts.year - 5; year--)
-    for (const [term, name] of [
-      ['autumn', '秋'],
-      ['spring', '春'],
-    ])
+  for (let year = Math.max(parts.year, 2026); year >= 2026; year--)
+    for (const term of ['autumn', 'spring'])
       options.push(
-        `<option value="${year}-${term}" ${current === `${year}-${term}` ? 'selected' : ''}>${year} ${name}</option>`,
+        `<option value="${year}-${term}" ${selected === `${year}-${term}` ? 'selected' : ''}>${semesterLabel(`${year}-${term}`)}</option>`,
       );
   modal(
     '生成学期报告',
@@ -36,8 +41,8 @@ export function renderSemesterReport(report) {
     )
     .join('');
   modal(
-    `${esc(report.semester)} 学期报告`,
-    `<div class="semester-report"><p class="small">${esc(report.from)} 至 ${esc(report.to)}（不含结束日） · 生成于 ${fmt(report.generatedAt)}</p><div class="stats-grid"><div class="card"><strong>${report.metrics.tasks}</strong><span>任务</span></div><div class="card"><strong>${report.metrics.completed}</strong><span>已完成</span></div><div class="card"><strong>${report.metrics.overdue}</strong><span>逾期</span></div><div class="card"><strong>${report.metrics.revisions}</strong><span>退回修改</span></div><div class="card"><strong>${report.metrics.open}</strong><span>未结事项</span></div></div><h3>代表作品</h3>${report.featured.length ? `<ul>${report.featured.map((work) => `<li><a href="#task/${encodeURIComponent(work.taskId)}/submission/${encodeURIComponent(work.submissionId)}">${esc(work.taskTitle)} · ${esc(work.author)}</a></li>`).join('')}</ul>` : '<p class="muted">本学期暂无标记的优秀成果。</p>'}<h3>任务与交接清单</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>当前负责人</th><th>截止</th><th>状态</th><th>验收名额</th><th>退回次数</th><th>待处理</th></tr></thead><tbody>${tasks || '<tr><td colspan="7">本学期暂无任务</td></tr>'}</tbody></table></div><div class="actions"><button type="button" data-action="semester-print">打印／保存 PDF</button><button type="button" data-action="semester-download">下载 Markdown 报告</button><button type="button" data-action="close">关闭</button></div></div>`,
+    `${esc(semesterLabel(report.semester))}报告`,
+    `<div class="semester-report"><p class="small">${esc(report.from)} 至 ${esc(report.to)}（不含结束日） · 生成于 ${fmt(report.generatedAt)}</p><div class="stats-grid"><div class="card"><strong>${report.metrics.tasks}</strong><span>任务</span></div><div class="card"><strong>${report.metrics.completed}</strong><span>已完成</span></div><div class="card"><strong>${report.metrics.overdue}</strong><span>逾期</span></div><div class="card"><strong>${report.metrics.revisions}</strong><span>退回修改</span></div><div class="card"><strong>${report.metrics.open}</strong><span>未结事项</span></div></div><h3>代表作品</h3>${report.featured.length ? `<ul>${report.featured.map((work) => `<li><a href="#task/${encodeURIComponent(work.taskId)}/submission/${encodeURIComponent(work.submissionId)}">${esc(work.taskTitle)} · ${esc(work.author)}</a></li>`).join('')}</ul>` : '<p class="muted">本学期暂无标记的优秀成果。</p>'}<h3>任务与交接清单</h3><div class="table-wrap"><table><thead><tr><th>任务</th><th>当前负责人</th><th>截止</th><th>状态</th><th>验收名额</th><th>退回次数</th><th>待处理</th></tr></thead><tbody>${tasks || '<tr><td colspan="7">本学期暂无任务</td></tr>'}</tbody></table></div><div class="actions"><button type="button" data-action="semester-print">打印／保存报告</button><button type="button" data-action="semester-download">下载文本报告</button><button type="button" data-action="close">关闭</button></div></div>`,
     true,
   );
 }
@@ -48,7 +53,7 @@ export function downloadSemesterReport(report) {
       .replace(/[\r\n]+/g, ' ')
       .trim();
   const lines = [
-    `# 宣传部 ${report.semester} 学期报告`,
+    `# 宣传部 ${semesterLabel(report.semester)}报告`,
     '',
     `期间：${report.from} 至 ${report.to}（不含结束日）`,
     `生成：${report.generatedAt}`,
@@ -74,7 +79,7 @@ export function downloadSemesterReport(report) {
   );
   const link = document.createElement('a');
   link.href = url;
-  link.download = `publicity-semester-${report.semester}.md`;
+  link.download = `宣传部-${semesterLabel(report.semester)}-报告.md`;
   document.body.append(link);
   link.click();
   link.remove();

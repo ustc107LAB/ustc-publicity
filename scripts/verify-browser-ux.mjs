@@ -68,6 +68,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.screenshot({ path: join(dir, 'desktop-login.png'), fullPage: true });
     await page.locator('[data-account="minister"]').click();
     await page.locator('#cards .task-card').first().waitFor();
+    assert.ok((await page.locator('.sidebar .nav').textContent()).includes('通知中心'));
+    await page.locator('.sidebar [data-view="review"]').click();
+    await page.locator('.review-queue .empty').waitFor();
+    await page.locator('.sidebar [data-view="all"]').click();
+    await page.locator('#cards .task-card').first().waitFor();
     // Check the shared layout at phone, tablet and desktop sizes, including disclosure access.
     for (const width of [320, 390, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 960 });
@@ -376,10 +381,25 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('#dialog [data-form="handover-propose"]').waitFor();
     await page.locator('#dialog [data-action="close"]').first().click();
     await page.locator('[data-action="semester-report"]').click();
+    const semesterOptions = await page
+      .locator('#dialog [name="semester"] option')
+      .evaluateAll((options) =>
+        options.map((option) => ({ value: option.value, label: option.textContent })),
+      );
+    assert.ok(semesterOptions.length > 0);
+    assert.ok(semesterOptions.every((option) => Number(option.value.slice(0, 4)) >= 2026));
+    assert.ok(semesterOptions.every((option) => /年(?:春季|秋季)学期/.test(option.label)));
     await page.locator('#dialog [type="submit"]').click();
     await page.locator('.semester-report').waitFor();
     assert.ok((await page.locator('.semester-report').textContent()).includes('任务与交接清单'));
+    assert.doesNotMatch(await page.locator('#dialog').textContent(), /spring|autumn|Markdown/i);
     assert.equal(await page.locator('[data-action="semester-print"]').count(), 1);
+    const reportDownload = page.waitForEvent('download');
+    await page.locator('[data-action="semester-download"]').click();
+    assert.match(
+      (await reportDownload).suggestedFilename(),
+      /^宣传部-20\d{2}年[春秋]季学期-报告\.md$/,
+    );
     await page.evaluate(() => {
       window.print = () => {
         window.__reportPrintRequested = true;
@@ -468,13 +488,32 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('.showcase-card [data-action="showcase-edit"]').first().click();
     assert.equal(await page.locator('#dialog [name="publishedAt"]').inputValue(), '2026年09月27日');
     await page.locator('#dialog header [data-action="close"]').click();
+    assert.equal(await page.locator('[data-form="showcase-search"] [type="submit"]').count(), 0);
+    const activityFilter = page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/showcase?') && response.url().includes('activity=%E5%BE%B7'),
+    );
     await page.locator('[data-form="showcase-search"] [name="activity"]').selectOption('德');
-    await page.locator('[data-form="showcase-search"] [type="submit"]').click();
+    assert.equal((await activityFilter).status(), 200);
     await page.locator('.showcase-card').first().waitFor();
+    await page.locator('.showcase-filter-status').getByText('已显示').waitFor();
     await page.locator('.showcase-card [data-action="showcase-favorite"]').first().click();
+    const favoriteFilter = page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/showcase?') && response.url().includes('favorites=1'),
+    );
     await page.locator('[data-form="showcase-search"] [name="favorites"]').check();
-    await page.locator('[data-form="showcase-search"] [type="submit"]').click();
+    assert.equal((await favoriteFilter).status(), 200);
     await page.locator('.showcase-card').first().waitFor();
+    const tagFilter = page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/showcase?') &&
+        response.url().includes('tag=%E6%A0%A1%E5%9B%AD'),
+    );
+    await page.locator('[data-form="showcase-search"] [name="tag"]').fill('校园');
+    assert.equal((await tagFilter).status(), 200);
+    await page.locator('.showcase-filter-status').getByText('已显示').waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement?.name), 'tag');
     await page.screenshot({ path: join(dir, 'desktop-showcase-favorites.png'), fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

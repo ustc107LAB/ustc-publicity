@@ -67,8 +67,8 @@
 | `web/router.js`                   | 根据 hash 并行加载数据并取消过期导航                                          |
 | `web/drafts.js`                   | 表单快照、本机暂存、账号草稿同步与恢复                                        |
 | `web/views/month.js`             | “我的工作”内按北京时间显示本人相关的月度截止与岗位节点，下载 Excel             |
-| `web/views/showcase.js`、`web/actions/showcase-actions.js` | 成果库列表、筛选、分页与发布记录表单                         |
-| `web/views/semester-report.js`   | 学期报告预览与 Markdown 下载                                                |
+| `web/views/showcase.js`、`web/actions/showcase-actions.js` | 成果库列表、选项变化时自动筛选、分页与发布记录表单           |
+| `web/views/semester-report.js`   | 从 2026 年起的学期选项、中文报告预览与文本下载                              |
 | `web/notification-polling.js`     | 登录且页面可见时轮询未读摘要并更新导航角标                                   |
 | `web/views/`                      | 登录/等待审核、布局、任务列表、任务详情、工作资料、通知、成员、个人信息的渲染 |
 | `web/views/detail-markup.js`、`web/views/about.js` | 任务详情各区块及关于页的独立 HTML 模板                     |

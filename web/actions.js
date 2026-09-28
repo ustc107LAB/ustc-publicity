@@ -23,6 +23,7 @@ import {
   formatPublishedDate,
   parsePublishedDate,
   handleShowcaseAction,
+  refreshShowcaseFilters,
   submitShowcaseForm,
 } from './actions/showcase-actions.js';
 import {
@@ -40,6 +41,12 @@ import {
 } from './actions/assistant-actions.js';
 import { startNotificationPolling, stopNotificationPolling } from './notification-polling.js';
 let taskSearchTimer = null;
+let showcaseFilterTimer = null;
+
+function scheduleShowcaseFilter(form) {
+  clearTimeout(showcaseFilterTimer);
+  showcaseFilterTimer = setTimeout(() => refreshShowcaseFilters(form), 300);
+}
 
 async function finishLogin(user) {
   const resume = S.resume,
@@ -219,17 +226,6 @@ async function submitForm(form) {
       renderSemesterReport(S.semesterReport);
       return;
     }
-    if (type === 'showcase-search') {
-      S.showcaseQuery = data.query?.trim() || '';
-      S.showcaseSemester = data.semester || '';
-      S.showcaseFeatured = data.featured === '1';
-      S.showcaseCategory = data.category || '';
-      S.showcaseActivity = data.activity || '';
-      S.showcaseTag = data.tag?.trim() || '';
-      S.showcaseFavorites = data.favorites === '1';
-      await navigate();
-      return;
-    }
     if (type.startsWith('assistant')) {
       await submitAssistantForm(form, data);
       return;
@@ -360,6 +356,11 @@ export function registerEvents() {
   });
   document.addEventListener('input', (event) => {
     const target = event.target;
+    const showcaseForm = target.closest?.('form[data-form="showcase-search"]');
+    if (showcaseForm && ['query', 'tag'].includes(target.name)) {
+      clearTimeout(showcaseFilterTimer);
+      if (!event.isComposing) scheduleShowcaseFilter(showcaseForm);
+    }
     if (target.name === 'publishedAt' && target.type === 'text') {
       const picker = target
         .closest('.published-date-control')
@@ -413,9 +414,18 @@ export function registerEvents() {
       input.setSelectionRange(start, start);
     }
   });
+  document.addEventListener('compositionend', (event) => {
+    const form = event.target.closest?.('form[data-form="showcase-search"]');
+    if (form && ['query', 'tag'].includes(event.target.name)) scheduleShowcaseFilter(form);
+  });
   document.addEventListener('change', async (event) => {
     const target = event.target;
     try {
+      const showcaseForm = target.closest?.('form[data-form="showcase-search"]');
+      if (showcaseForm && !['query', 'tag'].includes(target.name)) {
+        clearTimeout(showcaseFilterTimer);
+        await refreshShowcaseFilters(showcaseForm);
+      }
       if (target.classList?.contains('published-date-picker')) {
         const text = target
           .closest('.published-date-control')
@@ -448,6 +458,11 @@ export function registerEvents() {
     const form = event.target;
     if (!form.dataset.form) return;
     event.preventDefault();
+    if (form.dataset.form === 'showcase-search') {
+      clearTimeout(showcaseFilterTimer);
+      await refreshShowcaseFilters(form);
+      return;
+    }
     await submitForm(form);
   });
   document.addEventListener('paste', (event) => {

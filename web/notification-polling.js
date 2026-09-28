@@ -15,7 +15,7 @@ function renderUnread() {
     if (button)
       button.setAttribute(
         'aria-label',
-        `通知${S.notificationUnread ? `，${S.notificationUnread} 条未读` : ''}`,
+        `通知中心${S.notificationUnread ? `，${S.notificationUnread} 条未读` : ''}`,
       );
   }
 }

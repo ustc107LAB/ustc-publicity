@@ -391,7 +391,7 @@ export function collectAssistantContext(database, user, question, pageContext = 
   if (intents.includes('notifications')) {
     data.notifications = notifications(database, user);
     sources.push(source('LIVE-NOTIFICATIONS', '我的通知实时数据', '#notifications', generatedAt));
-    actions.push(action('OPEN-NOTIFICATIONS', '查看通知', '#notifications'));
+    actions.push(action('OPEN-NOTIFICATIONS', '查看通知中心', '#notifications'));
   }
   if (intents.includes('review_queue')) {
     data.reviewQueue = reviewQueue(database, user);
@@ -492,7 +492,7 @@ export function executeAssistantToolCall(
         intent: 'notifications',
         data: notifications(database, user),
         source: source('LIVE-NOTIFICATIONS', '我的通知实时数据', '#notifications', generatedAt),
-        action: action('OPEN-NOTIFICATIONS', '查看通知', '#notifications'),
+        action: action('OPEN-NOTIFICATIONS', '查看通知中心', '#notifications'),
       };
     case 'query_available_tasks':
       return {
