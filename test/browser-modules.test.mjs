@@ -168,9 +168,10 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#app').innerHTML, /class="assistant-workspace"/);
   assert.match(nodes.get('#app').innerHTML, /开启新对话/);
   assert.match(nodes.get('#app').innerHTML, /data-form="assistant"/);
-  assert.match(nodes.get('#app').innerHTML, /Enter 发送 · Shift\+Enter 换行/);
+  assert.match(nodes.get('#app').innerHTML, /附件最多 5 个/);
+  assert.match(nodes.get('#app').innerHTML, /识图未开启/);
+  assert.doesNotMatch(nodes.get('#app').innerHTML, /Shift\+Enter 换行/);
   assert.match(nodes.get('#app').innerHTML, /帮我根据活动通知起草任务/);
-  assert.match(nodes.get('#app').innerHTML, /识图未开启：图片和扫描 PDF 无法读取内容/);
   assert.doesNotMatch(nodes.get('#app').innerHTML, /文件或图片可直接拖到聊天区/);
   assert.doesNotMatch(nodes.get('#app').innerHTML, /```json|stageDeadline|YYYY-MM-DDTHH:mm/);
   const keyboardForm = { dataset: { form: 'assistant' }, requestSubmit: () => sends++ };

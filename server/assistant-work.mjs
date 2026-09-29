@@ -62,6 +62,7 @@ export function createAssistantWorkRoutes({
   rateLimit,
   acquireInflight,
   releaseInflight,
+  hasInflight,
   reserveSharedBudget,
   releaseSharedBudget,
   taskRoutes,
@@ -92,12 +93,17 @@ export function createAssistantWorkRoutes({
       const conversation = conversationFor(user.id, modeMatch[1]);
       const input = await body(req, 1024);
       if (!['chat', 'work'].includes(input.mode)) fail(400, '小宣模式无效');
-      run(
-        'UPDATE assistant_conversations SET operation_mode=? WHERE id=? AND user_id=?',
+      if (input.mode === conversation.operationMode) return { mode: input.mode };
+      if (hasInflight(user.id)) fail(409, '小宣正在回答，请等待本轮结束');
+      const updated = run(
+        `UPDATE assistant_conversations SET operation_mode=? WHERE id=? AND user_id=?
+         AND NOT EXISTS (SELECT 1 FROM assistant_messages WHERE conversation_id=?)`,
         input.mode,
         conversation.id,
         user.id,
+        conversation.id,
       );
+      if (!updated.changes) fail(409, '对话已开始，请开启新对话后切换模式');
       return { mode: input.mode };
     }
 
@@ -198,6 +204,8 @@ export function createAssistantWorkRoutes({
     const question = str(input.question, '操作说明', 800);
     if (!input.conversationId || !UUID.test(input.conversationId)) fail(400, '对话编号无效');
     const conversation = conversationFor(user.id, input.conversationId);
+    if (conversation.operationMode !== 'work')
+      fail(409, '此对话属于 Chat 模式，请在 Work 模式开启新对话');
     const preferences = preferencesFor(user.id);
     if (!preferences.shareLiveData)
       fail(409, 'work 模式需要读取当前账号有权查看的任务；请先在模型设置中允许发送实时任务数据');

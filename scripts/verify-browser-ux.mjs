@@ -555,8 +555,20 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         true,
       );
+      assert.equal(
+        await page.locator('.assistant-mode-switch').evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          return Math.abs(bounds.left + bounds.width / 2 - innerWidth / 2) <= 2;
+        }),
+        true,
+      );
       assert.ok((await empty.textContent()).includes('帮我根据活动通知起草任务'));
       assert.ok(!(await empty.textContent()).includes('```json'));
+      const inputHelp = await page.locator('.assistant-page-form').textContent();
+      assert.ok(inputHelp.includes('附件最多 5 个'));
+      assert.ok(inputHelp.includes('识图未开启'));
+      assert.ok(!inputHelp.includes('Shift+Enter'));
+      assert.ok(!inputHelp.includes('只向模型发送'));
       if (width === 390)
         assert.equal(
           await empty.evaluate(
@@ -600,10 +612,25 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     }
     const beforeWork = app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n;
     await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(
+      await page.locator('[data-action="assistant-mode"][data-mode="work"]').isDisabled(),
+      true,
+    );
+    await page.locator('.assistant-mobile-history').click();
+    await page.locator('[data-action="assistant-new-conversation"]').click();
     await page.locator('[data-action="assistant-mode"][data-mode="work"]').click();
     await page
       .locator('[data-action="assistant-mode"][data-mode="work"][aria-pressed="true"]')
       .waitFor();
+    assert.ok(
+      (await page.locator('.assistant-page-form').textContent()).includes('附件请在任务页面提交'),
+    );
+    assert.equal(
+      (await page.locator('.assistant-history-list').textContent()).includes(
+        '请写一个简单的校园故事',
+      ),
+      false,
+    );
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       true,
@@ -639,6 +666,46 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       .click();
     await page.locator('.assistant-work-proposal').last().getByText('已执行').waitFor();
     assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, beforeWork + 1);
+    assert.equal(
+      await page.locator('[data-action="assistant-mode"][data-mode="chat"]').isDisabled(),
+      true,
+    );
+    await page.locator('.assistant-mobile-history').click();
+    await page.locator('[data-action="assistant-new-conversation"]').click();
+    await page.locator('[data-action="assistant-mode"][data-mode="chat"]').click();
+    await page
+      .locator('[data-action="assistant-mode"][data-mode="chat"][aria-pressed="true"]')
+      .waitFor();
+    assert.equal(
+      (await page.locator('.assistant-history-list').textContent()).includes(
+        '请写一个简单的校园故事',
+      ),
+      true,
+    );
+    assert.equal(
+      (await page.locator('.assistant-history-list').textContent()).includes(
+        '请发布一个浏览器测试任务',
+      ),
+      false,
+    );
+    await page.reload();
+    await page
+      .locator('[data-action="assistant-mode"][data-mode="chat"][aria-pressed="true"]')
+      .waitFor();
+    assert.ok(
+      (await page.locator('.assistant-history-list').textContent()).includes(
+        '请写一个简单的校园故事',
+      ),
+    );
+    await page.locator('[data-action="assistant-mode"][data-mode="work"]').click();
+    await page
+      .locator('[data-action="assistant-mode"][data-mode="work"][aria-pressed="true"]')
+      .waitFor();
+    assert.ok(
+      (await page.locator('.assistant-history-list').textContent()).includes(
+        '请发布一个浏览器测试任务',
+      ),
+    );
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.locator('[data-action="assistant-back"]').click();
     await page.locator('[data-action="nav"][data-view="all"]').first().click();

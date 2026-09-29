@@ -111,13 +111,13 @@ export function createAssistantConversationStore({ get, all, run }) {
        ORDER BY c.updated_at DESC,c.rowid DESC`,
       userId,
     );
-    let blankConversationSeen = false;
+    const blankModesSeen = new Set();
     return conversations
       .filter((conversation) => {
         const disposableBlank = conversation.title === '新对话' && conversation.messageCount === 0;
         if (!disposableBlank) return true;
-        if (blankConversationSeen) return false;
-        blankConversationSeen = true;
+        if (blankModesSeen.has(conversation.operationMode)) return false;
+        blankModesSeen.add(conversation.operationMode);
         return true;
       })
       .map(({ previewRole, ...conversation }) => ({
@@ -129,19 +129,20 @@ export function createAssistantConversationStore({ get, all, run }) {
       }));
   }
 
-  function reusableBlankConversation(userId) {
+  function reusableBlankConversation(userId, mode = 'chat') {
     return get(
       `SELECT c.id,c.user_id AS userId,c.title,c.operation_mode AS operationMode,
         c.created_at AS createdAt,c.updated_at AS updatedAt
        FROM assistant_conversations c
-       WHERE c.user_id=? AND c.title='新对话'
+       WHERE c.user_id=? AND c.operation_mode=? AND c.title='新对话'
         AND NOT EXISTS (SELECT 1 FROM assistant_messages m WHERE m.conversation_id=c.id)
        ORDER BY c.updated_at DESC,c.rowid DESC LIMIT 1`,
       userId,
+      mode,
     );
   }
 
-  function createConversation(userId, title = '新对话') {
+  function createConversation(userId, title = '新对话', mode = 'chat') {
     if (
       get('SELECT COUNT(*) AS n FROM assistant_conversations WHERE user_id=?', userId).n >=
       MAX_CONVERSATIONS
@@ -157,24 +158,28 @@ export function createAssistantConversationStore({ get, all, run }) {
           .slice(0, 40) || '新对话',
       createdAt,
       updatedAt: createdAt,
-      operationMode: 'chat',
+      operationMode: mode,
     };
     run(
-      'INSERT INTO assistant_conversations (id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)',
+      'INSERT INTO assistant_conversations (id,user_id,title,operation_mode,created_at,updated_at) VALUES (?,?,?,?,?,?)',
       conversation.id,
       conversation.userId,
       conversation.title,
+      conversation.operationMode,
       conversation.createdAt,
       conversation.updatedAt,
     );
     return conversation;
   }
 
-  function latestConversation(userId) {
-    return get(
-      'SELECT * FROM assistant_conversations WHERE user_id=? ORDER BY updated_at DESC,rowid DESC LIMIT 1',
+  function latestConversation(userId, mode) {
+    const selected = get(
+      `SELECT * FROM assistant_conversations WHERE user_id=?${mode ? ' AND operation_mode=?' : ''}
+       ORDER BY updated_at DESC,rowid DESC LIMIT 1`,
       userId,
+      ...(mode ? [mode] : []),
     );
+    return selected ? { ...selected, operationMode: selected.operation_mode } : null;
   }
 
   function preferencesFor(userId) {

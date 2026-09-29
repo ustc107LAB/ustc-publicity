@@ -166,12 +166,18 @@ export function createAssistantRoutes({
     model,
     credentialKey,
   });
-  const { rateLimit, acquireInflight, releaseInflight, reserveSharedBudget, releaseSharedBudget } =
-    createAssistantGuardrails({
-      sharedUsageForToday,
-      toolDefinitions: ASSISTANT_TOOL_DEFINITIONS,
-      dailyTokenLimit: SHARED_DAILY_TOKEN_LIMIT,
-    });
+  const {
+    rateLimit,
+    acquireInflight,
+    releaseInflight,
+    hasInflight,
+    reserveSharedBudget,
+    releaseSharedBudget,
+  } = createAssistantGuardrails({
+    sharedUsageForToday,
+    toolDefinitions: ASSISTANT_TOOL_DEFINITIONS,
+    dailyTokenLimit: SHARED_DAILY_TOKEN_LIMIT,
+  });
   materialIndexJobs?.schedule();
 
   const browserFor = (userId) =>
@@ -267,6 +273,7 @@ export function createAssistantRoutes({
     rateLimit,
     acquireInflight,
     releaseInflight,
+    hasInflight,
     reserveSharedBudget,
     releaseSharedBudget,
     taskRoutes,
@@ -284,10 +291,12 @@ export function createAssistantRoutes({
     if (path === '/api/assistant/conversations' && method === 'POST') {
       const input = await body(req, 4 * 1024);
       const requestedTitle = typeof input.title === 'string' ? input.title.trim() : '';
+      const mode = input.mode === undefined ? 'chat' : input.mode;
+      if (!['chat', 'work'].includes(mode)) fail(400, '小宣模式无效');
       return {
         conversation:
-          (!requestedTitle && reusableBlankConversation(user.id)) ||
-          createConversation(user.id, requestedTitle),
+          (!requestedTitle && reusableBlankConversation(user.id, mode)) ||
+          createConversation(user.id, requestedTitle, mode),
       };
     }
     const conversationMatch = path.match(/^\/api\/assistant\/conversations\/([a-f0-9-]{36})$/i);
@@ -361,7 +370,9 @@ export function createAssistantRoutes({
       if (input.history !== undefined) historyFrom(input.history);
       const conversation = input.conversationId
         ? conversationFor(user.id, input.conversationId)
-        : latestConversation(user.id) || createConversation(user.id);
+        : latestConversation(user.id, 'chat') || createConversation(user.id);
+      if (conversation.operationMode !== 'chat')
+        fail(409, '此对话属于 Work 模式，请在 Chat 模式开启新对话');
       const preferences = preferencesFor(user.id);
       const { history, summary } = conversationContext(
         user.id,

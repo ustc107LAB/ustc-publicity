@@ -36,6 +36,10 @@ export function createAssistantGuardrails({
     else inflight.set(userId, count);
   }
 
+  function hasInflight(userId) {
+    return (inflight.get(userId) || 0) > 0;
+  }
+
   function reserveSharedBudget(messages, completionLimit, mayUseTools) {
     if (unlimitedSharedInFlight) fail(429, '共享模型正在生成不限长度的回答，请稍后再试');
     const used = Number(sharedUsageForToday().totalTokens || 0);
@@ -68,6 +72,7 @@ export function createAssistantGuardrails({
     rateLimit,
     acquireInflight,
     releaseInflight,
+    hasInflight,
     reserveSharedBudget,
     releaseSharedBudget,
   };

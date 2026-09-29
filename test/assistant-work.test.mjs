@@ -61,13 +61,63 @@ async function fixture(t) {
       error: events.find((event) => event.type === 'error'),
     };
   }
-  async function conversation(cookie) {
-    const result = await request('/api/assistant/conversations', cookie, 'POST', {});
+  async function conversation(cookie, mode = 'work') {
+    const result = await request('/api/assistant/conversations', cookie, 'POST', { mode });
     assert.equal(result.status, 200);
     return result.body.conversation.id;
   }
   return { app, request, login, plan, conversation };
 }
+
+test('Chat 和 Work 对话分别保留，开始聊天后不能改模式或混用接口', async (t) => {
+  const f = await fixture(t);
+  const user = await f.login('minister');
+  const chat = await f.conversation(user, 'chat');
+  const switched = await f.request(`/api/assistant/conversations/${chat}/mode`, user, 'PUT', {
+    mode: 'work',
+  });
+  assert.equal(switched.status, 200);
+  assert.equal(await f.conversation(user, 'work'), chat);
+  const nextChat = await f.conversation(user, 'chat');
+  assert.notEqual(nextChat, chat);
+  assert.equal(await f.conversation(user, 'chat'), nextChat);
+  assert.equal(
+    (await f.request('/api/assistant/conversations', user, 'POST', { mode: 'other' })).status,
+    400,
+  );
+  const planned = await f.plan(user, chat, { kind: 'ask', message: '请补充任务信息。' });
+  assert.equal(planned.status, 200);
+  assert.equal(
+    (
+      await f.request(`/api/assistant/conversations/${chat}/mode`, user, 'PUT', {
+        mode: 'chat',
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await f.request('/api/assistant/chat', user, 'POST', {
+        question: '这段 Work 对话能发 Chat 消息吗？',
+        conversationId: chat,
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await f.request('/api/assistant/work/plan', user, 'POST', {
+        question: '这段 Chat 对话能发 Work 消息吗？',
+        conversationId: nextChat,
+      })
+    ).status,
+    409,
+  );
+  const list = (await f.request('/api/assistant/conversations', user)).body.conversations;
+  assert.equal(list.find((item) => item.id === chat).operationMode, 'work');
+  assert.equal(list.find((item) => item.id === nextChat).operationMode, 'chat');
+  assert.equal(list.length, 2);
+});
 
 test('Work 模式五类操作必须由本人确认，且确认只执行一次', async (t) => {
   const f = await fixture(t);
@@ -342,7 +392,12 @@ test('Work 模式拒绝越权提议、过期或变化的操作，并允许取消
     'PUT',
     { mode: 'chat' },
   );
-  assert.equal(mode.body.mode, 'chat');
+  assert.equal(mode.status, 409);
+  assert.equal(
+    (await f.request(`/api/assistant/conversations/${managerConversation}`, minister)).body
+      .conversation.operationMode,
+    'work',
+  );
   const rolePlan = await f.plan(minister, managerConversation, {
     kind: 'proposal',
     action: 'edit',
@@ -405,7 +460,7 @@ test('Work 模式可经账号本机直连规划，服务器不代发模型请求
   const conversation = await fetch(base + '/api/assistant/conversations', {
     method: 'POST',
     headers,
-    body: '{}',
+    body: JSON.stringify({ mode: 'work' }),
   }).then((response) => response.json());
   const revision = app.db.prepare('SELECT revision FROM assistant_browser_settings').get().revision;
   const response = await fetch(base + '/api/assistant/work/plan', {
