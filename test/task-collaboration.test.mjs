@@ -755,7 +755,7 @@ test('version 12 workspaces gain collaboration tables without changing existing 
   old.close();
   const upgraded = openStore(path);
   try {
-    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 27);
+    assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 28);
     assert.deepEqual(upgraded.prepare('SELECT id,title FROM tasks ORDER BY id').all(), before);
     assert.equal(upgraded.prepare('SELECT COUNT(*) AS n FROM task_comments').get().n, 0);
     assert.equal(upgraded.prepare('SELECT COUNT(*) AS n FROM published_works').get().n, 0);
@@ -807,7 +807,7 @@ test('version 26 workspace missing change_summary regains the review queue witho
     assert.equal(queue.length, 1);
     assert.equal(queue[0].note, '原有成果说明');
     assert.equal(queue[0].changeSummary, '');
-    assert.equal(app.db.prepare('PRAGMA user_version').get().user_version, 27);
+    assert.equal(app.db.prepare('PRAGMA user_version').get().user_version, 28);
   } finally {
     app.close();
     await new Promise((resolve) => app.server.close(resolve));

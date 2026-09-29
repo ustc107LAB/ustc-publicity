@@ -96,12 +96,12 @@ export function createAssistantConversationStore({ get, all, run }) {
       userId,
     );
     if (!selected) fail(404, '对话不存在或不属于当前账号');
-    return selected;
+    return { ...selected, operationMode: selected.operation_mode };
   }
 
   function conversationList(userId) {
     const conversations = all(
-      `SELECT c.id,c.title,c.created_at AS createdAt,c.updated_at AS updatedAt,
+      `SELECT c.id,c.title,c.operation_mode AS operationMode,c.created_at AS createdAt,c.updated_at AS updatedAt,
         (SELECT content FROM assistant_messages m WHERE m.conversation_id=c.id
          ORDER BY m.created_at DESC,m.rowid DESC LIMIT 1) AS preview,
         (SELECT role FROM assistant_messages m WHERE m.conversation_id=c.id
@@ -131,7 +131,7 @@ export function createAssistantConversationStore({ get, all, run }) {
 
   function reusableBlankConversation(userId) {
     return get(
-      `SELECT c.id,c.user_id AS userId,c.title,
+      `SELECT c.id,c.user_id AS userId,c.title,c.operation_mode AS operationMode,
         c.created_at AS createdAt,c.updated_at AS updatedAt
        FROM assistant_conversations c
        WHERE c.user_id=? AND c.title='新对话'
@@ -157,6 +157,7 @@ export function createAssistantConversationStore({ get, all, run }) {
           .slice(0, 40) || '新对话',
       createdAt,
       updatedAt: createdAt,
+      operationMode: 'chat',
     };
     run(
       'INSERT INTO assistant_conversations (id,user_id,title,created_at,updated_at) VALUES (?,?,?,?,?)',

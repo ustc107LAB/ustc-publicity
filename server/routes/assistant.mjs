@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { createAssistantControlRoutes } from './assistant-control.mjs';
+import { createAssistantWorkRoutes } from '../assistant-work.mjs';
 import { createBrowserRelay } from '../assistant-browser-relay.mjs';
 import {
   answerSources,
@@ -141,6 +142,7 @@ export function createAssistantRoutes({
   credentialKey = '',
   browserOrigins = [],
   uploadDir,
+  taskRoutes,
 } = {}) {
   const attachmentService = createAttachmentService({ run, uploadDir });
   const conversations = createAssistantConversationStore({ get, all, run });
@@ -247,8 +249,34 @@ export function createAssistantRoutes({
     providerFor,
     fetchImpl,
   });
+  const workRoutes = createAssistantWorkRoutes({
+    db,
+    get,
+    all,
+    run,
+    conversations,
+    attachmentService,
+    providerFor,
+    browserFor,
+    browserBase,
+    browserRelay,
+    fetchImpl,
+    dnsLookup,
+    allowedProviderHosts,
+    requestTimeoutMs,
+    rateLimit,
+    acquireInflight,
+    releaseInflight,
+    reserveSharedBudget,
+    releaseSharedBudget,
+    taskRoutes,
+    personalUsageFor,
+    sharedUsageForToday,
+  });
 
   return async function assistant({ path, method, req, res, user }) {
+    const workResult = await workRoutes.route({ path, method, req, res, user });
+    if (workResult !== undefined) return workResult;
     const controlResult = await controlRoute({ path, method, req, res, user });
     if (controlResult !== undefined) return controlResult;
     if (path === '/api/assistant/conversations' && method === 'GET')
@@ -267,7 +295,11 @@ export function createAssistantRoutes({
       const conversation = conversationFor(user.id, conversationMatch[1]);
       return {
         conversation,
-        messages: storedMessages(user.id, conversation.id),
+        messages: workRoutes.decorateMessages(
+          user.id,
+          conversation.id,
+          storedMessages(user.id, conversation.id),
+        ),
       };
     }
     if (conversationMatch && method === 'DELETE') {

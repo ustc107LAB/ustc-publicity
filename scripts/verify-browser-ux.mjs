@@ -19,6 +19,29 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assistantCredentialKey: 'local-browser-fixture-credential-key-32-chars',
     llmFetch: async (url, options) => {
       const payload = JSON.parse(options.body);
+      if (payload.messages?.[0]?.content?.includes('当前处于 work 模式'))
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    kind: 'proposal',
+                    action: 'create',
+                    data: {
+                      title: '浏览器 Work 测试任务',
+                      description: '整理活动新闻稿',
+                      deadline: new Date(Date.now() + 5 * 86400000).toISOString(),
+                      slots: [{ name: '撰稿', capacity: 1, hours: 2 }],
+                      checklist: [],
+                    },
+                  }),
+                },
+              },
+            ],
+          }),
+          { headers: { 'Content-Type': 'application/json' } },
+        );
       if (!payload.stream)
         return new Response(
           JSON.stringify({ choices: [{ message: { content: 'Local fixture response' } }] }),
@@ -575,6 +598,48 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       assert.match(await page.locator('#dialog').textContent(), /当前浏览器限制自动复制/);
       await page.locator('#dialog [data-action="close"]').first().click();
     }
+    const beforeWork = app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('[data-action="assistant-mode"][data-mode="work"]').click();
+    await page
+      .locator('[data-action="assistant-mode"][data-mode="work"][aria-pressed="true"]')
+      .waitFor();
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+    );
+    await page.locator('#assistant-question').fill('请发布一个浏览器测试任务');
+    await page.locator('.assistant-form [type="submit"]').click();
+    await page.locator('.assistant-work-proposal [data-action="assistant-work-confirm"]').waitFor();
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, beforeWork);
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+    );
+    assert.equal(
+      await page
+        .locator('.assistant-work-proposal')
+        .last()
+        .evaluate((element) => {
+          const card = element.getBoundingClientRect();
+          const list = element.closest('.assistant-page-conversation').getBoundingClientRect();
+          return card.bottom > list.top && card.top < list.bottom;
+        }),
+      true,
+    );
+    await page.screenshot({ path: join(dir, 'assistant-work-confirm-mobile.png'), fullPage: true });
+    await page.locator('.assistant-work-proposal [data-action="assistant-work-reject"]').click();
+    await page.locator('.assistant-work-proposal').last().getByText('已取消').waitFor();
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, beforeWork);
+    await page.locator('#assistant-question').fill('请发布一个浏览器测试任务');
+    await page.locator('.assistant-form [type="submit"]').click();
+    await page
+      .locator('.assistant-work-proposal [data-action="assistant-work-confirm"]')
+      .last()
+      .click();
+    await page.locator('.assistant-work-proposal').last().getByText('已执行').waitFor();
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, beforeWork + 1);
+    await page.setViewportSize({ width: 1440, height: 960 });
     await page.locator('[data-action="assistant-back"]').click();
     await page.locator('[data-action="nav"][data-view="all"]').first().click();
     await page.locator('#search').fill('不存在的任务 visual-empty');
@@ -616,6 +681,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'quiet-hours-preferences-and-calendar-download',
             'showcase-activity-tags-favorites-and-thumbnail',
             'assistant-empty-layout-and-reading-scroll-copy',
+            'assistant-work-mobile-confirm-cancel-and-once-only-execution',
           ],
         },
         null,

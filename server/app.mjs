@@ -104,6 +104,7 @@ export function createApp({
     secureCookies,
     trustProxy,
   });
+  const taskRoutes = createTaskRoutes({ ...databaseContext, uploadDir, deadlineReminders });
   const privateRoutes = [
     createAssistantRoutes({
       db,
@@ -121,6 +122,7 @@ export function createApp({
       requestTimeoutMs: llmTimeoutMs,
       credentialKey: assistantCredentialKey,
       browserOrigins,
+      taskRoutes,
     }),
     createDownloadRoutes({ get, uploadDir }),
     createBackupRoutes({ requireMinister, backupService }),
@@ -129,7 +131,7 @@ export function createApp({
     createDraftRoutes(databaseContext),
     accounts.privateRoutes,
     createWorkMaterialRoutes({ ...databaseContext, uploadDir, materialIndexJobs }),
-    createTaskRoutes({ ...databaseContext, uploadDir, deadlineReminders }),
+    taskRoutes,
     createShowcaseRoutes({ ...databaseContext, materialIndexJobs }),
     createStatisticsRoutes({ all, requireMinister }),
     createReportRoutes({ all, requireMinister }),

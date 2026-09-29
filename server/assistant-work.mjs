@@ -1,0 +1,407 @@
+import { id, now, transaction } from './store.mjs';
+import { body } from './http-body.mjs';
+import { MAX_STORED_MESSAGES } from './assistant-conversations.mjs';
+import { fail, str } from './validation.mjs';
+import {
+  assertPublicProvider,
+  completionText,
+  estimatedTokens,
+  usageFrom,
+} from './assistant-provider.mjs';
+import {
+  executeWorkProposal,
+  parseWorkPlan,
+  prepareWorkProposal,
+  workInstructions,
+  workPlanningContext,
+  workSnapshot,
+} from './assistant-work-plans.mjs';
+
+const UUID = /^[a-f0-9-]{36}$/i;
+const PROPOSAL_MINUTES = 15;
+const ACTION_LABELS = {
+  create: '发布任务',
+  edit: '修改任务',
+  claim: '接取岗位',
+  submit: '提交成果',
+  review: '审核成果',
+};
+
+function publicProposal(row) {
+  if (!row) return null;
+  const request = JSON.parse(row.request_json);
+  return {
+    id: row.id,
+    action: row.action,
+    label: ACTION_LABELS[row.action],
+    preview: row.preview,
+    status:
+      row.status === 'pending' && Date.parse(row.expires_at) <= Date.now() ? 'expired' : row.status,
+    expiresAt: row.expires_at,
+    checklist: row.action === 'submit' ? request.checklistDone || [] : [],
+    targetHref: JSON.parse(row.snapshot_json).operation.targetHref || '',
+    result: row.result_json ? JSON.parse(row.result_json) : null,
+  };
+}
+
+export function createAssistantWorkRoutes({
+  db,
+  get,
+  all,
+  run,
+  conversations,
+  attachmentService,
+  providerFor,
+  browserFor,
+  browserBase,
+  browserRelay,
+  fetchImpl,
+  dnsLookup,
+  allowedProviderHosts,
+  requestTimeoutMs,
+  rateLimit,
+  acquireInflight,
+  releaseInflight,
+  reserveSharedBudget,
+  releaseSharedBudget,
+  taskRoutes,
+  personalUsageFor,
+  sharedUsageForToday,
+}) {
+  const database = { db, get, all, run };
+  const { conversationFor, conversationContext, preferencesFor } = conversations;
+
+  function proposalsForConversation(userId, conversationId) {
+    return new Map(
+      all(
+        'SELECT * FROM assistant_work_proposals WHERE user_id=? AND conversation_id=?',
+        userId,
+        conversationId,
+      ).map((row) => [row.message_id, publicProposal(row)]),
+    );
+  }
+
+  function decorateMessages(userId, conversationId, messages) {
+    const proposals = proposalsForConversation(userId, conversationId);
+    return messages.map((message) => ({ ...message, proposal: proposals.get(message.id) || null }));
+  }
+
+  async function route({ path, method, req, res, user }) {
+    const modeMatch = path.match(/^\/api\/assistant\/conversations\/([a-f0-9-]{36})\/mode$/i);
+    if (modeMatch && method === 'PUT') {
+      const conversation = conversationFor(user.id, modeMatch[1]);
+      const input = await body(req, 1024);
+      if (!['chat', 'work'].includes(input.mode)) fail(400, '小宣模式无效');
+      run(
+        'UPDATE assistant_conversations SET operation_mode=? WHERE id=? AND user_id=?',
+        input.mode,
+        conversation.id,
+        user.id,
+      );
+      return { mode: input.mode };
+    }
+
+    const proposalMatch = path.match(
+      /^\/api\/assistant\/work\/proposals\/([a-f0-9-]{36})\/(confirm|reject)$/i,
+    );
+    if (proposalMatch && method === 'POST') {
+      const row = get(
+        'SELECT * FROM assistant_work_proposals WHERE id=? AND user_id=?',
+        proposalMatch[1],
+        user.id,
+      );
+      if (!row) fail(404, '待确认操作不存在');
+      if (proposalMatch[2] === 'reject') {
+        if (row.status !== 'pending') fail(409, '此操作已处理');
+        run(
+          "UPDATE assistant_work_proposals SET status='rejected',completed_at=? WHERE id=? AND status='pending'",
+          now(),
+          row.id,
+        );
+        return {
+          proposal: publicProposal(
+            get('SELECT * FROM assistant_work_proposals WHERE id=?', row.id),
+          ),
+        };
+      }
+      if (row.status === 'executed') return { proposal: publicProposal(row) };
+      if (row.status !== 'pending' || Date.parse(row.expires_at) <= Date.now())
+        fail(409, '操作已失效，请重新向小宣说明');
+      const input = await body(req, 1024);
+      const request = JSON.parse(row.request_json);
+      if (
+        row.action === 'submit' &&
+        request.checklistDone?.length &&
+        input.checklistConfirmed !== true
+      )
+        fail(400, '请先亲自确认交付清单全部完成');
+      const proposal = { action: row.action, ...JSON.parse(row.snapshot_json).operation, request };
+      const savedSnapshot = JSON.parse(row.snapshot_json).state;
+      let currentSnapshot;
+      try {
+        currentSnapshot = workSnapshot(database, user, proposal);
+      } catch (error) {
+        run(
+          "UPDATE assistant_work_proposals SET status='failed',completed_at=? WHERE id=? AND status='pending'",
+          now(),
+          row.id,
+        );
+        throw error;
+      }
+      if (JSON.stringify(currentSnapshot) !== JSON.stringify(savedSnapshot)) {
+        run(
+          "UPDATE assistant_work_proposals SET status='failed',completed_at=? WHERE id=? AND status='pending'",
+          now(),
+          row.id,
+        );
+        fail(409, '任务或成果已变化，请重新生成操作方案');
+      }
+      const locked = run(
+        "UPDATE assistant_work_proposals SET status='executing' WHERE id=? AND user_id=? AND status='pending'",
+        row.id,
+        user.id,
+      );
+      if (locked.changes !== 1) fail(409, '操作正在处理，请稍后查看结果');
+      try {
+        const result = await executeWorkProposal(taskRoutes, user, proposal);
+        const taskId =
+          result?.id && ['create', 'edit'].includes(row.action)
+            ? result.id
+            : row.action === 'claim'
+              ? get('SELECT task_id FROM slots WHERE id=?', proposal.path.split('/')[3])?.task_id
+              : get(
+                  'SELECT s.task_id FROM claims c JOIN slots s ON s.id=c.slot_id WHERE c.id=?',
+                  proposal.path.split('/')[3],
+                )?.task_id;
+        const outcome = { ...result, href: taskId ? `#task/${taskId}` : '#mine' };
+        run(
+          "UPDATE assistant_work_proposals SET status='executed',completed_at=?,result_json=? WHERE id=? AND status='executing'",
+          now(),
+          JSON.stringify(outcome),
+          row.id,
+        );
+      } catch (error) {
+        run(
+          "UPDATE assistant_work_proposals SET status='failed',completed_at=? WHERE id=? AND status='executing'",
+          now(),
+          row.id,
+        );
+        throw error;
+      }
+      return {
+        proposal: publicProposal(get('SELECT * FROM assistant_work_proposals WHERE id=?', row.id)),
+      };
+    }
+
+    if (path !== '/api/assistant/work/plan' || method !== 'POST') return;
+    const input = await body(req, 16 * 1024);
+    const question = str(input.question, '操作说明', 800);
+    if (!input.conversationId || !UUID.test(input.conversationId)) fail(400, '对话编号无效');
+    const conversation = conversationFor(user.id, input.conversationId);
+    const preferences = preferencesFor(user.id);
+    if (!preferences.shareLiveData)
+      fail(409, 'work 模式需要读取当前账号有权查看的任务；请先在模型设置中允许发送实时任务数据');
+    const browserProvider = input.transport === 'browser';
+    if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
+      fail(400, '请求方式无效');
+    const browserConfig = browserFor(user.id);
+    if (browserProvider) {
+      if (!browserConfig?.enabled || input.browserRevision !== browserConfig.revision)
+        fail(409, '账号的直连配置已变更，请刷新后重试');
+      browserBase(browserConfig.base_url);
+    } else if (browserConfig?.enabled) fail(409, '账号已启用本机直连，请刷新后重试');
+    const provider = browserProvider
+      ? { model: browserConfig.model, personal: true, source: 'personal' }
+      : providerFor(user.id);
+    if (provider.personal && !browserProvider)
+      await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
+    const context = workPlanningContext(database, user, input.context || {});
+    const history = preferences.shareHistory
+      ? conversationContext(user.id, conversation.id, true).history.slice(-6)
+      : [];
+    const messages = [
+      { role: 'system', content: workInstructions(context) },
+      ...history,
+      { role: 'user', content: question },
+    ];
+    rateLimit(user.id);
+    acquireInflight(user.id);
+    let reservation = 0;
+    let started = false;
+    const emit = (event) => {
+      if (!started) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-transform');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        started = true;
+      }
+      if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event) + '\n');
+    };
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+    const abortForDisconnect = () => controller.abort();
+    res.once('close', abortForDisconnect);
+    try {
+      if (!provider.personal) reservation = reserveSharedBudget(messages, 1200, false);
+      emit({ type: 'status', message: '正在核对任务与权限，整理待确认操作…' });
+      const payload = {
+        model: provider.model,
+        messages,
+        temperature: 0,
+        max_tokens: 1200,
+        stream: false,
+      };
+      const response = browserProvider
+        ? await browserRelay.request({ userId: user.id, payload, signal: controller.signal, emit })
+        : await fetchImpl(provider.endpoint, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${provider.apiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+      if (!response.ok) fail(502, `模型服务返回错误（${response.status}）`);
+      let providerResult;
+      try {
+        providerResult = await response.json();
+      } catch {
+        fail(502, '模型服务返回内容无法识别');
+      }
+      const raw = completionText(providerResult);
+      if (controller.signal.aborted) fail(504, '操作方案生成已停止');
+      const plan = parseWorkPlan(raw);
+      const proposal = plan.kind === 'proposal' ? prepareWorkProposal(database, user, plan) : null;
+      const snapshot = proposal ? workSnapshot(database, user, proposal) : null;
+      const answer = proposal
+        ? `${proposal.preview}\n\n请核对以上内容，再选择“确认${proposal.label}”。操作在确认前不会执行。`
+        : plan.message;
+      const createdAt = now();
+      const userMessageId = id();
+      const assistantMessageId = id();
+      const proposalId = proposal ? id() : null;
+      const title = conversation.title === '新对话' ? question.slice(0, 40) : conversation.title;
+      const usage = usageFrom(providerResult) || estimatedTokens(messages, raw);
+      let prunedFiles = [];
+      transaction(db, () => {
+        for (const [messageId, role, content] of [
+          [userMessageId, 'user', question],
+          [assistantMessageId, 'assistant', answer],
+        ])
+          run(
+            'INSERT INTO assistant_messages (id,conversation_id,user_id,role,content,mode,created_at) VALUES (?,?,?,?,?,?,?)',
+            messageId,
+            conversation.id,
+            user.id,
+            role,
+            content,
+            'workspace',
+            createdAt,
+          );
+        if (proposal)
+          run(
+            `INSERT INTO assistant_work_proposals
+             (id,user_id,conversation_id,message_id,action,request_json,snapshot_json,preview,expires_at,created_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?)`,
+            proposalId,
+            user.id,
+            conversation.id,
+            assistantMessageId,
+            proposal.action,
+            JSON.stringify(proposal.request),
+            JSON.stringify({
+              operation: {
+                path: proposal.path,
+                method: proposal.method,
+                targetHref: proposal.targetHref,
+              },
+              state: snapshot,
+            }),
+            proposal.preview,
+            new Date(Date.now() + PROPOSAL_MINUTES * 60000).toISOString(),
+            createdAt,
+          );
+        run(
+          `INSERT INTO assistant_usage
+           (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          id(),
+          user.id,
+          conversation.id,
+          provider.model,
+          usage.prompt,
+          usage.completion,
+          usage.prompt + usage.completion,
+          'completed',
+          provider.source,
+          createdAt,
+        );
+        run(
+          "UPDATE assistant_conversations SET title=?,operation_mode='work',updated_at=? WHERE id=? AND user_id=?",
+          title,
+          createdAt,
+          conversation.id,
+          user.id,
+        );
+        prunedFiles = all(
+          `SELECT a.* FROM assistant_message_attachments ma
+           JOIN assistant_messages m ON m.id=ma.message_id
+           JOIN attachments a ON a.id=ma.attachment_id
+           WHERE m.conversation_id=? AND m.rowid NOT IN
+           (SELECT rowid FROM assistant_messages WHERE conversation_id=?
+            ORDER BY created_at DESC,rowid DESC LIMIT ?)`,
+          conversation.id,
+          conversation.id,
+          MAX_STORED_MESSAGES,
+        );
+        run(
+          `DELETE FROM assistant_messages WHERE conversation_id=? AND rowid NOT IN
+           (SELECT rowid FROM assistant_messages WHERE conversation_id=?
+            ORDER BY created_at DESC,rowid DESC LIMIT ?)`,
+          conversation.id,
+          conversation.id,
+          MAX_STORED_MESSAGES,
+        );
+        for (const file of prunedFiles) run('DELETE FROM attachments WHERE id=?', file.id);
+      });
+      await attachmentService.removeFiles(prunedFiles);
+      emit({
+        type: 'done',
+        answer,
+        messageId: assistantMessageId,
+        userMessageId,
+        proposal: proposalId
+          ? publicProposal(get('SELECT * FROM assistant_work_proposals WHERE id=?', proposalId))
+          : null,
+        operationMode: 'work',
+        conversationTitle: title,
+        usage: provider.personal ? personalUsageFor(user.id) : sharedUsageForToday(),
+      });
+      res.end();
+      return { __handled: true };
+    } catch (error) {
+      const message = controller.signal.aborted
+        ? '操作方案生成超时或已停止，请重试'
+        : error?.status
+          ? error.message
+          : '暂时无法生成操作方案，请稍后重试';
+      if (started) {
+        emit({ type: 'error', error: message });
+        res.end();
+        return { __handled: true };
+      }
+      if (error?.status) throw error;
+      fail(502, message);
+    } finally {
+      clearTimeout(timeout);
+      res.off('close', abortForDisconnect);
+      if (browserProvider) controller.abort();
+      releaseSharedBudget(reservation);
+      releaseInflight(user.id);
+    }
+  }
+  return { route, decorateMessages };
+}

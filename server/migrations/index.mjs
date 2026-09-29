@@ -2,8 +2,9 @@ import { migrateV01ToV10 } from './v01-v10.mjs';
 import { migrateV11ToV20 } from './v11-v20.mjs';
 import { migrateV21ToV26 } from './v21-v26.mjs';
 import { migrateV27 } from './v27-v27.mjs';
+import { migrateV28 } from './v28-v28.mjs';
 
-export const LATEST_SCHEMA_VERSION = 27;
+export const LATEST_SCHEMA_VERSION = 28;
 
 export function migrateStore(db, helpers) {
   // Read once: each range applies all versions newer than the original database.
@@ -12,6 +13,7 @@ export function migrateStore(db, helpers) {
   migrateV11ToV20(db, schemaVersion, helpers);
   migrateV21ToV26(db, schemaVersion, helpers);
   migrateV27(db, schemaVersion, helpers);
+  migrateV28(db, schemaVersion, helpers);
   // Keep indexes that depend on migrated columns after every column migration.
   // Running this unconditionally also repairs a version-6 database if a prior
   // process stopped after changing the schema but before creating the index.

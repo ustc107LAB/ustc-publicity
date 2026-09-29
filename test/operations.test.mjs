@@ -286,7 +286,7 @@ test('版本 25 数据升级保留定位意见并补齐已确认和受阻时间'
   db.close();
   const migrated = openStore(file);
   try {
-    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 27);
+    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 28);
     assert.equal(
       migrated
         .prepare('SELECT resolution_status AS status FROM task_comments WHERE id=?')

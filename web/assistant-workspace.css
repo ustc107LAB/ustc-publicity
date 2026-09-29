@@ -219,6 +219,47 @@
   align-items: center;
   gap: 10px;
 }
+.assistant-mode-switch {
+  display: flex;
+  padding: 3px;
+  border: 1px solid #dce5f1;
+  border-radius: 11px;
+  background: #f2f5fa;
+}
+.assistant-mode-switch button {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #536984;
+  font-weight: 700;
+}
+.assistant-mode-switch button[aria-pressed='true'] {
+  background: #fff;
+  color: #3859b5;
+  box-shadow: 0 1px 4px #253b611f;
+}
+.assistant-work-proposal {
+  margin-top: 12px;
+  padding: 15px;
+  border: 1px solid #b8c9f2;
+  border-radius: 12px;
+  background: #f4f7ff;
+}
+.assistant-work-proposal pre {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: inherit;
+}
+.assistant-work-proposal small,
+.assistant-work-hint {
+  color: #667b96;
+  font-size: 12px;
+}
+.assistant-work-check {
+  display: block;
+  margin: 10px 0;
+}
 .assistant-chat-header-actions > span {
   max-width: 190px;
   overflow: hidden;

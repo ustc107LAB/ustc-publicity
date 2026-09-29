@@ -1,0 +1,463 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createApp } from '../server/app.mjs';
+
+async function fixture(t) {
+  let answer = { kind: 'ask', message: '请说明要做什么。' };
+  const app = createApp({
+    demo: true,
+    database: ':memory:',
+    llmApiKey: 'test-key',
+    llmFetch: async () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }),
+        {
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+  });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    app.close();
+    await new Promise((resolve) => app.server.close(resolve));
+    app.db.close();
+  });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  async function request(path, cookie, method = 'GET', data) {
+    const response = await fetch(base + path, {
+      method,
+      headers: { Cookie: cookie || '', Origin: base, 'Content-Type': 'application/json' },
+      body: data === undefined ? undefined : JSON.stringify(data),
+    });
+    return {
+      status: response.status,
+      body: await response.json(),
+      cookie: response.headers.get('set-cookie')?.split(';')[0],
+    };
+  }
+  async function login(account) {
+    const result = await request('/api/web/demo', '', 'POST', { account });
+    assert.equal(result.status, 200);
+    return result.cookie;
+  }
+  async function plan(cookie, conversationId, proposal) {
+    answer = proposal;
+    const response = await fetch(base + '/api/assistant/work/plan', {
+      method: 'POST',
+      headers: { Cookie: cookie, Origin: base, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question: '请帮我处理这项任务',
+        conversationId,
+        context: { view: 'assistant' },
+      }),
+    });
+    const events = (await response.text())
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    return {
+      status: response.status,
+      done: events.find((event) => event.type === 'done'),
+      error: events.find((event) => event.type === 'error'),
+    };
+  }
+  async function conversation(cookie) {
+    const result = await request('/api/assistant/conversations', cookie, 'POST', {});
+    assert.equal(result.status, 200);
+    return result.body.conversation.id;
+  }
+  return { app, request, login, plan, conversation };
+}
+
+test('Work 模式五类操作必须由本人确认，且确认只执行一次', async (t) => {
+  const f = await fixture(t);
+  const minister = await f.login('minister');
+  const staff = await f.login('member-b');
+  const managerConversation = await f.conversation(minister);
+  const staffConversation = await f.conversation(staff);
+  const future = new Date(Date.now() + 5 * 86400000).toISOString();
+  const before = f.app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n;
+  const create = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'create',
+    data: {
+      title: 'Work 测试任务',
+      description: '撰写活动新闻稿',
+      deadline: future,
+      slots: [{ name: '撰稿', capacity: 1, hours: 2 }],
+      checklist: ['已校对'],
+    },
+  });
+  assert.equal(create.status, 200);
+  assert.equal(create.done.proposal.status, 'pending');
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, before);
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${create.done.proposal.id}/confirm`,
+        staff,
+        'POST',
+        {},
+      )
+    ).status,
+    404,
+  );
+  const created = await f.request(
+    `/api/assistant/work/proposals/${create.done.proposal.id}/confirm`,
+    minister,
+    'POST',
+    {},
+  );
+  assert.equal(created.status, 200);
+  assert.equal(created.body.proposal.status, 'executed');
+  const taskId = created.body.proposal.result.id;
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, before + 1);
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${create.done.proposal.id}/confirm`,
+        minister,
+        'POST',
+        {},
+      )
+    ).body.proposal.result.id,
+    taskId,
+  );
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, before + 1);
+
+  const edit = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'edit',
+    data: { taskId, changes: { description: '修改后的新闻稿要求' } },
+  });
+  assert.equal(edit.done.proposal.status, 'pending');
+  assert.equal(
+    f.app.db.prepare('SELECT description FROM tasks WHERE id=?').get(taskId).description,
+    '撰写活动新闻稿',
+  );
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${edit.done.proposal.id}/confirm`,
+        minister,
+        'POST',
+        {},
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    f.app.db.prepare('SELECT description FROM tasks WHERE id=?').get(taskId).description,
+    '修改后的新闻稿要求',
+  );
+
+  const slotId = f.app.db.prepare('SELECT id FROM slots WHERE task_id=?').get(taskId).id;
+  const claim = await f.plan(staff, staffConversation, {
+    kind: 'proposal',
+    action: 'claim',
+    data: { slotId },
+  });
+  assert.equal(claim.done.proposal.status, 'pending');
+  assert.equal(
+    f.app.db.prepare('SELECT COUNT(*) AS n FROM claims WHERE slot_id=?').get(slotId).n,
+    0,
+  );
+  const claimed = await f.request(
+    `/api/assistant/work/proposals/${claim.done.proposal.id}/confirm`,
+    staff,
+    'POST',
+    {},
+  );
+  assert.equal(claimed.status, 200);
+  const claimId = claimed.body.proposal.result.id;
+  assert.equal(
+    f.app.db.prepare('SELECT COUNT(*) AS n FROM claims WHERE slot_id=?').get(slotId).n,
+    1,
+  );
+
+  const submit = await f.plan(staff, staffConversation, {
+    kind: 'proposal',
+    action: 'submit',
+    data: { claimId, note: '新闻稿已完成', link: '', hours: 2 },
+  });
+  assert.deepEqual(submit.done.proposal.checklist, ['已校对']);
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${submit.done.proposal.id}/confirm`,
+        staff,
+        'POST',
+        {},
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    f.app.db.prepare('SELECT COUNT(*) AS n FROM submissions WHERE claim_id=?').get(claimId).n,
+    0,
+  );
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${submit.done.proposal.id}/confirm`,
+        staff,
+        'POST',
+        { checklistConfirmed: true },
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    f.app.db.prepare('SELECT COUNT(*) AS n FROM submissions WHERE claim_id=?').get(claimId).n,
+    1,
+  );
+
+  const review = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'review',
+    data: { claimId, decision: 'approved', note: '内容符合要求' },
+  });
+  assert.match(review.done.proposal.preview, /新闻稿已完成/);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM reviews').get().n, 0);
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${review.done.proposal.id}/confirm`,
+        minister,
+        'POST',
+        {},
+      )
+    ).status,
+    200,
+  );
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM reviews').get().n, 1);
+  const history = await f.request(`/api/assistant/conversations/${managerConversation}`, minister);
+  assert.equal(history.body.conversation.operationMode, 'work');
+  assert.ok(history.body.messages.some((message) => message.proposal?.status === 'executed'));
+});
+
+test('Work 模式拒绝越权提议、过期或变化的操作，并允许取消', async (t) => {
+  const f = await fixture(t);
+  const minister = await f.login('minister');
+  const staff = await f.login('member-b');
+  const managerConversation = await f.conversation(minister);
+  const staffConversation = await f.conversation(staff);
+  const future = new Date(Date.now() + 5 * 86400000).toISOString();
+  const unauthorized = await f.plan(staff, staffConversation, {
+    kind: 'proposal',
+    action: 'create',
+    data: {
+      title: '越权',
+      description: '不应保存',
+      deadline: future,
+      slots: [{ name: '撰稿', capacity: 1, hours: 2 }],
+    },
+  });
+  assert.match(unauthorized.error.error, /仅部长或副部长/);
+  const created = await f.request('/api/tasks', minister, 'POST', {
+    title: '状态变化测试',
+    description: '原说明',
+    deadline: future,
+    slots: [{ name: '撰稿', capacity: 1, hours: 2 }],
+  });
+  assert.equal(created.status, 200);
+  const taskId = created.body.id;
+  const plan = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'edit',
+    data: { taskId, changes: { description: '小宣拟修改' } },
+  });
+  f.app.db.prepare('UPDATE tasks SET revision=revision+1 WHERE id=?').run(taskId);
+  const stale = await f.request(
+    `/api/assistant/work/proposals/${plan.done.proposal.id}/confirm`,
+    minister,
+    'POST',
+    {},
+  );
+  assert.equal(stale.status, 409);
+  assert.equal(
+    f.app.db.prepare('SELECT description FROM tasks WHERE id=?').get(taskId).description,
+    '原说明',
+  );
+  assert.equal(
+    (
+      await f.request(`/api/assistant/conversations/${managerConversation}`, minister)
+    ).body.messages.find((message) => message.proposal?.id === plan.done.proposal.id).proposal
+      .status,
+    'failed',
+  );
+  const expiredPlan = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'edit',
+    data: { taskId, changes: { description: '过期方案' } },
+  });
+  f.app.db
+    .prepare('UPDATE assistant_work_proposals SET expires_at=? WHERE id=?')
+    .run(new Date(Date.now() - 1000).toISOString(), expiredPlan.done.proposal.id);
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${expiredPlan.done.proposal.id}/confirm`,
+        minister,
+        'POST',
+        {},
+      )
+    ).status,
+    409,
+  );
+  const cancelledPlan = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'edit',
+    data: { taskId, changes: { description: '不要执行' } },
+  });
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${cancelledPlan.done.proposal.id}/reject`,
+        minister,
+        'POST',
+        {},
+      )
+    ).body.proposal.status,
+    'rejected',
+  );
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${cancelledPlan.done.proposal.id}/confirm`,
+        minister,
+        'POST',
+        {},
+      )
+    ).status,
+    409,
+  );
+  assert.equal(
+    f.app.db.prepare('SELECT description FROM tasks WHERE id=?').get(taskId).description,
+    '原说明',
+  );
+  const mode = await f.request(
+    `/api/assistant/conversations/${managerConversation}/mode`,
+    minister,
+    'PUT',
+    { mode: 'chat' },
+  );
+  assert.equal(mode.body.mode, 'chat');
+  const rolePlan = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'edit',
+    data: { taskId, changes: { description: '角色变化方案' } },
+  });
+  f.app.db.prepare("UPDATE users SET access_role='staff' WHERE id='minister'").run();
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${rolePlan.done.proposal.id}/confirm`,
+        minister,
+        'POST',
+        {},
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    f.app.db.prepare('SELECT description FROM tasks WHERE id=?').get(taskId).description,
+    '原说明',
+  );
+});
+
+test('Work 模式可经账号本机直连规划，服务器不代发模型请求', async (t) => {
+  let outbound = 0;
+  const app = createApp({
+    demo: true,
+    database: ':memory:',
+    assistantCredentialKey: 'work-browser-credential-key-at-least-32-chars',
+    llmFetch: async () => {
+      outbound++;
+      throw Error('服务端不应请求模型');
+    },
+  });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    app.close();
+    await new Promise((resolve) => app.server.close(resolve));
+    app.db.close();
+  });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const login = await fetch(base + '/api/web/demo', {
+    method: 'POST',
+    headers: { Origin: base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ account: 'member-b' }),
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const headers = { Cookie: cookie, Origin: base, 'Content-Type': 'application/json' };
+  const settings = await fetch(base + '/api/assistant/settings', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({
+      transport: 'browser',
+      apiKey: 'fixture-key',
+      baseUrl: 'https://api.llm.ustc.edu.cn/v1',
+      model: 'fixture-model',
+    }),
+  });
+  assert.equal(settings.status, 200);
+  const conversation = await fetch(base + '/api/assistant/conversations', {
+    method: 'POST',
+    headers,
+    body: '{}',
+  }).then((response) => response.json());
+  const revision = app.db.prepare('SELECT revision FROM assistant_browser_settings').get().revision;
+  const response = await fetch(base + '/api/assistant/work/plan', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      question: '帮我接取任务',
+      conversationId: conversation.conversation.id,
+      transport: 'browser',
+      browserRevision: revision,
+    }),
+  });
+  assert.equal(response.status, 200);
+  const events = [];
+  let buffer = '';
+  for await (const chunk of response.body) {
+    buffer += new TextDecoder().decode(chunk);
+    let newline;
+    while ((newline = buffer.indexOf('\n')) >= 0) {
+      const event = JSON.parse(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      events.push(event);
+      if (event.type === 'browser-provider-request') {
+        assert.match(event.payload.messages[0].content, /work 模式/);
+        assert.equal(event.payload.model, 'fixture-model');
+        const relay = await fetch(base + '/api/assistant/browser-response/' + event.requestId, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            sequence: 0,
+            status: 200,
+            contentType: 'application/json',
+            chunk: JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      kind: 'ask',
+                      message: '请说明想接取哪个岗位。',
+                    }),
+                  },
+                },
+              ],
+            }),
+            done: true,
+          }),
+        });
+        assert.equal(relay.status, 200);
+      }
+    }
+  }
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(events.at(-1).answer, '请说明想接取哪个岗位。');
+  assert.equal(outbound, 0);
+});
