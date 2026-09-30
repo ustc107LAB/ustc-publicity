@@ -1,6 +1,7 @@
 import { PDFDocument, GlobalFonts, createCanvas, loadImage } from '@napi-rs/canvas';
 import { strToU8, zipSync } from 'fflate';
 import { fail } from './validation.mjs';
+import { imageDimensions } from './image-dimensions.mjs';
 
 const A4_WIDTH = 595.28;
 const A4_HEIGHT = 841.89;
@@ -8,8 +9,15 @@ const PAGE_MARGIN = 66;
 const MAX_IMAGE_PIXELS = 40_000_000;
 const MAX_IMAGE_EDGE = 1400;
 
-function xml(value) {
+function documentText(value) {
   return String(value)
+    .toWellFormed()
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '');
+}
+
+function xml(value) {
+  return documentText(value)
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -29,6 +37,11 @@ function fileName(title, kind) {
 async function normalizeImages(images, sectionCount) {
   const result = [];
   for (const [index, image] of images.entries()) {
+    const dimensions = imageDimensions(image.bytes);
+    if (!dimensions || dimensions.some((value) => !value))
+      fail(400, `图片「${image.name}」无法解码，请更换文件`);
+    if (dimensions[0] * dimensions[1] > MAX_IMAGE_PIXELS)
+      fail(413, `图片「${image.name}」尺寸过大`);
     let source;
     try {
       source = await loadImage(image.bytes);
@@ -47,7 +60,7 @@ async function normalizeImages(images, sectionCount) {
     context.drawImage(source, 0, 0, width, height);
     const bytes = await canvas.encode('jpeg', 82);
     result.push({
-      caption: image.caption,
+      caption: documentText(image.caption || ''),
       afterSection: image.afterSection ?? Math.min(index, sectionCount - 1),
       width,
       height,
@@ -60,7 +73,11 @@ async function normalizeImages(images, sectionCount) {
 
 function paragraph(text, style = 'Normal') {
   if (!text) return '';
-  return `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr><w:r><w:t xml:space="preserve">${xml(text)}</w:t></w:r></w:p>`;
+  const runs = text
+    .split(/\r\n?|\n/)
+    .map((line) => `<w:r><w:t xml:space="preserve">${xml(line)}</w:t></w:r>`)
+    .join('<w:r><w:br/></w:r>');
+  return `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr>${runs}</w:p>`;
 }
 
 function imageParagraph(image, index) {
@@ -112,14 +129,28 @@ function docx(document, images) {
 
 function chineseFont() {
   const families = new Set(GlobalFonts.families.map((item) => item.family));
-  for (const name of ['Noto Sans SC', 'Microsoft YaHei', 'SimHei', 'Microsoft JhengHei'])
+  // Windows Server can embed the entire YaHei collection, exceeding the upload
+  // limit even for a short document. SimHei has a smaller single-face font.
+  for (const name of [
+    'Noto Sans SC',
+    'Noto Sans CJK SC',
+    'WenQuanYi Zen Hei',
+    'SimHei',
+    'Microsoft YaHei',
+    'Microsoft JhengHei',
+  ])
     if (families.has(name)) return name;
   fail(500, '服务器缺少中文字体，暂时无法生成 PDF');
 }
 
 function pdf(document, images) {
   const family = chineseFont();
-  const output = new PDFDocument({ title: document.title, creator: '小宣' });
+  const output = new PDFDocument({
+    title: document.title,
+    creator: '小宣',
+    compressionLevel: 9,
+    encodingQuality: 82,
+  });
   let context;
   let y;
   let page = 0;
@@ -151,6 +182,10 @@ function pdf(document, images) {
     const font = `${weight} ${size}px "${family}"`;
     context.font = font;
     context.fillStyle = color;
+    const wraps =
+      text.includes('\n') || context.measureText(text).width > A4_WIDTH - 2 * PAGE_MARGIN - indent;
+    // Keep the first two lines together instead of leaving a lone line at a page end.
+    ensure(size * 1.8 * (wraps ? 2 : 1));
     let first = true;
     let segment = '';
     const flush = () => {
@@ -169,7 +204,12 @@ function pdf(document, images) {
     };
     for (const character of text) {
       if (character === '\n') {
-        flush();
+        if (segment) flush();
+        else {
+          ensure(size * 1.8);
+          y += size * 1.8;
+          first = false;
+        }
         continue;
       }
       context.font = font;
@@ -232,7 +272,20 @@ function pdf(document, images) {
   return output.close();
 }
 
-export async function exportWorkDocument(document, sourceImages = []) {
+export async function exportWorkDocument(input, sourceImages = []) {
+  const document = {
+    ...input,
+    ...Object.fromEntries(
+      ['title', 'subtitle', 'byline', 'lead'].map((field) => [
+        field,
+        documentText(input[field] || ''),
+      ]),
+    ),
+    sections: input.sections.map((section) => ({
+      heading: documentText(section.heading || ''),
+      paragraphs: section.paragraphs.map(documentText),
+    })),
+  };
   const images = await normalizeImages(sourceImages, document.sections.length);
   const stem = fileName(document.title, document.kind);
   const word = docx(document, images);

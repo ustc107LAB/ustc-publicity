@@ -28,6 +28,7 @@ let currentRequest = null;
 let entryContext = null;
 let returnHash = '#all';
 let renderedConversationId = null;
+let assistantEpoch = 0;
 const operationMode = () =>
   activeConversation?.operationMode || activeConversation?.operation_mode || 'chat';
 export const isNearBottom = (element) =>
@@ -261,14 +262,17 @@ function renderAssistantWorkspace() {
 }
 
 async function loadConversation(selectedId) {
+  const epoch = assistantEpoch;
   const result = await api(
     '/api/assistant/conversations/' + encodeURIComponent(selectedId || activeConversation?.id),
   );
+  if (epoch !== assistantEpoch) return;
   activeConversation = result.conversation;
   messages = Array.isArray(result.messages) ? result.messages : [];
 }
 
 async function ensureConversation(preferredMode) {
+  const epoch = assistantEpoch;
   if (activeConversation && conversations.some((item) => item.id === activeConversation.id)) {
     await loadConversation(activeConversation.id);
     return;
@@ -283,12 +287,14 @@ async function ensureConversation(preferredMode) {
   const result = await api('/api/assistant/conversations', 'POST', {
     mode: preferredMode || 'chat',
   });
+  if (epoch !== assistantEpoch) return;
   activeConversation = result.conversation;
   messages = [];
   conversations = [{ ...result.conversation, messageCount: 0 }];
 }
 
 export async function openAssistantWorkspace() {
+  const epoch = assistantEpoch;
   selectedAssistantFiles = [];
   $('#app').innerHTML = '<div class="loading">正在打开小宣工作区…</div>';
   try {
@@ -296,12 +302,15 @@ export async function openAssistantWorkspace() {
       api('/api/assistant/conversations'),
       api('/api/assistant/settings'),
     ]);
+    if (epoch !== assistantEpoch || !S.me) return;
     conversations = conversationResult.conversations || [];
     settings = settingsResult;
     clearBrowserModel(S.me.id);
     await ensureConversation();
+    if (epoch !== assistantEpoch) return;
     lastError = '';
   } catch (error) {
+    if (epoch !== assistantEpoch) return;
     settings = {
       source: 'none',
       configured: false,
@@ -315,6 +324,7 @@ export async function openAssistantWorkspace() {
 }
 
 export function resetAssistant() {
+  assistantEpoch++;
   currentRequest?.abort();
   conversations = [];
   activeConversation = null;
@@ -588,6 +598,8 @@ export async function handleAssistantAction(action, button) {
 }
 
 async function submitQuestion(data) {
+  const epoch = assistantEpoch;
+  const userId = S.me?.id;
   const work = operationMode() === 'work';
   const files = [...selectedAssistantFiles];
   const question =
@@ -604,6 +616,7 @@ async function submitQuestion(data) {
     return;
   }
   if (!activeConversation) await ensureConversation();
+  if (epoch !== assistantEpoch || S.me?.id !== userId || !activeConversation) return;
   const userMessage = {
     role: 'user',
     content: question,
@@ -620,6 +633,8 @@ async function submitQuestion(data) {
   announcement = streamingStatus;
   const request = new AbortController();
   currentRequest = request;
+  const isCurrentRequest = () =>
+    currentRequest === request && epoch === assistantEpoch && S.me?.id === userId;
   renderAssistantWorkspace();
   try {
     const localConfig = settings?.source === 'browser' ? await browserModel(request.signal) : null;
@@ -639,6 +654,7 @@ async function submitQuestion(data) {
       work ? '/api/assistant/work/plan' : '/api/assistant/chat',
       requestBody,
       (event) => {
+        if (!isCurrentRequest()) return;
         if (event.type === 'browser-provider-request') {
           void relayBrowserModel(event, localConfig, request.signal, files);
           return;
@@ -671,6 +687,7 @@ async function submitQuestion(data) {
       },
       { signal: request.signal },
     );
+    if (!isCurrentRequest()) return;
     userMessage.id = result.userMessageId;
     userMessage.attachments = result.attachments || [];
     messages.push({
@@ -701,6 +718,7 @@ async function submitQuestion(data) {
     selectedAssistantFiles = [];
     announcement = '小宣回答已完成';
   } catch (error) {
+    if (!isCurrentRequest()) return;
     if (messages.at(-1)?.role === 'user' && messages.at(-1)?.content === question) messages.pop();
     lastFailedQuestion = question;
     lastError =
@@ -710,11 +728,13 @@ async function submitQuestion(data) {
     announcement = lastError;
   } finally {
     request.abort();
-    if (currentRequest === request) currentRequest = null;
-    pending = false;
-    streamingAnswer = '';
-    streamingStatus = '';
-    renderAssistantWorkspace();
+    if (isCurrentRequest()) {
+      currentRequest = null;
+      pending = false;
+      streamingAnswer = '';
+      streamingStatus = '';
+      renderAssistantWorkspace();
+    }
   }
 }
 

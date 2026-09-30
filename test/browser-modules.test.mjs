@@ -279,6 +279,50 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     (await (await fetch('/api/assistant/conversations')).json()).conversations.length,
     2,
   );
+  const authenticatedFetch = globalThis.fetch;
+  let returnLateAnswer;
+  let markRequestStarted;
+  const requestStarted = new Promise((resolve) => {
+    markRequestStarted = resolve;
+  });
+  const lateAnswer = new Promise((resolve) => {
+    returnLateAnswer = resolve;
+  });
+  globalThis.fetch = (url, options) => {
+    if (url === '/api/assistant/chat') {
+      markRequestStarted();
+      // Even an already buffered response must be ignored after switching accounts.
+      return lateAnswer;
+    }
+    return authenticatedFetch(url, options);
+  };
+  const previousRequest = submitAssistantForm(assistantForm, { question: '旧账号的私人问题' });
+  await requestStarted;
+  await listeners.get('click')[0]({
+    target: { closest: () => ({ dataset: { action: 'demo', account: 'member-b' } }) },
+  });
+  location.hash = '#assistant';
+  await navigate();
+  const newAccountView = nodes.get('#app').innerHTML;
+  returnLateAnswer(
+    new Response(
+      JSON.stringify({
+        type: 'done',
+        answer: '旧账号的私人回答',
+        conversationTitle: '旧账号标题',
+        attachments: [],
+      }) + '\n',
+    ),
+  );
+  await previousRequest;
+  assert.equal(nodes.get('#app').innerHTML, newAccountView);
+  assert.doesNotMatch(nodes.get('#app').innerHTML, /旧账号/);
+  globalThis.fetch = authenticatedFetch;
+  await listeners.get('click')[0]({
+    target: { closest: () => ({ dataset: { action: 'demo', account: 'minister' } }) },
+  });
+  location.hash = '#assistant';
+  await navigate();
   const inviteButton = { dataset: { action: 'invite' }, disabled: false };
   await listeners.get('click')[0]({ target: { closest: () => inviteButton } });
   assert.match(nodes.get('#dialog').innerHTML, /id="invite-code"/);

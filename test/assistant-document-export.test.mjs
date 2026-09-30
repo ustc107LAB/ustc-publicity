@@ -6,6 +6,39 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { parseOffice } from 'officeparser';
 import { exportWorkDocument } from '../server/assistant-document-export.mjs';
 
+test('Word 保留段内换行，并拒绝在图片解码前超过像素上限的配图', async () => {
+  const document = {
+    kind: 'news',
+    title: '格式与边界',
+    subtitle: '',
+    byline: '',
+    lead: '导语。',
+    sections: [{ heading: '', paragraphs: ['第一行\r\n第二行\u0000和符号<&>。'] }],
+  };
+  const files = await exportWorkDocument(document);
+  const body = Buffer.from(
+    unzipSync(Buffer.from(files[0].data, 'base64'))['word/document.xml'],
+  ).toString('utf8');
+  assert.match(
+    body,
+    /第一行<\/w:t><\/w:r><w:r><w:br\/><\/w:r><w:r><w:t xml:space="preserve">第二行/,
+  );
+  assert.match(body, /&lt;&amp;&gt;/);
+  assert.ok(!body.includes('\u0000'));
+  const image = createCanvas(10, 10).toBuffer('image/png');
+  const huge = Buffer.from(image);
+  huge.writeUInt32BE(100000, 16);
+  huge.writeUInt32BE(100000, 20);
+  await assert.rejects(
+    exportWorkDocument(document, [{ name: '超大.png', bytes: huge, caption: '' }]),
+    (error) => error.status === 413 && /尺寸过大/.test(error.message),
+  );
+  await assert.rejects(
+    exportWorkDocument(document, [{ name: '损坏.png', bytes: Buffer.from('broken'), caption: '' }]),
+    /无法解码/,
+  );
+});
+
 test('新闻稿草稿导出可读取的中文 DOCX/PDF，并嵌入配图', async () => {
   const image = createCanvas(40, 20);
   const context = image.getContext('2d');
@@ -87,4 +120,25 @@ test('狭长配图在 Word 和 PDF 页内缩放', async () => {
     useSystemFonts: true,
   }).promise;
   assert.ok(pdf.numPages >= 1);
+});
+
+test('PNG、JPEG、WebP 和 GIF 配图都能导出，短文稿文件不超过附件上限', async () => {
+  const canvas = createCanvas(48, 32);
+  const images = ['image/png', 'image/jpeg', 'image/webp'].map((mime) => canvas.toBuffer(mime));
+  images.push(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+  for (const bytes of images) {
+    const files = await exportWorkDocument(
+      {
+        kind: 'news',
+        title: '通用配图',
+        lead: '图片格式检查。',
+        sections: [{ heading: '', paragraphs: ['正文。'] }],
+      },
+      [{ name: '配图', bytes, caption: '图片说明。' }],
+    );
+    const parts = unzipSync(Buffer.from(files[0].data, 'base64'));
+    assert.ok(parts['word/media/image1.jpeg']);
+    for (const file of files)
+      assert.ok(Buffer.from(file.data, 'base64').length <= 10 * 1024 * 1024);
+  }
 });

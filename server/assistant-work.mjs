@@ -229,11 +229,12 @@ export function createAssistantWorkRoutes({
       if (!row) fail(404, '待确认操作不存在');
       if (proposalMatch[2] === 'reject') {
         if (row.status !== 'pending') fail(409, '此操作已处理');
-        run(
+        const rejected = run(
           "UPDATE assistant_work_proposals SET status='rejected',completed_at=? WHERE id=? AND status='pending'",
           now(),
           row.id,
         );
+        if (rejected.changes !== 1) fail(409, '操作正在处理或已取消，请刷新查看结果');
         return {
           proposal: publicProposal(
             get('SELECT * FROM assistant_work_proposals WHERE id=?', row.id),
@@ -284,7 +285,36 @@ export function createAssistantWorkRoutes({
       );
       if (locked.changes !== 1) fail(409, '操作正在处理，请稍后查看结果');
       try {
-        const result = await executeWorkProposal(taskRoutes, user, proposal);
+        const result = await executeWorkProposal(taskRoutes, user, proposal, () => {
+          // Task routes invoke this inside the write transaction, after all file I/O.
+          const current = get(
+            'SELECT * FROM assistant_work_proposals WHERE id=? AND user_id=?',
+            row.id,
+            user.id,
+          );
+          if (
+            !current ||
+            current.status !== 'executing' ||
+            Date.parse(current.expires_at) <= Date.now()
+          )
+            fail(409, '操作已失效，请重新向小宣说明');
+          if (
+            JSON.stringify(workSnapshot(database, user, proposal)) !== JSON.stringify(savedSnapshot)
+          )
+            fail(409, '任务或成果已变化，请重新生成操作方案');
+          for (const attachmentId of proposal.attachmentIds || []) {
+            if (
+              !get(
+                `SELECT 1 FROM assistant_message_attachments ma JOIN assistant_messages m ON m.id=ma.message_id
+               WHERE ma.attachment_id=? AND m.user_id=? AND m.conversation_id=?`,
+                attachmentId,
+                user.id,
+                row.conversation_id,
+              )
+            )
+              fail(409, '附件已不存在，请重新生成操作方案');
+          }
+        });
         const taskId =
           result?.id && ['create', 'edit'].includes(row.action)
             ? result.id
@@ -382,12 +412,20 @@ export function createAssistantWorkRoutes({
       const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
       const abortForDisconnect = () => controller.abort();
       res.once('close', abortForDisconnect);
+      const requireActiveRequest = () => {
+        if (controller.signal.aborted) fail(504, '操作方案生成已停止');
+        const current = conversationFor(user.id, conversation.id);
+        if (current.operationMode !== 'work') fail(409, '对话模式已变化，请重新开启 Work 对话');
+        const currentUser = get('SELECT status FROM users WHERE id=?', user.id);
+        if (currentUser?.status !== 'approved') fail(403, '账号已停用，不能保存本轮结果');
+      };
       try {
         const preparedAttachments = await prepareChatAttachments(
           uploaded,
           preferences.visionEnabled,
           { includeDocumentImages: true },
         );
+        requireActiveRequest();
         const documentImages = chatDocumentImages(preparedAttachments);
         let documentImageIndex = 0;
         const documentImageOptions = preparedAttachments.flatMap((attachment) =>
@@ -483,6 +521,7 @@ export function createAssistantWorkRoutes({
               ),
             )
           : [];
+        requireActiveRequest();
         const answer = proposal
           ? `${proposal.preview}\n\n请核对以上内容，再选择“确认${proposal.label}”。操作在确认前不会执行。`
           : document
@@ -516,8 +555,10 @@ export function createAssistantWorkRoutes({
               user,
               (files) => files,
             );
+          requireActiveRequest();
           storedFiles = await attachmentService.withUploadedAttachments(uploaded, user, (files) => {
             transaction(db, () => {
+              requireActiveRequest();
               for (const [messageId, role, content] of [
                 [userMessageId, 'user', question],
                 [assistantMessageId, 'assistant', answer],

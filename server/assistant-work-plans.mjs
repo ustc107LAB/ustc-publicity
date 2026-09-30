@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { canManageTask, requireTaskManager, requireTaskOwnerOrMinister } from './permissions.mjs';
 import { createTaskDomain } from './tasks/domain.mjs';
+import { taskInput } from './tasks/input.mjs';
 import { fail, link, number, str } from './validation.mjs';
 
 const UUID = /^[a-f0-9-]{36}$/i;
@@ -25,6 +26,7 @@ function object(value, label) {
 }
 
 function deadline(value) {
+  requireZonedDate(value, '截止时间');
   const parsed = Date.parse(value);
   if (!Number.isFinite(parsed) || parsed <= Date.now() || parsed > Date.now() + 366 * 86400000)
     fail(400, '截止时间须在未来一年内');
@@ -33,9 +35,18 @@ function deadline(value) {
 
 function optionalDate(value, label) {
   if (value === null || value === '') return null;
+  requireZonedDate(value, label);
   const parsed = Date.parse(value);
   if (!Number.isFinite(parsed)) fail(400, `${label}格式无效`);
   return new Date(parsed).toISOString();
+}
+
+function requireZonedDate(value, label) {
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+  )
+    fail(400, `${label}须包含明确的时区，请重新生成方案`);
 }
 
 function chinaTime(value) {
@@ -45,7 +56,7 @@ function chinaTime(value) {
 
 function checklist(value) {
   if (!Array.isArray(value) || value.length > 10) fail(400, '交付清单最多 10 项');
-  const items = value.map((item) => str(item, '交付清单', 160));
+  const items = value.map((item) => str(item, '交付清单', 120));
   if (new Set(items).size !== items.length) fail(400, '交付清单项目不能重复');
   return items;
 }
@@ -77,8 +88,10 @@ export function workPlanningContext({ get, all }, user, pageContext = {}) {
       (SELECT COUNT(*) FROM claims c WHERE c.slot_id=s.id AND c.status!='withdrawn') AS filled
      FROM slots s JOIN tasks t ON t.id=s.task_id
      WHERE t.status='active' AND s.deleted_at IS NULL AND t.deadline>?
+       AND NOT EXISTS (SELECT 1 FROM claims own WHERE own.slot_id=s.id AND own.user_id=? AND own.status!='withdrawn')
      ORDER BY t.created_at DESC,s.rowid LIMIT 100`,
     new Date().toISOString(),
+    user.id,
   )
     .filter((slot) => slot.filled < slot.capacity)
     .slice(0, 40);
@@ -138,6 +151,7 @@ export function workInstructions(
   ].map(({ ref, name, mime }) => ({ ref, name, mime }));
   return [
     '你是宣传部协作台的小宣，当前处于 work 模式。任务操作只负责提议一次，绝不能声称已执行；所有任务写操作都须等待用户在网页上单独确认。文稿创作只生成供下载和修改的草稿，不自动发布或提交任务。',
+    `当前北京时间：${chinaTime(new Date().toISOString())}。用户提到今天、明天、下周时以此为准；所有截止时间和岗位阶段时间必须返回含 Z 或 +08:00 的 ISO 日期时间，时间信息不足时先询问。`,
     `现有、已按用户权限过滤的数据：${context}`,
     `可选任务附件引用：${JSON.stringify(attachments.map(({ ref, name, mime }) => ({ ref, name, mime })))}。用户要求把附件添加到任务或成果时，在 data.attachmentRefs 中列出对应 ref；仅用于理解上下文时明确写 attachmentRefs:[]。本轮上传文件且提议 create、edit、submit 时必须给出该字段，避免遗漏附件。只有 create、edit、submit 支持添加附件；每次最多 5 个。若文件已经上传但操作信息不足，先询问所缺信息，后续可引用同一对话中的已存附件。`,
     `可选文稿配图引用：${JSON.stringify(imageOptions)}。data.images 的 ref 必须从这个列表原样复制。assistant-document:N 是本轮 DOCX 内嵌照片或 PDF 扫描页，编号与本轮模型图片对应；可以插入导出文稿，但不能作为任务附件引用。DOCX/PDF 文件本身不是图片，不能把它的 upload:N 或 saved:编号放入 data.images。不得编造图片引用、文件路径或外部网址。`,
@@ -357,7 +371,7 @@ export function prepareWorkProposal(database, user, plan, attachmentOptions = []
       "SELECT COUNT(*) AS n FROM claims WHERE slot_id=? AND status!='withdrawn'",
       slotId,
     ).n;
-    if (filled >= slot.capacity) fail(409, '岗位已满，请重新选择');
+    domain.requireClaimable(slot, user);
     request = {};
     path = `/api/slots/${slotId}/claim`;
     targetHref = `#task/${slot.task_id}`;
@@ -409,6 +423,25 @@ export function prepareWorkProposal(database, user, plan, attachmentOptions = []
       preview = `${data.decision === 'approved' ? '验收通过' : '退回修改'}《${claim.title}》的「${claim.slot_name}」第 ${submission.version} 版成果\n提交说明：${submission.note || '无'}\n作品链接：${submission.link || '无'}\n附件：${files.join('、') || '无'}\n累计工时：${submission.hours} 小时${submission.change_summary ? `\n本次修改：${submission.change_summary}` : ''}${request.note ? `\n审核意见：${request.note}` : ''}`;
     }
   }
+  if (['create', 'edit'].includes(plan.action)) {
+    // Use the same field rules as the task form before asking the user to confirm.
+    taskInput(request);
+    if (plan.action === 'edit') {
+      for (const slot of request.slots) {
+        const occupied = get(
+          "SELECT COUNT(*) AS n FROM claims WHERE slot_id=? AND status!='withdrawn'",
+          slot.id,
+        ).n;
+        if (slot.capacity < occupied)
+          fail(409, `岗位“${slot.name}”现有 ${occupied} 人，不能减少到更少人数`);
+      }
+      const existing = get(
+        'SELECT COUNT(*) AS n FROM task_attachments WHERE task_id=?',
+        data.taskId,
+      ).n;
+      if (existing + attachments.length > 5) fail(400, '每个任务最多保留 5 个附件');
+    }
+  }
   if (attachments.length)
     preview += `\n新增附件：${attachments.map((item) => item.name).join('、')}`;
   return {
@@ -425,6 +458,9 @@ export function prepareWorkProposal(database, user, plan, attachmentOptions = []
 }
 
 export function workSnapshot({ get, all, db, run }, user, proposal) {
+  const currentUser = get('SELECT * FROM users WHERE id=?', user.id);
+  if (!currentUser || currentUser.status !== 'approved') fail(403, '账号已停用，不能执行操作');
+  user = currentUser;
   const domain = createTaskDomain({ db, get, all, run });
   if (proposal.action === 'create') {
     requireTaskManager(user);
@@ -450,7 +486,7 @@ export function workSnapshot({ get, all, db, run }, user, proposal) {
       "SELECT COUNT(*) AS n FROM claims WHERE slot_id=? AND status!='withdrawn'",
       slotId,
     ).n;
-    if (filled >= slot.capacity) fail(409, '岗位已满');
+    domain.requireClaimable(slot, user);
     return { taskRevision: slot.revision, filled };
   }
   const claimId = proposal.path.split('/')[3];
@@ -478,10 +514,17 @@ export function workSnapshot({ get, all, db, run }, user, proposal) {
   };
 }
 
-export async function executeWorkProposal(taskRoutes, user, proposal) {
+export async function executeWorkProposal(taskRoutes, user, proposal, beforeWrite) {
   const req = Readable.from([Buffer.from(JSON.stringify(proposal.request))]);
   req.headers = { 'content-type': 'application/json' };
-  const result = await taskRoutes({ req, path: proposal.path, method: proposal.method, user });
+  // This callback is supplied by server code, never by a model or HTTP request body.
+  const result = await taskRoutes({
+    req,
+    path: proposal.path,
+    method: proposal.method,
+    user,
+    beforeWrite,
+  });
   if (result === undefined) fail(500, '任务操作接口不可用');
   return result;
 }

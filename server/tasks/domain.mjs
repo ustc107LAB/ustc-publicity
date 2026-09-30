@@ -225,7 +225,7 @@ export function createTaskDomain({ db, get, all, run }) {
       };
     });
   };
-  const createClaim = (slot, target, actor, action, detail) => {
+  const requireClaimable = (slot, target) => {
     if (
       get(
         "SELECT id FROM claims WHERE slot_id=? AND user_id=? AND status!='withdrawn'",
@@ -239,6 +239,9 @@ export function createTaskDomain({ db, get, all, run }) {
       slot.capacity
     )
       fail(409, '岗位已满，请先调整所需人数');
+  };
+  const createClaim = (slot, target, actor, action, detail) => {
+    requireClaimable(slot, target);
     const claim = id();
     run(
       'INSERT INTO claims (id,slot_id,user_id,status,created_at,updated_at,cancelled_by_task) VALUES (?,?,?,?,?,?,?)',
@@ -299,5 +302,6 @@ export function createTaskDomain({ db, get, all, run }) {
     taskDetail,
     taskSummaries,
     createClaim,
+    requireClaimable,
   };
 }

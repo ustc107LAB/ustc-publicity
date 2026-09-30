@@ -12,10 +12,11 @@ import { notify } from '../notifications.mjs';
 import { remember, replay, requestKey } from '../idempotency.mjs';
 
 export function createTaskClaimRoutes({ db, get, all, run, domain, attachmentService, uploadDir }) {
-  return async function taskClaims({ req, path, method, user }) {
+  return async function taskClaims({ req, path, method, user, beforeWrite }) {
     const claimMatch = path.match(/^\/api\/slots\/([^/]+)\/claim$/);
     if (claimMatch && method === 'POST')
       return transaction(db, () => {
+        beforeWrite?.();
         const slot = get(
           'SELECT s.*,t.deadline,t.status FROM slots s JOIN tasks t ON t.id=s.task_id WHERE s.id=? AND s.deleted_at IS NULL',
           claimMatch[1],
@@ -81,6 +82,7 @@ export function createTaskClaimRoutes({ db, get, all, run, domain, attachmentSer
         user,
         (attachments) =>
           transaction(db, () => {
+            beforeWrite?.();
             const prior = replay(get, user.id, `claim-submit:${claimId}`, key);
             if (prior) return prior;
             const current = get(claimQuery, claimId);
@@ -166,6 +168,7 @@ export function createTaskClaimRoutes({ db, get, all, run, domain, attachmentSer
     try {
       if (action === 'submit') return await submitWork();
       return transaction(db, () => {
+        beforeWrite?.();
         const claim = get(claimQuery, claimId);
         if (!claim) fail(404, '认领记录不存在');
         if (!['review', 'cancel'].includes(action) && claim.user_id !== user.id)

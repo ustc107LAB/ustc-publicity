@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { Readable } from 'node:stream';
+import { EventEmitter } from 'node:events';
 import { createCanvas } from '@napi-rs/canvas';
 import { unzipSync } from 'fflate';
 import { createApp } from '../server/app.mjs';
 import { exportWorkDocument } from '../server/assistant-document-export.mjs';
+import { createAssistantWorkRoutes } from '../server/assistant-work.mjs';
+import { createAssistantConversationStore } from '../server/assistant-conversations.mjs';
+import { createAttachmentService } from '../server/attachments.mjs';
+import { createTaskRoutes } from '../server/routes/tasks.mjs';
+import { createStatements } from '../server/store.mjs';
 
 async function fixture(t) {
   let answer = { kind: 'ask', message: '请说明要做什么。' };
@@ -89,7 +97,40 @@ async function fixture(t) {
     assert.equal(result.status, 200);
     return result.body.conversation.id;
   }
-  return { app, base, request, login, plan, conversation, lastPayload: () => lastPayload };
+  return {
+    app,
+    base,
+    uploadRoot,
+    request,
+    login,
+    plan,
+    conversation,
+    lastPayload: () => lastPayload,
+  };
+}
+
+function isolatedWorkRoutes(f, overrides = {}) {
+  const database = { db: f.app.db, ...createStatements(f.app.db) };
+  const uploadDir = join(f.uploadRoot, 'uploads');
+  const attachmentService = createAttachmentService({ run: database.run, uploadDir });
+  return {
+    database,
+    attachmentService,
+    routes: createAssistantWorkRoutes({
+      ...database,
+      uploadDir,
+      attachmentService,
+      conversations: createAssistantConversationStore(database),
+      taskRoutes: createTaskRoutes({ ...database, uploadDir }),
+      ...overrides,
+    }),
+  };
+}
+
+function workRequest(data = {}) {
+  const req = Readable.from([Buffer.from(JSON.stringify(data))]);
+  req.headers = { 'content-type': 'application/json' };
+  return req;
 }
 
 test('Chat 和 Work 对话分别保留，开始聊天后不能改模式或混用接口', async (t) => {
@@ -830,6 +871,261 @@ test('Work 模式拒绝越权提议、过期或变化的操作，并允许取消
     f.app.db.prepare('SELECT description FROM tasks WHERE id=?').get(taskId).description,
     '原说明',
   );
+});
+
+test('Work 在出示确认卡前拒绝重复岗位、超长清单、重复认领及无效缩编', async (t) => {
+  const f = await fixture(t);
+  const minister = await f.login('minister');
+  const staff = await f.login('member-b');
+  const conversationId = await f.conversation(minister);
+  const data = {
+    title: '校验任务',
+    description: '检查方案与任务表单使用相同的规则',
+    deadline: new Date(Date.now() + 86400000).toISOString(),
+    slots: [{ name: '摄影', capacity: 2, hours: 2 }],
+  };
+  for (const invalid of [
+    { ...data, slots: [data.slots[0], data.slots[0]] },
+    { ...data, checklist: ['字'.repeat(121)] },
+    { ...data, deadline: data.deadline.slice(0, -1) },
+    { ...data, slots: [{ ...data.slots[0], stageDeadline: data.deadline.slice(0, -1) }] },
+  ]) {
+    const result = await f.plan(minister, conversationId, {
+      kind: 'proposal',
+      action: 'create',
+      data: invalid,
+    });
+    assert.ok(result.error);
+    assert.equal(result.done, undefined);
+  }
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM assistant_work_proposals').get().n, 0);
+  assert.match(
+    f.lastPayload().messages[0].content,
+    /当前北京时间：\d{4}年\d{2}月\d{2}日 \d{2}:\d{2}/,
+  );
+  const task = await f.request('/api/tasks', minister, 'POST', data);
+  const slot = f.app.db.prepare('SELECT id FROM slots WHERE task_id=?').get(task.body.id);
+  const first = await f.request(`/api/slots/${slot.id}/claim`, staff, 'POST', {});
+  assert.equal(first.status, 200);
+  const staffConversation = await f.conversation(staff);
+  const duplicate = await f.plan(staff, staffConversation, {
+    kind: 'proposal',
+    action: 'claim',
+    data: { slotId: slot.id },
+  });
+  assert.match(duplicate.error.error, /已在这个岗位/);
+  assert.ok(
+    !JSON.parse(
+      f.lastPayload().messages[0].content.split('现有、已按用户权限过滤的数据：')[1].split('\n')[0],
+    ).availableSlots.some((item) => item.slotId === slot.id),
+  );
+  await f.request(`/api/slots/${slot.id}/claim`, minister, 'POST', {});
+  const shrink = await f.plan(minister, conversationId, {
+    kind: 'proposal',
+    action: 'edit',
+    data: { taskId: task.body.id, slotChanges: [{ slotId: slot.id, capacity: 1 }] },
+  });
+  assert.match(shrink.error.error, /不能减少/);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM assistant_work_proposals').get().n, 0);
+});
+
+test('Work 确认后的异步处理不允许绕过任务状态、账号权限、失效时间和对话删除', async (t) => {
+  const f = await fixture(t);
+  const minister = await f.login('minister');
+  const staff = await f.login('member-b');
+  const task = await f.request('/api/tasks', minister, 'POST', {
+    title: '确认期间变化',
+    description: '不能执行旧方案',
+    deadline: new Date(Date.now() + 86400000).toISOString(),
+    slots: [{ name: '撰稿', capacity: 10, hours: 2 }],
+  });
+  const slotId = f.app.db.prepare('SELECT id FROM slots WHERE task_id=?').get(task.body.id).id;
+  let claimId;
+  for (const scenario of [
+    'revision',
+    'role',
+    'status',
+    'expiry',
+    'delete',
+    'edit',
+    'submit',
+    'review',
+  ]) {
+    const memberScenario = ['revision', 'submit'].includes(scenario);
+    const cookie = memberScenario ? staff : minister;
+    const userId = memberScenario ? 'member-b' : 'minister';
+    const conversationId = await f.conversation(cookie);
+    if (scenario === 'submit') {
+      const claimed = await f.request(`/api/slots/${slotId}/claim`, staff, 'POST', {});
+      claimId = claimed.body.id;
+    }
+    if (scenario === 'review') {
+      const submitted = await f.request(`/api/claims/${claimId}/submit`, staff, 'POST', {
+        note: '已完成',
+        hours: 2,
+      });
+      assert.equal(submitted.status, 200);
+    }
+    const plan = await f.plan(
+      cookie,
+      conversationId,
+      scenario === 'revision'
+        ? { kind: 'proposal', action: 'claim', data: { slotId } }
+        : scenario === 'edit'
+          ? {
+              kind: 'proposal',
+              action: 'edit',
+              data: { taskId: task.body.id, changes: { description: '不应修改' } },
+            }
+          : scenario === 'submit'
+            ? { kind: 'proposal', action: 'submit', data: { claimId, note: '不应提交', hours: 2 } }
+            : scenario === 'review'
+              ? {
+                  kind: 'proposal',
+                  action: 'review',
+                  data: { claimId, decision: 'approved', note: '不应验收' },
+                }
+              : {
+                  kind: 'proposal',
+                  action: 'create',
+                  data: {
+                    title: `确认保护-${scenario}`,
+                    description: '不应发布',
+                    deadline: new Date(Date.now() + 86400000).toISOString(),
+                    slots: [{ name: '摄影', capacity: 1, hours: 2 }],
+                  },
+                },
+    );
+    assert.ok(plan.done?.proposal);
+    const user = f.app.db.prepare('SELECT * FROM users WHERE id=?').get(userId);
+    const { database } = isolatedWorkRoutes(f);
+    const originalRoutes = createTaskRoutes({
+      ...database,
+      uploadDir: join(f.uploadRoot, 'uploads'),
+    });
+    const { routes } = isolatedWorkRoutes(f, {
+      taskRoutes: async (request) => {
+        // Simulate a change after Work's initial checks and before the real write.
+        if (['revision', 'submit', 'review'].includes(scenario))
+          database.run('UPDATE tasks SET revision=revision+1 WHERE id=?', task.body.id);
+        if (['role', 'edit'].includes(scenario))
+          database.run("UPDATE users SET access_role='staff' WHERE id=?", userId);
+        if (scenario === 'status')
+          database.run("UPDATE users SET status='deleted' WHERE id=?", userId);
+        if (scenario === 'expiry')
+          database.run(
+            "UPDATE assistant_work_proposals SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?",
+            plan.done.proposal.id,
+          );
+        if (scenario === 'delete')
+          database.run('DELETE FROM assistant_conversations WHERE id=?', conversationId);
+        return originalRoutes(request);
+      },
+    });
+    const beforeTasks = database.get('SELECT COUNT(*) AS n FROM tasks').n;
+    const beforeClaims = database.get('SELECT COUNT(*) AS n FROM claims').n;
+    const beforeSubmissions = database.get('SELECT COUNT(*) AS n FROM submissions').n;
+    const beforeReviews = database.get('SELECT COUNT(*) AS n FROM reviews').n;
+    await assert.rejects(
+      routes.route({
+        path: `/api/assistant/work/proposals/${plan.done.proposal.id}/confirm`,
+        method: 'POST',
+        req: workRequest(),
+        user,
+      }),
+      (error) => [403, 409].includes(error.status),
+    );
+    assert.equal(database.get('SELECT COUNT(*) AS n FROM tasks').n, beforeTasks);
+    assert.equal(database.get('SELECT COUNT(*) AS n FROM claims').n, beforeClaims);
+    assert.equal(database.get('SELECT COUNT(*) AS n FROM submissions').n, beforeSubmissions);
+    assert.equal(database.get('SELECT COUNT(*) AS n FROM reviews').n, beforeReviews);
+    assert.equal(
+      database.get('SELECT description FROM tasks WHERE id=?', task.body.id).description,
+      '不能执行旧方案',
+    );
+    database.run("UPDATE users SET access_role='minister',status='approved' WHERE id='minister'");
+  }
+});
+
+test('Work 停止生成或删除对话后不保存消息，清除已生成的草稿文件', async (t) => {
+  const f = await fixture(t);
+  const cookie = await f.login('member-b');
+  for (const scenario of ['stop', 'delete']) {
+    const conversationId = await f.conversation(cookie);
+    const res = new EventEmitter();
+    res.setHeader = () => {};
+    res.write = () => {};
+    res.end = () => {
+      res.writableEnded = true;
+    };
+    const { database, attachmentService } = isolatedWorkRoutes(f);
+    const { routes } = isolatedWorkRoutes(f, {
+      providerFor: () => ({
+        model: 'test',
+        personal: false,
+        endpoint: 'local-test',
+        apiKey: 'test',
+        source: 'shared',
+      }),
+      browserFor: () => null,
+      rateLimit: () => {},
+      acquireInflight: () => {},
+      releaseInflight: () => {},
+      reserveSharedBudget: () => 0,
+      releaseSharedBudget: () => {},
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    kind: 'document',
+                    data: {
+                      documentType: 'news',
+                      title: '取消的草稿',
+                      lead: '导语。',
+                      sections: [{ paragraphs: ['正文。'] }],
+                      images: [],
+                    },
+                  }),
+                },
+              },
+            ],
+          }),
+        ),
+      attachmentService: {
+        ...attachmentService,
+        withStoredAttachments: async (...args) => {
+          const files = await attachmentService.withStoredAttachments(...args);
+          if (scenario === 'stop') res.emit('close');
+          else database.run('DELETE FROM assistant_conversations WHERE id=?', conversationId);
+          return files;
+        },
+      },
+      requestTimeoutMs: 10000,
+    });
+    const result = await routes.route({
+      path: '/api/assistant/work/plan',
+      method: 'POST',
+      req: workRequest({ question: '写一篇新闻稿', conversationId }),
+      res,
+      user: database.get("SELECT * FROM users WHERE id='member-b'"),
+    });
+    assert.equal(result.__handled, true);
+    assert.equal(
+      database.get(
+        'SELECT COUNT(*) AS n FROM assistant_messages WHERE conversation_id=?',
+        conversationId,
+      ).n,
+      0,
+    );
+    assert.equal(database.get('SELECT COUNT(*) AS n FROM attachments').n, 0);
+    assert.deepEqual(
+      (await readdir(join(f.uploadRoot, 'uploads'))).filter((name) => name !== '.pending'),
+      [],
+    );
+  }
 });
 
 test('Work 模式可经账号本机直连规划，服务器不代发模型请求', async (t) => {
