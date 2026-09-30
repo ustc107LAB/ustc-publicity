@@ -15,6 +15,20 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - name: Install Chinese font for PDF export
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+      - name: Verify PDF renderer can load the Chinese font
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { GlobalFonts } from '@napi-rs/canvas';
+          assert.ok(
+            GlobalFonts.families.some(({ family }) => family === 'WenQuanYi Zen Hei'),
+            'PDF renderer cannot load WenQuanYi Zen Hei; check the Chinese font installation',
+          );
+          NODE
       - run: npm run format:check
       - run: npm run check:source
       - run: npm test

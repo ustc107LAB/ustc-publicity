@@ -1051,6 +1051,7 @@ test('Work 停止生成或删除对话后不保存消息，清除已生成的草
   const f = await fixture(t);
   const cookie = await f.login('member-b');
   for (const scenario of ['stop', 'delete']) {
+    let cancellationTriggered = false;
     const conversationId = await f.conversation(cookie);
     const res = new EventEmitter();
     res.setHeader = () => {};
@@ -1098,6 +1099,7 @@ test('Work 停止生成或删除对话后不保存消息，清除已生成的草
         ...attachmentService,
         withStoredAttachments: async (...args) => {
           const files = await attachmentService.withStoredAttachments(...args);
+          cancellationTriggered = true;
           if (scenario === 'stop') res.emit('close');
           else database.run('DELETE FROM assistant_conversations WHERE id=?', conversationId);
           return files;
@@ -1113,6 +1115,7 @@ test('Work 停止生成或删除对话后不保存消息，清除已生成的草
       user: database.get("SELECT * FROM users WHERE id='member-b'"),
     });
     assert.equal(result.__handled, true);
+    assert.equal(cancellationTriggered, true, '应完成文稿导出后再触发取消，避免提前失败造成误通过');
     assert.equal(
       database.get(
         'SELECT COUNT(*) AS n FROM assistant_messages WHERE conversation_id=?',
