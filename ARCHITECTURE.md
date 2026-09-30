@@ -37,6 +37,8 @@
 | `server/routes/assistant.mjs`                                 | 小宣 HTTP 路由、请求编排、资料和实时工具上下文                         |
 | `server/routes/assistant-control.mjs`                         | 小宣模型设置、连接检测、质量统计与浏览器直连控制接口                   |
 | `server/assistant-conversations.mjs`                          | 小宣会话、历史、偏好、用量和追问的持久化访问                           |
+| `server/assistant-work.mjs`、`server/assistant-work-plans.mjs` | Work 模式任务方案、附件归属与二次确认、文稿结构校验                    |
+| `server/assistant-document-export.mjs`                        | 将文稿及配图导出为可编辑 DOCX 和分页 PDF，使用已有 ZIP 与 Canvas 依赖 |
 | `server/assistant-provider.mjs`、`server/assistant-guardrails.mjs` | 上游模型协议、流解析、地址边界、限流、并发和共享额度保护           |
 | `server/assistant-credentials.mjs`                            | 使用工作空间密钥加密、解密每名成员的模型凭证                          |
 | `server/assistant-material-index.mjs`、`server/assistant-material-worker.mjs` | 工作资料 Worker 解析、分段、FTS5 候选及混合检索              |

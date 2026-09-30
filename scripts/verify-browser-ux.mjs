@@ -19,32 +19,51 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assistantCredentialKey: 'local-browser-fixture-credential-key-32-chars',
     llmFetch: async (url, options) => {
       const payload = JSON.parse(options.body);
-      if (payload.messages?.[0]?.content?.includes('当前处于 work 模式'))
+      if (payload.messages?.[0]?.content?.includes('当前处于 work 模式')) {
+        const writing = JSON.stringify(payload.messages.at(-1).content).includes('生成新闻稿');
         return new Response(
           JSON.stringify({
             choices: [
               {
                 message: {
-                  content: JSON.stringify({
-                    kind: 'proposal',
-                    action: 'create',
-                    data: {
-                      title: '浏览器 Work 测试任务',
-                      description: '整理活动新闻稿',
-                      deadline: new Date(Date.now() + 5 * 86400000).toISOString(),
-                      slots: [{ name: '撰稿', capacity: 1, hours: 2 }],
-                      checklist: [],
-                      ...(JSON.stringify(payload.messages.at(-1).content).includes('附上海报')
-                        ? { attachmentRefs: ['upload:0'] }
-                        : {}),
-                    },
-                  }),
+                  content: JSON.stringify(
+                    writing
+                      ? {
+                          kind: 'document',
+                          data: {
+                            documentType: 'news',
+                            title: '浏览器新闻稿草稿',
+                            subtitle: '',
+                            byline: '学生会宣传部',
+                            lead: '9月30日，校园活动在报告厅举行。',
+                            sections: [
+                              { heading: '活动现场', paragraphs: ['同学们分享了实践成果。'] },
+                            ],
+                            images: [{ ref: 'upload:0', caption: '活动现场' }],
+                          },
+                        }
+                      : {
+                          kind: 'proposal',
+                          action: 'create',
+                          data: {
+                            title: '浏览器 Work 测试任务',
+                            description: '整理活动新闻稿',
+                            deadline: new Date(Date.now() + 5 * 86400000).toISOString(),
+                            slots: [{ name: '撰稿', capacity: 1, hours: 2 }],
+                            checklist: [],
+                            ...(JSON.stringify(payload.messages.at(-1).content).includes('附上海报')
+                              ? { attachmentRefs: ['upload:0'] }
+                              : {}),
+                          },
+                        },
+                  ),
                 },
               },
             ],
           }),
           { headers: { 'Content-Type': 'application/json' } },
         );
+      }
       if (!payload.stream)
         return new Response(
           JSON.stringify({ choices: [{ message: { content: 'Local fixture response' } }] }),
@@ -720,6 +739,24 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         '请发布一个浏览器测试任务',
       ),
     );
+    await page.locator('#assistant-question').fill('请根据活动信息生成新闻稿');
+    await page
+      .locator('.assistant-page-form [name="attachments"]')
+      .setInputFiles([
+        { name: '现场.png', mimeType: 'image/png', buffer: workPoster.toBuffer('image/png') },
+      ]);
+    await page.locator('.assistant-form [type="submit"]').click();
+    await page.locator('.assistant-message-assistant .assistant-message-files a').first().waitFor();
+    const documentLinks = await page
+      .locator('.assistant-message-assistant .assistant-message-files a')
+      .all();
+    assert.equal(documentLinks.length, 2);
+    for (const link of documentLinks) {
+      const href = await link.getAttribute('href');
+      const response = await page.request.get(base + href);
+      assert.equal(response.status(), 200);
+      assert.ok((await response.body()).length > 1000);
+    }
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.locator('[data-action="assistant-back"]').click();
     await page.locator('[data-action="nav"][data-view="all"]').first().click();
@@ -763,6 +800,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'showcase-activity-tags-favorites-and-thumbnail',
             'assistant-empty-layout-and-reading-scroll-copy',
             'assistant-work-mobile-confirm-cancel-and-once-only-execution',
+            'assistant-work-news-draft-downloads',
           ],
         },
         null,

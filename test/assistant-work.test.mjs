@@ -7,19 +7,22 @@ import { createApp } from '../server/app.mjs';
 
 async function fixture(t) {
   let answer = { kind: 'ask', message: '请说明要做什么。' };
+  let lastPayload;
   const uploadRoot = mkdtempSync(join(tmpdir(), 'publicity-work-test-'));
   const app = createApp({
     demo: true,
     database: ':memory:',
     uploadDir: join(uploadRoot, 'uploads'),
     llmApiKey: 'test-key',
-    llmFetch: async () =>
-      new Response(
+    llmFetch: async (_url, options) => {
+      lastPayload = JSON.parse(options.body);
+      return new Response(
         JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }),
         {
           headers: { 'Content-Type': 'application/json' },
         },
-      ),
+      );
+    },
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -83,7 +86,7 @@ async function fixture(t) {
     assert.equal(result.status, 200);
     return result.body.conversation.id;
   }
-  return { app, request, login, plan, conversation };
+  return { app, base, request, login, plan, conversation, lastPayload: () => lastPayload };
 }
 
 test('Chat 和 Work 对话分别保留，开始聊天后不能改模式或混用接口', async (t) => {
@@ -282,6 +285,153 @@ test('Work 附件经对话保存并在确认后加入任务或成果，拒绝越
   assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM submission_attachments').get().n, 1);
   const history = await f.request(`/api/assistant/conversations/${managerConversation}`, minister);
   assert.ok(history.body.messages.some((message) => message.attachments?.length));
+});
+
+test('Work 根据文字和图片生成本人可下载的新闻稿 DOCX/PDF，不需要任务写入权限', async (t) => {
+  const f = await fixture(t);
+  const author = await f.login('member-b');
+  const other = await f.login('member-a');
+  const conversationId = await f.conversation(author);
+  f.app.db
+    .prepare(
+      'INSERT INTO assistant_preferences (user_id,share_live_data,vision_enabled,updated_at) VALUES (?,?,?,?)',
+    )
+    .run('member-b', 0, 1, new Date().toISOString());
+  f.app.db
+    .prepare(
+      'INSERT INTO work_materials (id,category,title,description,link,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
+    )
+    .run(
+      '0e71ecbb-37c1-4e4c-b27e-9d359163126f',
+      'requirement',
+      '新闻稿格式规范',
+      '新闻稿应先写导语，再写活动经过，并核对图注。',
+      '',
+      'minister',
+      new Date().toISOString(),
+      new Date().toISOString(),
+    );
+  const image = {
+    name: '活动现场.png',
+    type: 'image/png',
+    bytes: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS0AAAAASUVORK5CYII=',
+      'base64',
+    ),
+  };
+  const before = f.app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n;
+  const result = await f.plan(
+    author,
+    conversationId,
+    {
+      kind: 'document',
+      data: {
+        documentType: 'news',
+        title: '校园交流活动新闻稿',
+        subtitle: '',
+        byline: '学生会宣传部',
+        lead: '9月30日，校园交流活动在报告厅举行。',
+        sections: [{ heading: '交流现场', paragraphs: ['同学们分享了自己的实践成果。'] }],
+        images: [{ ref: 'upload:0', caption: '活动现场' }],
+      },
+    },
+    { files: [image], question: '请根据文字和图片写新闻稿并生成文件' },
+  );
+  assert.equal(result.status, 200);
+  assert.ok(result.done, result.error?.error);
+  assert.equal(result.done.assistantAttachments.length, 2);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, before);
+  const inputContent = f.lastPayload().messages.at(-1).content;
+  assert.match(f.lastPayload().messages[0].content, /新闻稿应先写导语/);
+  assert.ok(Array.isArray(inputContent));
+  assert.match(JSON.stringify(inputContent), /data:image\/png;base64,/);
+  const names = result.done.assistantAttachments.map((file) => file.original_name);
+  assert.ok(names.some((name) => name.endsWith('.docx')));
+  assert.ok(names.some((name) => name.endsWith('.pdf')));
+  for (const file of result.done.assistantAttachments) {
+    const denied = await fetch(`${f.base}/api/attachments/${file.id}`, {
+      headers: { Cookie: other },
+    });
+    assert.equal(denied.status, 403);
+    const download = await fetch(`${f.base}/api/attachments/${file.id}`, {
+      headers: { Cookie: author },
+    });
+    assert.equal(download.status, 200);
+    const bytes = Buffer.from(await download.arrayBuffer());
+    assert.ok(bytes.length > 1000);
+    assert.equal(bytes.subarray(0, 2).toString(), file.mime === 'application/pdf' ? '%P' : 'PK');
+  }
+  const history = await f.request(`/api/assistant/conversations/${conversationId}`, author);
+  assert.ok(
+    history.body.messages.some(
+      (message) => message.role === 'assistant' && message.attachments.length === 2,
+    ),
+  );
+  const savedImage = await f.plan(author, conversationId, {
+    kind: 'document',
+    data: {
+      documentType: 'news',
+      title: '交流活动图片稿',
+      lead: '交流活动的图片稿草稿。',
+      sections: [{ heading: '', paragraphs: ['图片可继续用于同一对话中的文稿。'] }],
+      images: [{ ref: `saved:${result.done.attachments[0].id}`, caption: '交流活动现场' }],
+    },
+  });
+  assert.equal(savedImage.status, 200);
+  assert.equal(savedImage.done.assistantAttachments.length, 2);
+  const post = await f.plan(author, conversationId, {
+    kind: 'document',
+    data: {
+      documentType: 'post',
+      title: '校园活动推文',
+      subtitle: '',
+      byline: '',
+      lead: '一起回顾活动现场。',
+      sections: [{ heading: '精彩瞬间', paragraphs: ['同学们分享了实践成果。'] }],
+      images: [],
+    },
+  });
+  assert.equal(post.status, 200);
+  assert.ok(post.done.assistantAttachments.every((file) => file.original_name.includes('推文')));
+  f.app.db
+    .prepare('UPDATE assistant_preferences SET share_live_data=1 WHERE user_id=?')
+    .run('member-b');
+  const slotId = f.app.db.prepare("SELECT id FROM slots WHERE name='内容采编' LIMIT 1").get().id;
+  const claim = await f.plan(author, conversationId, {
+    kind: 'proposal',
+    action: 'claim',
+    data: { slotId },
+  });
+  const claimed = await f.request(
+    `/api/assistant/work/proposals/${claim.done.proposal.id}/confirm`,
+    author,
+    'POST',
+    {},
+  );
+  assert.equal(claimed.status, 200);
+  const createdDocx = result.done.assistantAttachments.find((file) =>
+    file.original_name.endsWith('.docx'),
+  );
+  const submit = await f.plan(author, conversationId, {
+    kind: 'proposal',
+    action: 'submit',
+    data: {
+      claimId: claimed.body.proposal.result.id,
+      note: '',
+      link: '',
+      hours: 2,
+      attachmentRefs: [`saved:${createdDocx.id}`],
+    },
+  });
+  assert.match(submit.done.proposal.preview, /新闻稿.*\.docx/);
+  const submitted = await f.request(
+    `/api/assistant/work/proposals/${submit.done.proposal.id}/confirm`,
+    author,
+    'POST',
+    {},
+  );
+  assert.equal(submitted.status, 200);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM submission_attachments').get().n, 1);
 });
 
 test('Work 模式五类操作必须由本人确认，且确认只执行一次', async (t) => {

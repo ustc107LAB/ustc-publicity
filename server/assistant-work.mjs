@@ -5,6 +5,8 @@ import { id, now, transaction } from './store.mjs';
 import { body, isMultipart, multipart } from './http-body.mjs';
 import { MAX_ATTACHMENT_BYTES, MAX_MULTIPART_UPLOAD_BYTES } from './attachments.mjs';
 import { MAX_STORED_MESSAGES } from './assistant-conversations.mjs';
+import { exportWorkDocument } from './assistant-document-export.mjs';
+import { retrieveIndexedMaterials } from './assistant-material-index.mjs';
 import {
   chatDocumentImages,
   chatMessageContent,
@@ -21,6 +23,7 @@ import {
 import {
   executeWorkProposal,
   parseWorkPlan,
+  prepareWorkDocument,
   prepareWorkProposal,
   workInstructions,
   workPlanningContext,
@@ -28,6 +31,8 @@ import {
 } from './assistant-work-plans.mjs';
 
 const UUID = /^[a-f0-9-]{36}$/i;
+const WRITING_REQUEST = /新闻稿|推文|公众号|报道|文稿|撰文|写作|稿件|文章/;
+const TASK_CONTEXT_REQUEST = /任务|岗位|成果|认领|审核/;
 const PROPOSAL_MINUTES = 15;
 const ACTION_LABELS = {
   create: '发布任务',
@@ -107,14 +112,14 @@ export function createAssistantWorkRoutes({
 
   function savedAttachmentOptions(userId, conversationId) {
     return all(
-      `SELECT a.id,a.original_name AS name FROM assistant_message_attachments ma
+      `SELECT a.id,a.original_name AS name,a.mime FROM assistant_message_attachments ma
        JOIN assistant_messages m ON m.id=ma.message_id
        JOIN attachments a ON a.id=ma.attachment_id
-       WHERE m.user_id=? AND m.conversation_id=? AND m.role='user'
+       WHERE m.user_id=? AND m.conversation_id=?
        ORDER BY m.rowid DESC,ma.position LIMIT 30`,
       userId,
       conversationId,
-    ).map((file) => ({ ref: `saved:${file.id}`, name: file.name, id: file.id }));
+    ).map((file) => ({ ref: `saved:${file.id}`, name: file.name, mime: file.mime, id: file.id }));
   }
 
   async function attachmentInputs(userId, conversationId, attachmentIds) {
@@ -128,7 +133,7 @@ export function createAssistantWorkRoutes({
         `SELECT a.* FROM assistant_message_attachments ma
          JOIN assistant_messages m ON m.id=ma.message_id
          JOIN attachments a ON a.id=ma.attachment_id
-         WHERE a.id=? AND m.user_id=? AND m.conversation_id=? AND m.role='user'`,
+         WHERE a.id=? AND m.user_id=? AND m.conversation_id=?`,
         attachmentId,
         userId,
         conversationId,
@@ -148,6 +153,23 @@ export function createAssistantWorkRoutes({
       files.push({ name: file.original_name, type: file.mime, data: bytes.toString('base64') });
     }
     return files;
+  }
+
+  async function documentImageInputs(document, uploaded, userId, conversationId) {
+    return Promise.all(
+      document.images.map(async (image) => {
+        const saved = image.id ? await attachmentInputs(userId, conversationId, [image.id]) : null;
+        const bytes = saved
+          ? Buffer.from(saved[0].data, 'base64')
+          : await readFile(uploaded[Number(image.ref.slice(7))].tempPath);
+        return {
+          name: image.name,
+          caption: image.caption,
+          afterSection: image.afterSection,
+          bytes,
+        };
+      }),
+    );
   }
 
   function proposalsForConversation(userId, conversationId) {
@@ -291,8 +313,6 @@ export function createAssistantWorkRoutes({
       if (conversation.operationMode !== 'work')
         fail(409, '此对话属于 Chat 模式，请在 Work 模式开启新对话');
       const preferences = preferencesFor(user.id);
-      if (!preferences.shareLiveData)
-        fail(409, 'work 模式需要读取当前账号有权查看的任务；请先在模型设置中允许发送实时任务数据');
       const browserProvider = input.transport === 'browser';
       if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
         fail(400, '请求方式无效');
@@ -307,7 +327,25 @@ export function createAssistantWorkRoutes({
         : providerFor(user.id);
       if (provider.personal && !browserProvider)
         await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
-      const context = workPlanningContext(database, user, input.context || {});
+      const writingRequest = WRITING_REQUEST.test(question);
+      const needsTaskContext =
+        !writingRequest || TASK_CONTEXT_REQUEST.test(question) || Boolean(input.context?.taskId);
+      const context =
+        preferences.shareLiveData && needsTaskContext
+          ? workPlanningContext(database, user, input.context || {})
+          : '本轮没有发送实时任务数据；没有足够信息时只能写文稿或询问用户，不能猜测任务目标。';
+      const formatGuides =
+        preferences.shareMaterials && writingRequest
+          ? retrieveIndexedMaterials({ all }, `${question} 新闻稿 推文 格式 规范`, 6).map(
+              (material) => ({
+                title: material.title,
+                description: material.description.slice(0, 1200),
+                excerpts: material.excerpts
+                  .slice(0, 3)
+                  .map((excerpt) => excerpt.content.slice(0, 1200)),
+              }),
+            )
+          : [];
       const history = preferences.shareHistory
         ? conversationContext(user.id, conversation.id, true).history.slice(-6)
         : [];
@@ -344,24 +382,25 @@ export function createAssistantWorkRoutes({
           ...preparedAttachments.map((item, index) => ({
             ref: `upload:${index}`,
             name: item.file.name,
+            mime: item.imageMime || '',
           })),
           ...savedOptions,
         ];
         messages = [
-          { role: 'system', content: workInstructions(context, attachmentOptions) },
+          { role: 'system', content: workInstructions(context, attachmentOptions, formatGuides) },
           ...history,
           {
             role: 'user',
             content: chatMessageContent(question, preparedAttachments, preferences.visionEnabled),
           },
         ];
-        if (!provider.personal) reservation = reserveSharedBudget(messages, 1200, false);
-        emit({ type: 'status', message: '正在核对任务与权限，整理待确认操作…' });
+        if (!provider.personal) reservation = reserveSharedBudget(messages, 3200, false);
+        emit({ type: 'status', message: '正在核对资料与权限，整理文稿或待确认操作…' });
         const payload = {
           model: provider.model,
           messages,
           temperature: 0,
-          max_tokens: 1200,
+          max_tokens: 3200,
           stream: false,
         };
         const response = browserProvider
@@ -393,14 +432,38 @@ export function createAssistantWorkRoutes({
         const raw = completionText(providerResult);
         if (controller.signal.aborted) fail(504, '操作方案生成已停止');
         const plan = parseWorkPlan(raw);
+        if (plan.kind === 'proposal' && !preferences.shareLiveData)
+          fail(409, '任务操作需要在模型设置中允许发送当前账号可见的实时任务数据');
         const proposal =
           plan.kind === 'proposal'
             ? prepareWorkProposal(database, user, plan, attachmentOptions)
             : null;
+        const document =
+          plan.kind === 'document' ? prepareWorkDocument(plan, attachmentOptions) : null;
         const snapshot = proposal ? workSnapshot(database, user, proposal) : null;
+        const generatedExports = document
+          ? await exportWorkDocument(
+              document,
+              await documentImageInputs(document, uploaded, user.id, conversation.id),
+            )
+          : [];
         const answer = proposal
           ? `${proposal.preview}\n\n请核对以上内容，再选择“确认${proposal.label}”。操作在确认前不会执行。`
-          : plan.message;
+          : document
+            ? [
+                document.title,
+                document.subtitle,
+                document.byline,
+                document.lead,
+                ...document.sections.flatMap((section) => [section.heading, ...section.paragraphs]),
+                ...document.images.map(
+                  (image) => `配图：${image.name}${image.caption ? `（${image.caption}）` : ''}`,
+                ),
+                '已生成 Word 和 PDF 草稿，请核对事实、图片说明和格式后使用。',
+              ]
+                .filter(Boolean)
+                .join('\n\n')
+            : plan.message;
         const createdAt = now();
         const userMessageId = id();
         const assistantMessageId = id();
@@ -408,10 +471,16 @@ export function createAssistantWorkRoutes({
         const title = conversation.title === '新对话' ? question.slice(0, 40) : conversation.title;
         const usage = usageFrom(providerResult) || estimatedTokens(messages, raw);
         let prunedFiles = [];
-        const storedFiles = await attachmentService.withUploadedAttachments(
-          uploaded,
-          user,
-          (files) => {
+        let generatedFiles = [];
+        let storedFiles;
+        try {
+          if (generatedExports.length)
+            generatedFiles = await attachmentService.withStoredAttachments(
+              generatedExports,
+              user,
+              (files) => files,
+            );
+          storedFiles = await attachmentService.withUploadedAttachments(uploaded, user, (files) => {
             transaction(db, () => {
               for (const [messageId, role, content] of [
                 [userMessageId, 'user', question],
@@ -427,7 +496,7 @@ export function createAssistantWorkRoutes({
                   'workspace',
                   createdAt,
                 );
-              attachmentService.persist(files);
+              attachmentService.persist([...files, ...generatedFiles]);
               files.forEach((file, position) =>
                 run(
                   `INSERT INTO assistant_message_attachments
@@ -436,6 +505,16 @@ export function createAssistantWorkRoutes({
                   file.id,
                   position,
                   preparedAttachments[position].contextText,
+                ),
+              );
+              generatedFiles.forEach((file, position) =>
+                run(
+                  `INSERT INTO assistant_message_attachments
+             (message_id,attachment_id,position,context_text) VALUES (?,?,?,?)`,
+                  assistantMessageId,
+                  file.id,
+                  position,
+                  '',
                 ),
               );
               if (proposal)
@@ -510,8 +589,11 @@ export function createAssistantWorkRoutes({
               for (const file of prunedFiles) run('DELETE FROM attachments WHERE id=?', file.id);
             });
             return files;
-          },
-        );
+          });
+        } catch (error) {
+          await attachmentService.removeFiles(generatedFiles);
+          throw error;
+        }
         await attachmentService.removeFiles(prunedFiles);
         emit({
           type: 'done',
@@ -519,6 +601,12 @@ export function createAssistantWorkRoutes({
           messageId: assistantMessageId,
           userMessageId,
           attachments: storedFiles.map(({ id, originalName, mime, size }) => ({
+            id,
+            original_name: originalName,
+            mime,
+            size,
+          })),
+          assistantAttachments: generatedFiles.map(({ id, originalName, mime, size }) => ({
             id,
             original_name: originalName,
             mime,
