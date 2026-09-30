@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { createApp } from '../server/app.mjs';
 import { createCanvas } from '@napi-rs/canvas';
+import { unzipSync } from 'fflate';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
@@ -20,7 +21,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     llmFetch: async (url, options) => {
       const payload = JSON.parse(options.body);
       if (payload.messages?.[0]?.content?.includes('当前处于 work 模式')) {
-        const writing = JSON.stringify(payload.messages.at(-1).content).includes('生成新闻稿');
+        const writing = /生成新闻稿|修改新闻稿/.test(
+          JSON.stringify(payload.messages.at(-1).content),
+        );
+        const embedded = payload.messages[0].content.includes('"ref":"assistant-document:0"');
         return new Response(
           JSON.stringify({
             choices: [
@@ -39,7 +43,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
                             sections: [
                               { heading: '活动现场', paragraphs: ['同学们分享了实践成果。'] },
                             ],
-                            images: [{ ref: 'upload:0', caption: '活动现场' }],
+                            images: [
+                              {
+                                ref: embedded ? 'assistant-document:0' : 'upload:0',
+                                caption: '活动现场',
+                              },
+                            ],
                           },
                         }
                       : {
@@ -751,11 +760,41 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       .locator('.assistant-message-assistant .assistant-message-files a')
       .all();
     assert.equal(documentLinks.length, 2);
+    let originalDocx;
     for (const link of documentLinks) {
       const href = await link.getAttribute('href');
       const response = await page.request.get(base + href);
       assert.equal(response.status(), 200);
-      assert.ok((await response.body()).length > 1000);
+      const bytes = await response.body();
+      assert.ok(bytes.length > 1000);
+      if ((await link.textContent()).includes('.docx')) originalDocx = bytes;
+    }
+    assert.ok(originalDocx);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.locator('[data-action="assistant-new-conversation"]').click();
+    await page.locator('[data-action="assistant-mode"][data-mode="work"]').click();
+    await page
+      .locator('[data-action="assistant-mode"][data-mode="work"][aria-pressed="true"]')
+      .waitFor();
+    await page.locator('#assistant-question').fill('请检查并修改新闻稿，保留原稿照片');
+    await page.locator('.assistant-page-form [name="attachments"]').setInputFiles([
+      {
+        name: '原稿.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        buffer: originalDocx,
+      },
+    ]);
+    await page.locator('.assistant-form [type="submit"]').click();
+    const revisedLinks = page.locator('.assistant-message-assistant .assistant-message-files a');
+    await revisedLinks.first().waitFor();
+    assert.equal(await revisedLinks.count(), 2);
+    for (const link of await revisedLinks.all()) {
+      const response = await page.request.get(base + (await link.getAttribute('href')));
+      assert.equal(response.status(), 200);
+      if ((await link.textContent()).includes('.docx')) {
+        const parts = unzipSync(await response.body());
+        assert.equal(Object.keys(parts).filter((name) => name.startsWith('word/media/')).length, 1);
+      }
     }
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.locator('[data-action="assistant-back"]').click();
@@ -801,6 +840,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'assistant-empty-layout-and-reading-scroll-copy',
             'assistant-work-mobile-confirm-cancel-and-once-only-execution',
             'assistant-work-news-draft-downloads',
+            'assistant-work-docx-image-revision',
           ],
         },
         null,

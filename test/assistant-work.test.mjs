@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { createCanvas } from '@napi-rs/canvas';
+import { unzipSync } from 'fflate';
 import { createApp } from '../server/app.mjs';
+import { exportWorkDocument } from '../server/assistant-document-export.mjs';
 
 async function fixture(t) {
   let answer = { kind: 'ask', message: '请说明要做什么。' };
@@ -432,6 +435,99 @@ test('Work 根据文字和图片生成本人可下载的新闻稿 DOCX/PDF，不
   );
   assert.equal(submitted.status, 200);
   assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM submission_attachments').get().n, 1);
+});
+
+test('Work 修改含照片的 DOCX 时可导出内嵌配图，且图片引用仅用于本轮文稿', async (t) => {
+  const f = await fixture(t);
+  const user = await f.login('member-b');
+  const conversationId = await f.conversation(user);
+  const sourceImages = ['#4f46e5', '#1d4ed8', '#15803d'].map((color, index) => {
+    const canvas = createCanvas(100, 60);
+    canvas.getContext('2d').fillStyle = color;
+    canvas.getContext('2d').fillRect(0, 0, 100, 60);
+    return { name: `现场${index + 1}.png`, caption: '', bytes: canvas.toBuffer('image/png') };
+  });
+  const exports = await exportWorkDocument(
+    {
+      kind: 'news',
+      title: '学生会全体会议',
+      lead: '9月30日，学生会全体会议举行。',
+      sections: [{ heading: '会议内容', paragraphs: ['参会同学进行了交流。'] }],
+    },
+    sourceImages,
+  );
+  const file = {
+    name: '全体会议新闻稿.docx',
+    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    bytes: Buffer.from(exports[0].data, 'base64'),
+  };
+  const plan = {
+    kind: 'document',
+    data: {
+      documentType: 'news',
+      title: '学生会全体会议修改稿',
+      lead: '9月30日，学生会全体会议举行。',
+      sections: [{ heading: '会议内容', paragraphs: ['参会同学交流了工作安排。'] }],
+      images: [0, 1, 2].map((index) => ({
+        ref: `assistant-document:${index}`,
+        caption: `会议现场${index + 1}`,
+      })),
+    },
+  };
+  for (const visionEnabled of [1, 0]) {
+    f.app.db
+      .prepare(
+        `INSERT INTO assistant_preferences (user_id,vision_enabled,updated_at) VALUES (?,?,?)
+         ON CONFLICT(user_id) DO UPDATE SET vision_enabled=excluded.vision_enabled`,
+      )
+      .run('member-b', visionEnabled, new Date().toISOString());
+    const result = await f.plan(user, conversationId, plan, {
+      files: [file],
+      question: '检查这份新闻稿是否符合要求，若不符合请帮我修改，并保留原稿照片',
+    });
+    assert.ok(result.done, result.error?.error);
+    const payload = f.lastPayload();
+    assert.match(payload.messages[0].content, /可选文稿配图引用：.*assistant-document:2/);
+    const content = payload.messages.at(-1).content;
+    if (visionEnabled) assert.equal(content.filter((part) => part.type === 'image_url').length, 3);
+    else {
+      assert.equal(typeof content, 'string');
+      assert.match(content, /未发送图片内容给模型/);
+    }
+    const docx = result.done.assistantAttachments.find((item) =>
+      item.original_name.endsWith('.docx'),
+    );
+    const response = await fetch(`${f.base}/api/attachments/${docx.id}`, {
+      headers: { Cookie: user },
+    });
+    assert.equal(response.status, 200);
+    const parts = unzipSync(Buffer.from(await response.arrayBuffer()));
+    assert.equal(Object.keys(parts).filter((name) => name.startsWith('word/media/')).length, 3);
+    assert.match(Buffer.from(parts['word/document.xml']).toString(), /会议现场3/);
+  }
+  const stale = await f.plan(user, conversationId, plan);
+  assert.match(stale.error.error, /所选配图不存在/);
+  const wrongType = await f.plan(
+    user,
+    conversationId,
+    { ...plan, data: { ...plan.data, images: [{ ref: 'upload:0', caption: '' }] } },
+    { files: [file] },
+  );
+  assert.match(wrongType.error.error, /所选配图不存在/);
+  const taskPlan = await f.plan(
+    user,
+    conversationId,
+    {
+      kind: 'proposal',
+      action: 'submit',
+      data: {
+        claimId: '00000000-0000-0000-0000-000000000000',
+        attachmentRefs: ['assistant-document:0'],
+      },
+    },
+    { files: [file] },
+  );
+  assert.match(taskPlan.error.error, /所选附件不存在/);
 });
 
 test('Work 模式五类操作必须由本人确认，且确认只执行一次', async (t) => {

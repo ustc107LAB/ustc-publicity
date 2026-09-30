@@ -155,9 +155,19 @@ export function createAssistantWorkRoutes({
     return files;
   }
 
-  async function documentImageInputs(document, uploaded, userId, conversationId) {
+  async function documentImageInputs(document, uploaded, documentImages, userId, conversationId) {
     return Promise.all(
       document.images.map(async (image) => {
+        if (image.documentImageIndex !== undefined) {
+          const source = documentImages[image.documentImageIndex];
+          if (!source) fail(400, '本轮文档配图已不可用，请重新上传文档');
+          return {
+            name: image.name,
+            caption: image.caption,
+            afterSection: image.afterSection,
+            bytes: source.bytes,
+          };
+        }
         const saved = image.id ? await attachmentInputs(userId, conversationId, [image.id]) : null;
         const bytes = saved
           ? Buffer.from(saved[0].data, 'base64')
@@ -376,8 +386,18 @@ export function createAssistantWorkRoutes({
         const preparedAttachments = await prepareChatAttachments(
           uploaded,
           preferences.visionEnabled,
+          { includeDocumentImages: true },
         );
         const documentImages = chatDocumentImages(preparedAttachments);
+        let documentImageIndex = 0;
+        const documentImageOptions = preparedAttachments.flatMap((attachment) =>
+          (attachment.documentImages || []).map((image) => ({
+            ref: `assistant-document:${documentImageIndex}`,
+            name: `${attachment.file.name} · ${image.description}`,
+            mime: image.mime,
+            documentImageIndex: documentImageIndex++,
+          })),
+        );
         const attachmentOptions = [
           ...preparedAttachments.map((item, index) => ({
             ref: `upload:${index}`,
@@ -387,7 +407,15 @@ export function createAssistantWorkRoutes({
           ...savedOptions,
         ];
         messages = [
-          { role: 'system', content: workInstructions(context, attachmentOptions, formatGuides) },
+          {
+            role: 'system',
+            content: workInstructions(
+              context,
+              attachmentOptions,
+              formatGuides,
+              documentImageOptions,
+            ),
+          },
           ...history,
           {
             role: 'user',
@@ -407,7 +435,7 @@ export function createAssistantWorkRoutes({
           ? await browserRelay.request({
               userId: user.id,
               payload,
-              images: documentImages,
+              images: preferences.visionEnabled ? documentImages : [],
               signal: controller.signal,
               emit,
             })
@@ -439,12 +467,20 @@ export function createAssistantWorkRoutes({
             ? prepareWorkProposal(database, user, plan, attachmentOptions)
             : null;
         const document =
-          plan.kind === 'document' ? prepareWorkDocument(plan, attachmentOptions) : null;
+          plan.kind === 'document'
+            ? prepareWorkDocument(plan, [...attachmentOptions, ...documentImageOptions])
+            : null;
         const snapshot = proposal ? workSnapshot(database, user, proposal) : null;
         const generatedExports = document
           ? await exportWorkDocument(
               document,
-              await documentImageInputs(document, uploaded, user.id, conversation.id),
+              await documentImageInputs(
+                document,
+                uploaded,
+                documentImages,
+                user.id,
+                conversation.id,
+              ),
             )
           : [];
         const answer = proposal
@@ -619,6 +655,7 @@ export function createAssistantWorkRoutes({
           conversationTitle: title,
           usage: provider.personal ? personalUsageFor(user.id) : sharedUsageForToday(),
         });
+        await attachmentService.removeIncomingUploads(uploaded);
         res.end();
         return { __handled: true };
       } catch (error) {
@@ -629,6 +666,7 @@ export function createAssistantWorkRoutes({
             : '暂时无法生成操作方案，请稍后重试';
         if (started) {
           emit({ type: 'error', error: message });
+          await attachmentService.removeIncomingUploads(uploaded);
           res.end();
           return { __handled: true };
         }

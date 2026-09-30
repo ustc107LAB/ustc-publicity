@@ -12,7 +12,11 @@ const documentImageReference = /^assistant-document:([0-7])$/;
 const MAX_FILE_TEXT = 6000;
 const MAX_TOTAL_TEXT = 30000;
 
-export async function prepareChatAttachments(files, visionEnabled = false) {
+export async function prepareChatAttachments(
+  files,
+  visionEnabled = false,
+  { includeDocumentImages = false } = {},
+) {
   const validated = validateUploadedAttachments(files);
   let remaining = MAX_TOTAL_TEXT;
   let remainingDocumentImages = 8;
@@ -33,7 +37,10 @@ export async function prepareChatAttachments(files, visionEnabled = false) {
     }
     let documentImages = [];
     let imageNotice = '';
-    if (visionEnabled && (extension === '.docx' || extension === '.pdf')) {
+    if (
+      (visionEnabled || includeDocumentImages) &&
+      (extension === '.docx' || extension === '.pdf')
+    ) {
       try {
         const extracted =
           extension === '.docx'
@@ -54,11 +61,15 @@ export async function prepareChatAttachments(files, visionEnabled = false) {
             remainingDocumentBytes -= image.bytes.length;
           } else omitted++;
         }
-        if (documentImages.length)
+        if (documentImages.length) {
+          const action = visionEnabled
+            ? '已发送给本轮模型识别；后续追问不会自动重复发送图片。'
+            : '已提取，可选作文稿配图；识图未开启，未发送图片内容给模型。';
           imageNotice =
             extension === '.pdf'
-              ? `扫描版 PDF 的第 ${documentImages.map((image) => image.pageNumber).join('、')} 页已发送给本轮模型识别；后续追问不会自动重复发送页面。`
-              : `文档内 ${documentImages.length} 张图片已发送给本轮模型识别；后续追问不会自动重复发送图片。`;
+              ? `扫描版 PDF 的第 ${documentImages.map((image) => image.pageNumber).join('、')} 页${action}`
+              : `文档内 ${documentImages.length} 张图片${action}`;
+        }
         if (omitted)
           imageNotice +=
             extension === '.pdf'
@@ -80,9 +91,10 @@ export async function prepareChatAttachments(files, visionEnabled = false) {
       prepared.push({
         file,
         documentImages,
-        contextText: documentImages.length
-          ? `这个文档未能提取正文文字，请依据本轮发送的页面或图片回答。${imageNotice}`
-          : `这个文档未能提取文字，可能受密码保护或格式损坏；不能根据其正文回答。${imageNotice}`,
+        contextText:
+          documentImages.length && visionEnabled
+            ? `这个文档未能提取正文文字，请依据本轮发送的页面或图片回答。${imageNotice}`
+            : `这个文档未能提取文字，可能受密码保护或格式损坏；不能根据其正文回答。${imageNotice}`,
       });
       continue;
     }
