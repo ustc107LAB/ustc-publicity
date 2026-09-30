@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../server/app.mjs';
 
 async function fixture(t) {
   let answer = { kind: 'ask', message: '请说明要做什么。' };
+  const uploadRoot = mkdtempSync(join(tmpdir(), 'publicity-work-test-'));
   const app = createApp({
     demo: true,
     database: ':memory:',
+    uploadDir: join(uploadRoot, 'uploads'),
     llmApiKey: 'test-key',
     llmFetch: async () =>
       new Response(
@@ -21,6 +26,7 @@ async function fixture(t) {
     app.close();
     await new Promise((resolve) => app.server.close(resolve));
     app.db.close();
+    rmSync(uploadRoot, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${app.server.address().port}`;
   async function request(path, cookie, method = 'GET', data) {
@@ -40,16 +46,27 @@ async function fixture(t) {
     assert.equal(result.status, 200);
     return result.cookie;
   }
-  async function plan(cookie, conversationId, proposal) {
+  async function plan(cookie, conversationId, proposal, options = {}) {
     answer = proposal;
+    const payload = {
+      question: options.question || '请帮我处理这项任务',
+      conversationId,
+      context: { view: 'assistant' },
+    };
+    const form = options.files?.length ? new FormData() : null;
+    if (form) {
+      form.append('payload', JSON.stringify(payload));
+      for (const file of options.files)
+        form.append('attachments', new Blob([file.bytes], { type: file.type }), file.name);
+    }
     const response = await fetch(base + '/api/assistant/work/plan', {
       method: 'POST',
-      headers: { Cookie: cookie, Origin: base, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        question: '请帮我处理这项任务',
-        conversationId,
-        context: { view: 'assistant' },
-      }),
+      headers: {
+        Cookie: cookie,
+        Origin: base,
+        ...(form ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: form || JSON.stringify(payload),
     });
     const events = (await response.text())
       .trim()
@@ -117,6 +134,154 @@ test('Chat 和 Work 对话分别保留，开始聊天后不能改模式或混用
   assert.equal(list.find((item) => item.id === chat).operationMode, 'work');
   assert.equal(list.find((item) => item.id === nextChat).operationMode, 'chat');
   assert.equal(list.length, 2);
+});
+
+test('Work 附件经对话保存并在确认后加入任务或成果，拒绝越权和伪造引用', async (t) => {
+  const f = await fixture(t);
+  const minister = await f.login('minister');
+  const member = await f.login('member-b');
+  const managerConversation = await f.conversation(minister);
+  const memberConversation = await f.conversation(member);
+  const image = {
+    name: '活动海报.png',
+    type: 'image/png',
+    bytes: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS0AAAAASUVORK5CYII=',
+      'base64',
+    ),
+  };
+  const staged = await f.plan(
+    minister,
+    managerConversation,
+    { kind: 'ask', message: '请补充任务标题和截止时间。' },
+    { files: [image] },
+  );
+  assert.equal(staged.status, 200);
+  assert.equal(staged.done.attachments[0].original_name, image.name);
+  const savedRef = `saved:${staged.done.attachments[0].id}`;
+  const future = new Date(Date.now() + 5 * 86400000).toISOString();
+  const taskData = {
+    title: '带附件的工作任务',
+    description: '制作宣传材料',
+    deadline: future,
+    slots: [{ name: '设计', capacity: 1, hours: 2 }],
+    checklist: [],
+  };
+  const forged = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'create',
+    data: { ...taskData, attachmentRefs: ['saved:00000000-0000-0000-0000-000000000000'] },
+  });
+  assert.match(forged.error.error, /附件/);
+  const memberAttempt = await f.plan(member, memberConversation, {
+    kind: 'proposal',
+    action: 'create',
+    data: { ...taskData, attachmentRefs: [savedRef] },
+  });
+  assert.ok(memberAttempt.error || memberAttempt.status === 403);
+  const omitted = await f.plan(
+    minister,
+    managerConversation,
+    { kind: 'proposal', action: 'create', data: taskData },
+    { files: [image] },
+  );
+  assert.match(omitted.error.error, /明确选择本轮附件/);
+  const create = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'create',
+    data: { ...taskData, attachmentRefs: [savedRef] },
+  });
+  assert.match(create.done.proposal.preview, /活动海报.png/);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM task_attachments').get().n, 0);
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${create.done.proposal.id}/confirm`,
+        member,
+        'POST',
+        {},
+      )
+    ).status,
+    404,
+  );
+  const created = await f.request(
+    `/api/assistant/work/proposals/${create.done.proposal.id}/confirm`,
+    minister,
+    'POST',
+    {},
+  );
+  assert.equal(created.status, 200);
+  const taskId = created.body.proposal.result.id;
+  const taskFile = f.app.db
+    .prepare(
+      'SELECT a.id,a.original_name FROM task_attachments ta JOIN attachments a ON a.id=ta.attachment_id WHERE ta.task_id=?',
+    )
+    .get(taskId);
+  assert.equal(taskFile.original_name, image.name);
+  assert.notEqual(taskFile.id, staged.done.attachments[0].id);
+
+  const edit = await f.plan(
+    minister,
+    managerConversation,
+    {
+      kind: 'proposal',
+      action: 'edit',
+      data: { taskId, changes: {}, attachmentRefs: ['upload:0'] },
+    },
+    { files: [{ ...image, name: '补充海报.png' }] },
+  );
+  assert.equal(edit.done.proposal.status, 'pending');
+  assert.equal(
+    (
+      await f.request(
+        `/api/assistant/work/proposals/${edit.done.proposal.id}/confirm`,
+        minister,
+        'POST',
+        {},
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    f.app.db.prepare('SELECT COUNT(*) AS n FROM task_attachments WHERE task_id=?').get(taskId).n,
+    2,
+  );
+
+  const slotId = f.app.db.prepare('SELECT id FROM slots WHERE task_id=?').get(taskId).id;
+  const claim = await f.plan(member, memberConversation, {
+    kind: 'proposal',
+    action: 'claim',
+    data: { slotId },
+  });
+  const claimed = await f.request(
+    `/api/assistant/work/proposals/${claim.done.proposal.id}/confirm`,
+    member,
+    'POST',
+    {},
+  );
+  const claimId = claimed.body.proposal.result.id;
+  const submit = await f.plan(
+    member,
+    memberConversation,
+    {
+      kind: 'proposal',
+      action: 'submit',
+      data: { claimId, note: '', link: '', hours: 2, attachmentRefs: ['upload:0'] },
+    },
+    { files: [image] },
+  );
+  assert.match(submit.done.proposal.preview, /活动海报.png/);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM submission_attachments').get().n, 0);
+  const submitted = await f.request(
+    `/api/assistant/work/proposals/${submit.done.proposal.id}/confirm`,
+    member,
+    'POST',
+    {},
+  );
+  assert.equal(submitted.status, 200);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM submission_attachments').get().n, 1);
+  const history = await f.request(`/api/assistant/conversations/${managerConversation}`, minister);
+  assert.ok(history.body.messages.some((message) => message.attachments?.length));
 });
 
 test('Work 模式五类操作必须由本人确认，且确认只执行一次', async (t) => {

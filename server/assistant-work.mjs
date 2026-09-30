@@ -1,6 +1,16 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { id, now, transaction } from './store.mjs';
-import { body } from './http-body.mjs';
+import { body, isMultipart, multipart } from './http-body.mjs';
+import { MAX_ATTACHMENT_BYTES, MAX_MULTIPART_UPLOAD_BYTES } from './attachments.mjs';
 import { MAX_STORED_MESSAGES } from './assistant-conversations.mjs';
+import {
+  chatDocumentImages,
+  chatMessageContent,
+  prepareChatAttachments,
+  providerPayloadWithImages,
+} from './assistant-chat-attachments.mjs';
 import { fail, str } from './validation.mjs';
 import {
   assertPublicProvider,
@@ -51,6 +61,7 @@ export function createAssistantWorkRoutes({
   run,
   conversations,
   attachmentService,
+  uploadDir,
   providerFor,
   browserFor,
   browserBase,
@@ -71,6 +82,73 @@ export function createAssistantWorkRoutes({
 }) {
   const database = { db, get, all, run };
   const { conversationFor, conversationContext, preferencesFor } = conversations;
+
+  async function readWorkInput(req) {
+    if (!isMultipart(req)) return { input: await body(req, 16 * 1024), uploaded: [] };
+    const parsed = await multipart(req, {
+      uploadDir,
+      maxBytes: MAX_MULTIPART_UPLOAD_BYTES,
+      maxFileBytes: MAX_ATTACHMENT_BYTES,
+      maxFields: 1,
+      maxFieldBytes: 16 * 1024,
+    });
+    try {
+      if (typeof parsed.fields.payload !== 'string') fail(400, '操作请求格式无效');
+      const input = JSON.parse(parsed.fields.payload);
+      if (!input || typeof input !== 'object' || Array.isArray(input))
+        fail(400, '操作请求格式无效');
+      return { input, uploaded: parsed.files };
+    } catch (error) {
+      await attachmentService.removeIncomingUploads(parsed.files);
+      if (error.status) throw error;
+      fail(400, '操作请求格式无效');
+    }
+  }
+
+  function savedAttachmentOptions(userId, conversationId) {
+    return all(
+      `SELECT a.id,a.original_name AS name FROM assistant_message_attachments ma
+       JOIN assistant_messages m ON m.id=ma.message_id
+       JOIN attachments a ON a.id=ma.attachment_id
+       WHERE m.user_id=? AND m.conversation_id=? AND m.role='user'
+       ORDER BY m.rowid DESC,ma.position LIMIT 30`,
+      userId,
+      conversationId,
+    ).map((file) => ({ ref: `saved:${file.id}`, name: file.name, id: file.id }));
+  }
+
+  async function attachmentInputs(userId, conversationId, attachmentIds) {
+    if (!attachmentIds?.length) return [];
+    if (attachmentIds.length > 5 || new Set(attachmentIds).size !== attachmentIds.length)
+      fail(400, '附件选择无效');
+    const files = [];
+    for (const attachmentId of attachmentIds) {
+      if (typeof attachmentId !== 'string' || !UUID.test(attachmentId)) fail(400, '附件编号无效');
+      const file = get(
+        `SELECT a.* FROM assistant_message_attachments ma
+         JOIN assistant_messages m ON m.id=ma.message_id
+         JOIN attachments a ON a.id=ma.attachment_id
+         WHERE a.id=? AND m.user_id=? AND m.conversation_id=? AND m.role='user'`,
+        attachmentId,
+        userId,
+        conversationId,
+      );
+      if (!file) fail(409, '附件已不存在，请重新生成操作方案');
+      let bytes;
+      try {
+        bytes = await readFile(join(uploadDir, file.stored_name));
+      } catch {
+        fail(409, '附件文件已不存在，请重新上传');
+      }
+      if (
+        bytes.length !== file.size ||
+        createHash('sha256').update(bytes).digest('hex') !== file.sha256
+      )
+        fail(409, '附件文件已变化，请重新上传');
+      files.push({ name: file.original_name, type: file.mime, data: bytes.toString('base64') });
+    }
+    return files;
+  }
 
   function proposalsForConversation(userId, conversationId) {
     return new Map(
@@ -162,6 +240,11 @@ export function createAssistantWorkRoutes({
         );
         fail(409, '任务或成果已变化，请重新生成操作方案');
       }
+      proposal.request.attachments = await attachmentInputs(
+        user.id,
+        row.conversation_id,
+        proposal.attachmentIds || [],
+      );
       const locked = run(
         "UPDATE assistant_work_proposals SET status='executing' WHERE id=? AND user_id=? AND status='pending'",
         row.id,
@@ -200,215 +283,278 @@ export function createAssistantWorkRoutes({
     }
 
     if (path !== '/api/assistant/work/plan' || method !== 'POST') return;
-    const input = await body(req, 16 * 1024);
-    const question = str(input.question, '操作说明', 800);
-    if (!input.conversationId || !UUID.test(input.conversationId)) fail(400, '对话编号无效');
-    const conversation = conversationFor(user.id, input.conversationId);
-    if (conversation.operationMode !== 'work')
-      fail(409, '此对话属于 Chat 模式，请在 Work 模式开启新对话');
-    const preferences = preferencesFor(user.id);
-    if (!preferences.shareLiveData)
-      fail(409, 'work 模式需要读取当前账号有权查看的任务；请先在模型设置中允许发送实时任务数据');
-    const browserProvider = input.transport === 'browser';
-    if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
-      fail(400, '请求方式无效');
-    const browserConfig = browserFor(user.id);
-    if (browserProvider) {
-      if (!browserConfig?.enabled || input.browserRevision !== browserConfig.revision)
-        fail(409, '账号的直连配置已变更，请刷新后重试');
-      browserBase(browserConfig.base_url);
-    } else if (browserConfig?.enabled) fail(409, '账号已启用本机直连，请刷新后重试');
-    const provider = browserProvider
-      ? { model: browserConfig.model, personal: true, source: 'personal' }
-      : providerFor(user.id);
-    if (provider.personal && !browserProvider)
-      await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
-    const context = workPlanningContext(database, user, input.context || {});
-    const history = preferences.shareHistory
-      ? conversationContext(user.id, conversation.id, true).history.slice(-6)
-      : [];
-    const messages = [
-      { role: 'system', content: workInstructions(context) },
-      ...history,
-      { role: 'user', content: question },
-    ];
-    rateLimit(user.id);
-    acquireInflight(user.id);
-    let reservation = 0;
-    let started = false;
-    const emit = (event) => {
-      if (!started) {
-        res.statusCode = 200;
-        res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-        res.setHeader('Cache-Control', 'no-store, no-transform');
-        res.setHeader('X-Accel-Buffering', 'no');
-        res.flushHeaders?.();
-        started = true;
-      }
-      if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event) + '\n');
-    };
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
-    const abortForDisconnect = () => controller.abort();
-    res.once('close', abortForDisconnect);
+    const { input, uploaded } = await readWorkInput(req);
     try {
-      if (!provider.personal) reservation = reserveSharedBudget(messages, 1200, false);
-      emit({ type: 'status', message: '正在核对任务与权限，整理待确认操作…' });
-      const payload = {
-        model: provider.model,
-        messages,
-        temperature: 0,
-        max_tokens: 1200,
-        stream: false,
+      const question = str(input.question, '操作说明', 800);
+      if (!input.conversationId || !UUID.test(input.conversationId)) fail(400, '对话编号无效');
+      const conversation = conversationFor(user.id, input.conversationId);
+      if (conversation.operationMode !== 'work')
+        fail(409, '此对话属于 Chat 模式，请在 Work 模式开启新对话');
+      const preferences = preferencesFor(user.id);
+      if (!preferences.shareLiveData)
+        fail(409, 'work 模式需要读取当前账号有权查看的任务；请先在模型设置中允许发送实时任务数据');
+      const browserProvider = input.transport === 'browser';
+      if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
+        fail(400, '请求方式无效');
+      const browserConfig = browserFor(user.id);
+      if (browserProvider) {
+        if (!browserConfig?.enabled || input.browserRevision !== browserConfig.revision)
+          fail(409, '账号的直连配置已变更，请刷新后重试');
+        browserBase(browserConfig.base_url);
+      } else if (browserConfig?.enabled) fail(409, '账号已启用本机直连，请刷新后重试');
+      const provider = browserProvider
+        ? { model: browserConfig.model, personal: true, source: 'personal' }
+        : providerFor(user.id);
+      if (provider.personal && !browserProvider)
+        await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
+      const context = workPlanningContext(database, user, input.context || {});
+      const history = preferences.shareHistory
+        ? conversationContext(user.id, conversation.id, true).history.slice(-6)
+        : [];
+      const savedOptions = preferences.shareHistory
+        ? savedAttachmentOptions(user.id, conversation.id)
+        : [];
+      let messages;
+      rateLimit(user.id);
+      acquireInflight(user.id);
+      let reservation = 0;
+      let started = false;
+      const emit = (event) => {
+        if (!started) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store, no-transform');
+          res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders?.();
+          started = true;
+        }
+        if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event) + '\n');
       };
-      const response = browserProvider
-        ? await browserRelay.request({ userId: user.id, payload, signal: controller.signal, emit })
-        : await fetchImpl(provider.endpoint, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${provider.apiKey}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-          });
-      if (!response.ok) fail(502, `模型服务返回错误（${response.status}）`);
-      let providerResult;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+      const abortForDisconnect = () => controller.abort();
+      res.once('close', abortForDisconnect);
       try {
-        providerResult = await response.json();
-      } catch {
-        fail(502, '模型服务返回内容无法识别');
-      }
-      const raw = completionText(providerResult);
-      if (controller.signal.aborted) fail(504, '操作方案生成已停止');
-      const plan = parseWorkPlan(raw);
-      const proposal = plan.kind === 'proposal' ? prepareWorkProposal(database, user, plan) : null;
-      const snapshot = proposal ? workSnapshot(database, user, proposal) : null;
-      const answer = proposal
-        ? `${proposal.preview}\n\n请核对以上内容，再选择“确认${proposal.label}”。操作在确认前不会执行。`
-        : plan.message;
-      const createdAt = now();
-      const userMessageId = id();
-      const assistantMessageId = id();
-      const proposalId = proposal ? id() : null;
-      const title = conversation.title === '新对话' ? question.slice(0, 40) : conversation.title;
-      const usage = usageFrom(providerResult) || estimatedTokens(messages, raw);
-      let prunedFiles = [];
-      transaction(db, () => {
-        for (const [messageId, role, content] of [
-          [userMessageId, 'user', question],
-          [assistantMessageId, 'assistant', answer],
-        ])
-          run(
-            'INSERT INTO assistant_messages (id,conversation_id,user_id,role,content,mode,created_at) VALUES (?,?,?,?,?,?,?)',
-            messageId,
-            conversation.id,
-            user.id,
-            role,
-            content,
-            'workspace',
-            createdAt,
-          );
-        if (proposal)
-          run(
-            `INSERT INTO assistant_work_proposals
+        const preparedAttachments = await prepareChatAttachments(
+          uploaded,
+          preferences.visionEnabled,
+        );
+        const documentImages = chatDocumentImages(preparedAttachments);
+        const attachmentOptions = [
+          ...preparedAttachments.map((item, index) => ({
+            ref: `upload:${index}`,
+            name: item.file.name,
+          })),
+          ...savedOptions,
+        ];
+        messages = [
+          { role: 'system', content: workInstructions(context, attachmentOptions) },
+          ...history,
+          {
+            role: 'user',
+            content: chatMessageContent(question, preparedAttachments, preferences.visionEnabled),
+          },
+        ];
+        if (!provider.personal) reservation = reserveSharedBudget(messages, 1200, false);
+        emit({ type: 'status', message: '正在核对任务与权限，整理待确认操作…' });
+        const payload = {
+          model: provider.model,
+          messages,
+          temperature: 0,
+          max_tokens: 1200,
+          stream: false,
+        };
+        const response = browserProvider
+          ? await browserRelay.request({
+              userId: user.id,
+              payload,
+              images: documentImages,
+              signal: controller.signal,
+              emit,
+            })
+          : await fetchImpl(provider.endpoint, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${provider.apiKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify(
+                await providerPayloadWithImages(payload, uploaded, documentImages),
+              ),
+              signal: controller.signal,
+            });
+        if (!response.ok) fail(502, `模型服务返回错误（${response.status}）`);
+        let providerResult;
+        try {
+          providerResult = await response.json();
+        } catch {
+          fail(502, '模型服务返回内容无法识别');
+        }
+        const raw = completionText(providerResult);
+        if (controller.signal.aborted) fail(504, '操作方案生成已停止');
+        const plan = parseWorkPlan(raw);
+        const proposal =
+          plan.kind === 'proposal'
+            ? prepareWorkProposal(database, user, plan, attachmentOptions)
+            : null;
+        const snapshot = proposal ? workSnapshot(database, user, proposal) : null;
+        const answer = proposal
+          ? `${proposal.preview}\n\n请核对以上内容，再选择“确认${proposal.label}”。操作在确认前不会执行。`
+          : plan.message;
+        const createdAt = now();
+        const userMessageId = id();
+        const assistantMessageId = id();
+        const proposalId = proposal ? id() : null;
+        const title = conversation.title === '新对话' ? question.slice(0, 40) : conversation.title;
+        const usage = usageFrom(providerResult) || estimatedTokens(messages, raw);
+        let prunedFiles = [];
+        const storedFiles = await attachmentService.withUploadedAttachments(
+          uploaded,
+          user,
+          (files) => {
+            transaction(db, () => {
+              for (const [messageId, role, content] of [
+                [userMessageId, 'user', question],
+                [assistantMessageId, 'assistant', answer],
+              ])
+                run(
+                  'INSERT INTO assistant_messages (id,conversation_id,user_id,role,content,mode,created_at) VALUES (?,?,?,?,?,?,?)',
+                  messageId,
+                  conversation.id,
+                  user.id,
+                  role,
+                  content,
+                  'workspace',
+                  createdAt,
+                );
+              attachmentService.persist(files);
+              files.forEach((file, position) =>
+                run(
+                  `INSERT INTO assistant_message_attachments
+             (message_id,attachment_id,position,context_text) VALUES (?,?,?,?)`,
+                  userMessageId,
+                  file.id,
+                  position,
+                  preparedAttachments[position].contextText,
+                ),
+              );
+              if (proposal)
+                run(
+                  `INSERT INTO assistant_work_proposals
              (id,user_id,conversation_id,message_id,action,request_json,snapshot_json,preview,expires_at,created_at)
              VALUES (?,?,?,?,?,?,?,?,?,?)`,
-            proposalId,
-            user.id,
-            conversation.id,
-            assistantMessageId,
-            proposal.action,
-            JSON.stringify(proposal.request),
-            JSON.stringify({
-              operation: {
-                path: proposal.path,
-                method: proposal.method,
-                targetHref: proposal.targetHref,
-              },
-              state: snapshot,
-            }),
-            proposal.preview,
-            new Date(Date.now() + PROPOSAL_MINUTES * 60000).toISOString(),
-            createdAt,
-          );
-        run(
-          `INSERT INTO assistant_usage
+                  proposalId,
+                  user.id,
+                  conversation.id,
+                  assistantMessageId,
+                  proposal.action,
+                  JSON.stringify(proposal.request),
+                  JSON.stringify({
+                    operation: {
+                      path: proposal.path,
+                      method: proposal.method,
+                      targetHref: proposal.targetHref,
+                      attachmentIds: proposal.attachments.map((item) =>
+                        item.ref.startsWith('upload:')
+                          ? files[Number(item.ref.slice(7))].id
+                          : item.id,
+                      ),
+                    },
+                    state: snapshot,
+                  }),
+                  proposal.preview,
+                  new Date(Date.now() + PROPOSAL_MINUTES * 60000).toISOString(),
+                  createdAt,
+                );
+              run(
+                `INSERT INTO assistant_usage
            (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at)
            VALUES (?,?,?,?,?,?,?,?,?,?)`,
-          id(),
-          user.id,
-          conversation.id,
-          provider.model,
-          usage.prompt,
-          usage.completion,
-          usage.prompt + usage.completion,
-          'completed',
-          provider.source,
-          createdAt,
-        );
-        run(
-          "UPDATE assistant_conversations SET title=?,operation_mode='work',updated_at=? WHERE id=? AND user_id=?",
-          title,
-          createdAt,
-          conversation.id,
-          user.id,
-        );
-        prunedFiles = all(
-          `SELECT a.* FROM assistant_message_attachments ma
+                id(),
+                user.id,
+                conversation.id,
+                provider.model,
+                usage.prompt,
+                usage.completion,
+                usage.prompt + usage.completion,
+                'completed',
+                provider.source,
+                createdAt,
+              );
+              run(
+                "UPDATE assistant_conversations SET title=?,operation_mode='work',updated_at=? WHERE id=? AND user_id=?",
+                title,
+                createdAt,
+                conversation.id,
+                user.id,
+              );
+              prunedFiles = all(
+                `SELECT a.* FROM assistant_message_attachments ma
            JOIN assistant_messages m ON m.id=ma.message_id
            JOIN attachments a ON a.id=ma.attachment_id
            WHERE m.conversation_id=? AND m.rowid NOT IN
            (SELECT rowid FROM assistant_messages WHERE conversation_id=?
             ORDER BY created_at DESC,rowid DESC LIMIT ?)`,
-          conversation.id,
-          conversation.id,
-          MAX_STORED_MESSAGES,
-        );
-        run(
-          `DELETE FROM assistant_messages WHERE conversation_id=? AND rowid NOT IN
+                conversation.id,
+                conversation.id,
+                MAX_STORED_MESSAGES,
+              );
+              run(
+                `DELETE FROM assistant_messages WHERE conversation_id=? AND rowid NOT IN
            (SELECT rowid FROM assistant_messages WHERE conversation_id=?
             ORDER BY created_at DESC,rowid DESC LIMIT ?)`,
-          conversation.id,
-          conversation.id,
-          MAX_STORED_MESSAGES,
+                conversation.id,
+                conversation.id,
+                MAX_STORED_MESSAGES,
+              );
+              for (const file of prunedFiles) run('DELETE FROM attachments WHERE id=?', file.id);
+            });
+            return files;
+          },
         );
-        for (const file of prunedFiles) run('DELETE FROM attachments WHERE id=?', file.id);
-      });
-      await attachmentService.removeFiles(prunedFiles);
-      emit({
-        type: 'done',
-        answer,
-        messageId: assistantMessageId,
-        userMessageId,
-        proposal: proposalId
-          ? publicProposal(get('SELECT * FROM assistant_work_proposals WHERE id=?', proposalId))
-          : null,
-        operationMode: 'work',
-        conversationTitle: title,
-        usage: provider.personal ? personalUsageFor(user.id) : sharedUsageForToday(),
-      });
-      res.end();
-      return { __handled: true };
-    } catch (error) {
-      const message = controller.signal.aborted
-        ? '操作方案生成超时或已停止，请重试'
-        : error?.status
-          ? error.message
-          : '暂时无法生成操作方案，请稍后重试';
-      if (started) {
-        emit({ type: 'error', error: message });
+        await attachmentService.removeFiles(prunedFiles);
+        emit({
+          type: 'done',
+          answer,
+          messageId: assistantMessageId,
+          userMessageId,
+          attachments: storedFiles.map(({ id, originalName, mime, size }) => ({
+            id,
+            original_name: originalName,
+            mime,
+            size,
+          })),
+          proposal: proposalId
+            ? publicProposal(get('SELECT * FROM assistant_work_proposals WHERE id=?', proposalId))
+            : null,
+          operationMode: 'work',
+          conversationTitle: title,
+          usage: provider.personal ? personalUsageFor(user.id) : sharedUsageForToday(),
+        });
         res.end();
         return { __handled: true };
+      } catch (error) {
+        const message = controller.signal.aborted
+          ? '操作方案生成超时或已停止，请重试'
+          : error?.status
+            ? error.message
+            : '暂时无法生成操作方案，请稍后重试';
+        if (started) {
+          emit({ type: 'error', error: message });
+          res.end();
+          return { __handled: true };
+        }
+        if (error?.status) throw error;
+        fail(502, message);
+      } finally {
+        clearTimeout(timeout);
+        res.off('close', abortForDisconnect);
+        if (browserProvider) controller.abort();
+        releaseSharedBudget(reservation);
+        releaseInflight(user.id);
       }
-      if (error?.status) throw error;
-      fail(502, message);
     } finally {
-      clearTimeout(timeout);
-      res.off('close', abortForDisconnect);
-      if (browserProvider) controller.abort();
-      releaseSharedBudget(reservation);
-      releaseInflight(user.id);
+      await attachmentService.removeIncomingUploads(uploaded);
     }
   }
   return { route, decorateMessages };

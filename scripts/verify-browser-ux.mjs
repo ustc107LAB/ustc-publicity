@@ -34,6 +34,9 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
                       deadline: new Date(Date.now() + 5 * 86400000).toISOString(),
                       slots: [{ name: '撰稿', capacity: 1, hours: 2 }],
                       checklist: [],
+                      ...(JSON.stringify(payload.messages.at(-1).content).includes('附上海报')
+                        ? { attachmentRefs: ['upload:0'] }
+                        : {}),
                     },
                   }),
                 },
@@ -622,9 +625,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page
       .locator('[data-action="assistant-mode"][data-mode="work"][aria-pressed="true"]')
       .waitFor();
-    assert.ok(
-      (await page.locator('.assistant-page-form').textContent()).includes('附件请在任务页面提交'),
-    );
+    assert.ok((await page.locator('.assistant-page-form').textContent()).includes('添加附件'));
     assert.equal(
       (await page.locator('.assistant-history-list').textContent()).includes(
         '请写一个简单的校园故事',
@@ -658,14 +659,27 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('.assistant-work-proposal [data-action="assistant-work-reject"]').click();
     await page.locator('.assistant-work-proposal').last().getByText('已取消').waitFor();
     assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, beforeWork);
-    await page.locator('#assistant-question').fill('请发布一个浏览器测试任务');
+    await page.locator('#assistant-question').fill('请发布一个浏览器测试任务并附上海报');
+    const workPoster = createCanvas(2, 2);
+    await page.locator('.assistant-page-form [name="attachments"]').setInputFiles([
+      {
+        name: 'work-poster.png',
+        mimeType: 'image/png',
+        buffer: workPoster.toBuffer('image/png'),
+      },
+    ]);
+    assert.ok(
+      (await page.locator('.assistant-selected-files').textContent()).includes('work-poster.png'),
+    );
     await page.locator('.assistant-form [type="submit"]').click();
+    await page.locator('.assistant-work-proposal').last().getByText('work-poster.png').waitFor();
     await page
       .locator('.assistant-work-proposal [data-action="assistant-work-confirm"]')
       .last()
       .click();
     await page.locator('.assistant-work-proposal').last().getByText('已执行').waitFor();
     assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, beforeWork + 1);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM task_attachments').get().n, 1);
     assert.equal(
       await page.locator('[data-action="assistant-mode"][data-mode="chat"]').isDisabled(),
       true,

@@ -262,6 +262,7 @@ export function createAssistantRoutes({
     run,
     conversations,
     attachmentService,
+    uploadDir,
     providerFor,
     browserFor,
     browserBase,
