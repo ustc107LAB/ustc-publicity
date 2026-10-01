@@ -350,6 +350,11 @@ export function createAssistantRoutes({
 
     if (path !== '/api/assistant/chat' || method !== 'POST') return;
     const { input, uploaded } = await readChatInput(req);
+    const finishStream = async () => {
+      // Finish removing rejected temporary files before clients observe EOF.
+      await attachmentService.removeIncomingUploads(uploaded);
+      res.end();
+    };
     try {
       const question = str(
         input.question || (uploaded.length ? '请概述我上传的附件。' : ''),
@@ -659,7 +664,7 @@ export function createAssistantRoutes({
           if (streamStarted) {
             if (!clientDisconnected) {
               writeAssistantEvent(res, { type: 'error', error: message });
-              res.end();
+              await finishStream();
             }
             return { __handled: true };
           }
@@ -815,7 +820,7 @@ export function createAssistantRoutes({
               type: 'error',
               error: '回答已生成，但对话保存失败，请重试',
             });
-            res.end();
+            await finishStream();
             return { __handled: true };
           }
           throw error;
@@ -843,7 +848,7 @@ export function createAssistantRoutes({
         };
         if (streaming) {
           writeAssistantEvent(res, { type: 'done', ...result });
-          res.end();
+          await finishStream();
           return { __handled: true };
         }
         return result;

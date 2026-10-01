@@ -7,3 +7,10 @@ project.private.config.json
 
 node_modules/
 .test-restore-*/
+.sites-runtime/
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+dist/
+sites-migration-*/

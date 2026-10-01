@@ -3,7 +3,7 @@ name: Source checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, sites]
 
 jobs:
   verify:
@@ -32,7 +32,14 @@ jobs:
       - run: npm run format:check
       - run: npm run check:source
       - run: npm test
+      - run: npm run build
+      - run: npm run test:sites-schema
+      - run: npm run test:sites
+      - run: npm run test:sites-migration
       - run: npx playwright install --with-deps chromium
+      - run: npm run test:sites-browser
+        env:
+          UX_BROWSER_CHANNEL: chromium
       - run: npm run test:browser
         env:
           UX_BROWSER_CHANNEL: chromium

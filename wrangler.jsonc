@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ustc-publicity-sites",
+  "main": "dist/server/index.js",
+  "compatibility_date": "2026-09-30",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "dist/client", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "publicity-sites-local",
+      "database_id": "local-publicity-sites",
+      "migrations_dir": "drizzle",
+    },
+  ],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "publicity-sites-local" }],
+  "vars": {
+    "LLM_BASE_URL": "https://api.llm.ustc.edu.cn/v1",
+    "LLM_MODEL": "deepseek-flash",
+    "ASSISTANT_ALLOWED_HOSTS": "api.llm.ustc.edu.cn",
+  },
+}

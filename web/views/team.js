@@ -21,7 +21,8 @@ export function beijingMonthRange(value = new Date()) {
 
 function operationsCard(operations) {
   if (!operations) return '';
-  const size = (value) => `${(Number(value || 0) / 1024 / 1024).toFixed(1)} MiB`;
+  const size = (value) =>
+    value === null ? '暂不可用' : `${(Number(value || 0) / 1024 / 1024).toFixed(1)} MiB`;
   const waiting = (time) => {
     if (!time) return '';
     const hours = Math.max(0, Math.floor((Date.now() - Date.parse(time)) / 3600000));
@@ -153,7 +154,11 @@ function renderTeam() {
     from +
     '" required></label><label>结束日期<input type="date" name="to" value="' +
     to +
-    '" required></label></div><div class="form-error" role="alert"></div><button class="primary" type="submit">下载 Excel</button></form></section><section class="card backup-card"><div class="row wrap"><div><h2>数据备份与恢复</h2><p class="muted">完整备份包含 SQLite 工作数据、账号资料和所有已上传附件。下载后请保存到部门受控位置。</p></div><span class="badge">ZIP 完整备份</span></div><div class="actions"><button class="primary" data-action="backup">下载完整备份</button></div><p class="small">恢复前必须停止服务；使用包内的恢复说明或 <code>node scripts/restore-backup.mjs</code> 校验并恢复。恢复脚本会先创建本机回滚副本。</p></section><p class="muted section-title">实际投入采用已验收成果的最后一版累计填报，不把修改版本重复累加。工时仅供分工参考。</p>';
+    '" required></label></div><div class="form-error" role="alert"></div><button class="primary" type="submit">下载 Excel</button></form></section><section class="card backup-card"><div class="row wrap"><div><h2>数据备份与恢复</h2><p class="muted">完整备份包含工作数据、账号资料和所有已上传附件。下载后请保存到部门受控位置。</p></div><span class="badge">ZIP 完整备份</span></div><div class="actions"><button class="primary" data-action="backup">下载完整备份</button></div><p class="small">' +
+    (S.config.hosting === 'sites'
+      ? '请由网站管理员将备份导入一个新网站，核对记录后再切换部门访问地址。'
+      : '恢复前必须停止服务；使用包内的恢复说明或 <code>node scripts/restore-backup.mjs</code> 校验并恢复。恢复脚本会先创建本机回滚副本。') +
+    '</p></section><p class="muted section-title">实际投入采用已验收成果的最后一版累计填报，不把修改版本重复累加。工时仅供分工参考。</p>';
   $('#main')
     .querySelector?.('.export-card')
     ?.insertAdjacentHTML(

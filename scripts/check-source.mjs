@@ -10,6 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const webRoot = join(root, 'web');
 const webAssets = new Set(Object.values(assets));
 const codeFiles = [];
+await import('./sites-prepare.mjs');
 
 function filesUnder(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -18,7 +19,7 @@ function filesUnder(directory) {
   });
 }
 
-for (const folder of ['server', 'web', 'scripts', 'test'])
+for (const folder of ['server', 'web', 'scripts', 'test', 'sites', '.sites-runtime/source'])
   for (const file of filesUnder(join(root, folder)))
     if (/\.(?:mjs|js)$/.test(file)) codeFiles.push(file);
 
@@ -27,8 +28,12 @@ for (const file of codeFiles) {
   const syntax = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
   assert.equal(syntax.status, 0, `${name}: ${syntax.stderr || syntax.stdout}`);
   const source = readFileSync(file, 'utf8');
+  // Override imports are relative to their generated location. The generated
+  // modules below undergo the same syntax and local-import checks.
+  if (name.replaceAll('\\', '/').startsWith('sites/overrides/')) continue;
   const imports = /\b(?:from\s*|import\s*\(\s*|import\s*)(['"])(\.{1,2}\/[^'"]+)\1/g;
   for (const match of source.matchAll(imports)) {
+    if (match[2].includes('${')) continue;
     const imported = resolve(dirname(file), match[2]);
     assert.ok(existsSync(imported), `${name}: missing local import ${match[2]}`);
     if (file.startsWith(webRoot + sep)) {

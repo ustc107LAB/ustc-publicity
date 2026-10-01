@@ -1,9 +1,11 @@
 import { preserveExpiredSession } from './drafts.js';
 import { S } from './state.js';
 import { renderAuth } from './views/auth.js';
+import { prepareSitesPreviews } from './sites-previews.js';
 export async function api(path, method = 'GET', data, options = {}) {
   const { signal, onUploadProgress, idempotencyKey } = options;
   const formData = typeof FormData !== 'undefined' && data instanceof FormData;
+  if (S.config.hosting === 'sites' && formData) await prepareSitesPreviews(path, data, signal);
   if (formData && typeof XMLHttpRequest !== 'undefined' && onUploadProgress)
     return xhrApi(path, method, data, options);
   const r = await fetch(path, {
@@ -74,6 +76,7 @@ function xhrApi(path, method, data, { signal, onUploadProgress, idempotencyKey }
 
 export async function apiStream(path, data, onEvent, { signal } = {}) {
   const formData = typeof FormData !== 'undefined' && data instanceof FormData;
+  if (S.config.hosting === 'sites' && formData) await prepareSitesPreviews(path, data, signal);
   const response = await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
