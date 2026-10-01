@@ -2,7 +2,7 @@
 
 此分支将现有协作台适配到 **Sites 托管**。发布后由 Sites 提供网站运行环境、D1 数据库、R2 附件存储及 HTTPS 访问地址，日常使用无需自行维护阿里云服务器。
 
-**当前仓库交付的是源码；推送 GitHub 不等于创建或发布 Sites 网站。** `.openai/hosting.json` 尚未填写站点身份，需通过 Sites 注册并发布后才会出现在“我的站点”。原 Node 部署说明保存在 [docs/node-version.md](docs/node-version.md)。
+正式 Sites 地址：[宣传部协作台](https://ustc-publicity-workspace.hlqa0412930855.chatgpt.site)。`.openai/hosting.json` 已保存实际站点身份。站点访问范围由 Sites 控制，业务数据仍须账号登录与权限检查；历史数据恢复和成员访问范围以实际运行状态为准。GitHub 保存源码，数据库、附件和运行密钥不进入仓库。原 Node 部署说明保存在 [docs/node-version.md](docs/node-version.md)。
 
 ## 保留的功能
 
