@@ -41,6 +41,17 @@ test('browser entry initializes and navigates all views through the real HTTP AP
     llmFetch: async (url, options) => {
       const payload = JSON.parse(options.body);
       const question = payload.messages?.at(-1)?.content || '';
+      if (payload.messages?.[0]?.content?.includes('当前处于 work 模式'))
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: { content: JSON.stringify({ kind: 'ask', message: 'Work 对话已保存。' }) },
+              },
+            ],
+          }),
+          { headers: { 'Content-Type': 'application/json' } },
+        );
       if (payload.tools && question.includes('认领'))
         return new Response(
           JSON.stringify({
@@ -162,6 +173,21 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.match(nodes.get('#dialog').innerHTML, /class="pet"/);
   assert.match(nodes.get('#dialog').innerHTML, /data-action="assistant-open"/);
   const assistantButton = { dataset: { action: 'assistant-open' }, disabled: false };
+  const enabledFetch = globalThis.fetch;
+  let disabledAssistantRequests = 0;
+  globalThis.fetch = (url, options) => {
+    if (String(url).startsWith('/api/assistant/')) disabledAssistantRequests += 1;
+    return enabledFetch(url, options);
+  };
+  S.config.assistantEnabled = false;
+  location.hash = '#assistant';
+  await navigate();
+  assert.equal(S.view, 'all');
+  assert.equal(location.hash, '#all');
+  assert.doesNotMatch(nodes.get('#app').innerHTML, /class="assistant-workspace"/);
+  assert.equal(disabledAssistantRequests, 0);
+  S.config.assistantEnabled = true;
+  globalThis.fetch = enabledFetch;
   await listeners.get('click')[0]({ target: { closest: () => assistantButton } });
   location.hash = '#assistant';
   await navigate();
@@ -280,6 +306,23 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   assert.equal(
     (await (await fetch('/api/assistant/conversations')).json()).conversations.length,
     2,
+  );
+  const beforeModes = (await (await fetch('/api/assistant/conversations')).json()).conversations;
+  const savedChat = beforeModes.find((item) => item.messageCount > 0);
+  await handleAssistantAction('assistant-mode', { dataset: { mode: 'work' } });
+  await submitAssistantForm(assistantForm, { question: '请保留 Work 历史' });
+  const work = (await (await fetch('/api/assistant/conversations')).json()).conversations.find(
+    (item) => item.operationMode === 'work',
+  );
+  assert.ok(work.messageCount > 0);
+  await submitAssistantForm(
+    { dataset: { form: 'assistant-conversation-delete', id: work.id } },
+    {},
+  );
+  await handleAssistantAction('assistant-mode', { dataset: { mode: 'chat' } });
+  assert.ok(
+    nodes.get('#app').innerHTML.includes(`data-id="${savedChat.id}"`),
+    '删除最后一个 Work 对话后仍能从客户端选择旧 Chat 历史',
   );
   const authenticatedFetch = globalThis.fetch;
   let returnLateAnswer;

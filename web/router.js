@@ -53,6 +53,11 @@ export async function navigate() {
   routeController = controller;
   const seq = ++routeSequence;
   let route = location.hash.slice(1) || 'all';
+  if (route === 'assistant' && !S.config.assistantEnabled) {
+    route = 'all';
+    if (typeof history !== 'undefined') history.replaceState(null, '', '#' + route);
+    else location.hash = '#' + route;
+  }
   if (route === 'week' || route === 'showcase') {
     route = route === 'week' ? 'mine/month' : 'materials/showcase';
     if (typeof history !== 'undefined') history.replaceState(null, '', '#' + route);

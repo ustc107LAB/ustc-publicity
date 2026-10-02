@@ -105,6 +105,8 @@ export function parseInWorker(path, extension) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./assistant-material-worker.mjs', import.meta.url), {
       workerData: { path, extension },
+      execArgv: [],
+      resourceLimits: { maxOldGenerationSizeMb: 256 },
     });
     const timeout = setTimeout(() => {
       worker.terminate();

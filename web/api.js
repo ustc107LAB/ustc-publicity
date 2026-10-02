@@ -115,21 +115,26 @@ export async function apiStream(path, data, onEvent, { signal } = {}) {
     if (event.type === 'done') result = event;
   }
 
-  while (true) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-    let newline;
-    while ((newline = buffer.indexOf('\n')) >= 0) {
-      consume(buffer.slice(0, newline).replace(/\r$/, ''));
-      buffer = buffer.slice(newline + 1);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        consume(buffer.slice(0, newline).replace(/\r$/, ''));
+        buffer = buffer.slice(newline + 1);
+      }
+      if (done) {
+        if (buffer.trim()) consume(buffer.replace(/\r$/, ''));
+        break;
+      }
     }
-    if (done) {
-      if (buffer.trim()) consume(buffer.replace(/\r$/, ''));
-      break;
-    }
+    if (!result) throw Error('回答未完整传输，请再次尝试');
+    return result;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
-  if (!result) throw Error('回答未完整传输，请再次尝试');
-  return result;
 }
 
 function filenameFrom(contentDisposition, fallback) {

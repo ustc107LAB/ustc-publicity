@@ -447,7 +447,9 @@ export function createAssistantWorkRoutes({
       };
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), Math.min(requestTimeoutMs * 5, 600000));
-      const abortForDisconnect = () => controller.abort();
+      const abortForDisconnect = () => {
+        if (!res.writableEnded) controller.abort();
+      };
       res.once('close', abortForDisconnect);
       const requireActiveRequest = () => {
         if (controller.signal.aborted) fail(504, '操作方案生成已停止');

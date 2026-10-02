@@ -906,6 +906,91 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       }
     }
     await page.setViewportSize({ width: 1440, height: 960 });
+    // Deleting the only Work conversation must keep Chat history in client memory.
+    const modePage = await browser.newPage();
+    try {
+      await modePage.goto(base);
+      await modePage.locator('[data-account="member-b"]').click();
+      await modePage.locator('#cards').waitFor();
+      const previousConversations = await (
+        await modePage.request.get(base + '/api/assistant/conversations')
+      ).json();
+      for (const conversation of previousConversations.conversations)
+        assert.equal(
+          (
+            await modePage.request.delete(base + '/api/assistant/conversations/' + conversation.id)
+          ).status(),
+          200,
+        );
+      const chat = await (
+        await modePage.request.post(base + '/api/assistant/conversations', {
+          data: { title: '必须保留的 Chat 历史', mode: 'chat' },
+        })
+      ).json();
+      const work = await (
+        await modePage.request.post(base + '/api/assistant/conversations', {
+          data: { title: '待删除的唯一 Work 历史', mode: 'work' },
+        })
+      ).json();
+      const timestamp = new Date().toISOString();
+      for (const conversation of [chat.conversation, work.conversation])
+        app.db
+          .prepare(
+            'INSERT INTO assistant_messages (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+          )
+          .run(
+            crypto.randomUUID(),
+            conversation.id,
+            'member-b',
+            'assistant',
+            conversation.title + '的已保存正文',
+            '[]',
+            '[]',
+            'general',
+            timestamp,
+          );
+      app.db
+        .prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?')
+        .run(new Date(Date.now() + 1000).toISOString(), work.conversation.id);
+      await modePage.locator('[data-action="assistant-open"]').click();
+      await modePage
+        .locator('[data-action="assistant-mode"][data-mode="work"][aria-pressed="true"]')
+        .waitFor();
+      await modePage
+        .locator(`[data-action="assistant-delete-conversation"][data-id="${work.conversation.id}"]`)
+        .click();
+      await modePage
+        .locator('#dialog [data-form="assistant-conversation-delete"] [type="submit"]')
+        .click();
+      await modePage.locator('#dialog').waitFor({ state: 'hidden' });
+      await modePage.locator('[data-action="assistant-mode"][data-mode="chat"]').click();
+      const savedChat = modePage.locator(
+        `[data-action="assistant-select-conversation"][data-id="${chat.conversation.id}"]`,
+      );
+      await savedChat.waitFor();
+      await savedChat.click();
+      await modePage
+        .locator('.assistant-message-assistant')
+        .getByText('必须保留的 Chat 历史的已保存正文')
+        .waitFor();
+      const assistantRequests = [];
+      modePage.on('request', (request) => {
+        if (new URL(request.url()).pathname.startsWith('/api/assistant/'))
+          assistantRequests.push(request.url());
+      });
+      await modePage.evaluate(async () => {
+        const { S } = await import('/state.js');
+        S.config.assistantEnabled = false;
+        const { navigate } = await import('/router.js');
+        await navigate();
+      });
+      assert.equal(new URL(modePage.url()).hash, '#all');
+      assert.equal(await modePage.locator('.assistant-workspace').count(), 0);
+      assert.equal(await modePage.locator('[data-action="assistant-open"]').count(), 0);
+      assert.deepEqual(assistantRequests, []);
+    } finally {
+      await modePage.close();
+    }
     await page.locator('[data-action="assistant-back"]').click();
     await page.locator('[data-action="nav"][data-view="all"]').first().click();
     await page.locator('#search').fill('不存在的任务 visual-empty');
@@ -955,6 +1040,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'assistant-work-mobile-confirm-cancel-and-once-only-execution',
             'assistant-work-news-draft-downloads',
             'assistant-work-docx-image-revision',
+            'assistant-delete-last-work-keeps-chat-history',
+            'assistant-disabled-route-redirects-without-api-calls',
           ],
         },
         null,

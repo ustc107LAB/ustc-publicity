@@ -299,7 +299,10 @@ async function ensureConversation(preferredMode) {
   if (epoch !== assistantEpoch) return;
   activeConversation = result.conversation;
   messages = [];
-  conversations = [{ ...result.conversation, messageCount: 0 }];
+  conversations = [
+    { ...result.conversation, messageCount: 0 },
+    ...conversations.filter((item) => item.id !== result.conversation.id),
+  ];
 }
 
 export async function openAssistantWorkspace() {
