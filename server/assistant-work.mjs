@@ -6,7 +6,12 @@ import { body, isMultipart, multipart } from './http-body.mjs';
 import { MAX_ATTACHMENT_BYTES, MAX_MULTIPART_UPLOAD_BYTES } from './attachments.mjs';
 import { MAX_STORED_MESSAGES } from './assistant-conversations.mjs';
 import { exportWorkDocument } from './assistant-document-export.mjs';
-import { retrieveIndexedMaterials } from './assistant-material-index.mjs';
+import { writingCatalog, writingMaterials } from './assistant-writing-materials.mjs';
+import {
+  workModelOptions,
+  writingInstructions,
+  prepareWritingMetadata,
+} from './assistant-writing.mjs';
 import {
   chatDocumentImages,
   chatMessageContent,
@@ -31,7 +36,8 @@ import {
 } from './assistant-work-plans.mjs';
 
 const UUID = /^[a-f0-9-]{36}$/i;
-const WRITING_REQUEST = /新闻稿|推文|公众号|报道|文稿|撰文|写作|稿件|文章/;
+const WRITING_REQUEST =
+  /新闻稿|推文|公众号|报道|文稿|撰文|写作|稿件|文章|排版|字号|字体|行距|缩进|页边距|\b(?:docx|word|pdf)\b/i;
 const TASK_CONTEXT_REQUEST = /任务|岗位|成果|认领|审核/;
 const PROPOSAL_MINUTES = 15;
 const ACTION_LABELS = {
@@ -374,18 +380,9 @@ export function createAssistantWorkRoutes({
         preferences.shareLiveData && needsTaskContext
           ? workPlanningContext(database, user, input.context || {})
           : '本轮没有发送实时任务数据；没有足够信息时只能写文稿或询问用户，不能猜测任务目标。';
-      const formatGuides =
-        preferences.shareMaterials && writingRequest
-          ? retrieveIndexedMaterials({ all }, `${question} 新闻稿 推文 格式 规范`, 6).map(
-              (material) => ({
-                title: material.title,
-                description: material.description.slice(0, 1200),
-                excerpts: material.excerpts
-                  .slice(0, 3)
-                  .map((excerpt) => excerpt.content.slice(0, 1200)),
-              }),
-            )
-          : [];
+      let catalog = preferences.shareMaterials ? writingCatalog(database) : [];
+      let formatGuides = [];
+      let materialSelection;
       const history = preferences.shareHistory
         ? conversationContext(user.id, conversation.id, true).history.slice(-6)
         : [];
@@ -395,7 +392,10 @@ export function createAssistantWorkRoutes({
       let messages;
       rateLimit(user.id);
       acquireInflight(user.id);
-      let reservation = 0;
+      const modelUsage = { prompt: 0, completion: 0 };
+      let modelCalls = 0;
+      let reasoningReported = false;
+      const modelStartedAt = Date.now();
       let started = false;
       const emit = (event) => {
         if (!started) {
@@ -409,7 +409,7 @@ export function createAssistantWorkRoutes({
         if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event) + '\n');
       };
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+      const timeout = setTimeout(() => controller.abort(), Math.min(requestTimeoutMs * 5, 600000));
       const abortForDisconnect = () => controller.abort();
       res.once('close', abortForDisconnect);
       const requireActiveRequest = () => {
@@ -444,71 +444,163 @@ export function createAssistantWorkRoutes({
           })),
           ...savedOptions,
         ];
-        messages = [
+        const buildMessages = (review = false, draft = null) => [
           {
             role: 'system',
-            content: workInstructions(
-              context,
-              attachmentOptions,
-              formatGuides,
-              documentImageOptions,
-            ),
+            content:
+              workInstructions(context, attachmentOptions, formatGuides, documentImageOptions) +
+              '\n' +
+              writingInstructions(catalog, formatGuides, review),
           },
           ...history,
+          ...(draft ? [{ role: 'assistant', content: JSON.stringify(draft) }] : []),
           {
             role: 'user',
             content: chatMessageContent(question, preparedAttachments, preferences.visionEnabled),
           },
         ];
-        if (!provider.personal) reservation = reserveSharedBudget(messages, 3200, false);
-        emit({ type: 'status', message: '正在核对资料与权限，整理文稿或待确认操作…' });
-        const payload = {
-          model: provider.model,
-          messages,
-          temperature: 0,
-          max_tokens: 3200,
-          stream: false,
+        const requestPlan = async (review = false, draft = null) => {
+          requireActiveRequest();
+          messages = buildMessages(review, draft);
+          const options = workModelOptions(provider.model, preferences, writingRequest || review);
+          const roundReservation = provider.personal
+            ? null
+            : reserveSharedBudget(messages, options.max_tokens ?? null, false);
+          const roundTimeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+          try {
+            const payload = {
+              model: provider.model,
+              messages,
+              ...options,
+            };
+            const response = browserProvider
+              ? await browserRelay.request({
+                  userId: user.id,
+                  payload,
+                  images: preferences.visionEnabled ? documentImages : [],
+                  signal: controller.signal,
+                  emit,
+                })
+              : await fetchImpl(provider.endpoint, {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${provider.apiKey}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify(
+                    await providerPayloadWithImages(payload, uploaded, documentImages),
+                  ),
+                  signal: controller.signal,
+                });
+            if (!response.ok) fail(502, `模型服务返回错误（${response.status}）`);
+            let providerResult;
+            try {
+              providerResult = await response.json();
+            } catch {
+              fail(502, '模型服务返回内容无法识别');
+            }
+            const content = providerResult?.choices?.[0]?.message?.content;
+            const raw = typeof content === 'string' ? content.trim() : '';
+            const reported = usageFrom(providerResult) || estimatedTokens(messages, raw);
+            modelUsage.prompt += reported.prompt;
+            modelUsage.completion += reported.completion;
+            modelCalls++;
+            if (get('SELECT id FROM users WHERE id=?', user.id))
+              run(
+                'INSERT INTO assistant_usage (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                id(),
+                user.id,
+                get(
+                  'SELECT id FROM assistant_conversations WHERE id=? AND user_id=?',
+                  conversation.id,
+                  user.id,
+                )?.id || null,
+                provider.model,
+                reported.prompt,
+                reported.completion,
+                reported.prompt + reported.completion,
+                'completed',
+                provider.source,
+                now(),
+              );
+            reasoningReported ||= Boolean(providerResult?.choices?.[0]?.message?.reasoning_content);
+            requireActiveRequest();
+            if (providerResult?.choices?.[0]?.finish_reason === 'length')
+              fail(
+                502,
+                '模型输出达到长度上限，文稿未完整生成；请选择不限长度或调整模型输出限制后重试',
+              );
+            return parseWorkPlan(completionText(providerResult));
+          } finally {
+            clearTimeout(roundTimeout);
+            if (roundReservation) releaseSharedBudget(roundReservation);
+          }
         };
-        const response = browserProvider
-          ? await browserRelay.request({
-              userId: user.id,
-              payload,
-              images: preferences.visionEnabled ? documentImages : [],
-              signal: controller.signal,
-              emit,
-            })
-          : await fetchImpl(provider.endpoint, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${provider.apiKey}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify(
-                await providerPayloadWithImages(payload, uploaded, documentImages),
-              ),
-              signal: controller.signal,
-            });
-        if (!response.ok) fail(502, `模型服务返回错误（${response.status}）`);
-        let providerResult;
-        try {
-          providerResult = await response.json();
-        } catch {
-          fail(502, '模型服务返回内容无法识别');
+        let materialReads = 0;
+        const readSelectedMaterials = async (ids) => {
+          if (!Array.isArray(ids) || ids.length > 8 || ids.some((id) => typeof id !== 'string'))
+            fail(502, '模型选择的工作资料编号无效');
+          if (!preferences.shareMaterials) fail(403, '请先在模型设置中允许读取工作资料');
+          catalog = writingCatalog(database);
+          if (ids.some((id) => !catalog.some((item) => item.id === id)))
+            fail(502, '模型引用了不在当前工作资料目录中的资料');
+          if (++materialReads > 3)
+            fail(502, '模型反复读取资料，未能确定格式要求，请补充资料名称后重试');
+          emit({ type: 'status', message: '正在实时读取工作资料中的写作与格式要求…' });
+          materialSelection = await writingMaterials(
+            database,
+            uploadDir,
+            [...new Set([...formatGuides.map((item) => item.id), ...ids])],
+            controller.signal,
+          );
+          formatGuides = materialSelection.guides;
+          requireActiveRequest();
+        };
+        emit({ type: 'status', message: '正在核对资料与权限，整理文稿或待确认操作…' });
+        let plan = await requestPlan();
+        while (plan.kind === 'materials') {
+          await readSelectedMaterials(plan.materialIds);
+          plan = await requestPlan();
         }
-        const raw = completionText(providerResult);
-        if (controller.signal.aborted) fail(504, '操作方案生成已停止');
-        const plan = parseWorkPlan(raw);
+        if (plan.kind === 'document') {
+          if (preferences.shareMaterials) {
+            catalog = writingCatalog(database);
+            if (plan.data.formatSources?.length) {
+              if (!Array.isArray(plan.data.formatSources)) fail(502, '模型选择的工作资料编号无效');
+              const missing = plan.data.formatSources.filter(
+                (id) => !formatGuides.some((guide) => guide.id === id),
+              );
+              if (missing.length) await readSelectedMaterials(missing);
+              else materialSelection?.assertCurrent();
+            }
+          }
+          const draft = plan;
+          emit({ type: 'status', message: '正在复核原始事实、文稿内容与资料中的排版要求…' });
+          plan = await requestPlan(true, draft);
+          while (plan.kind === 'materials') {
+            await readSelectedMaterials(plan.materialIds);
+            plan = await requestPlan(true, draft);
+          }
+          if (!['document', 'ask'].includes(plan.kind))
+            fail(502, '文稿复核未返回完整文稿，已停止导出');
+        }
         if (plan.kind === 'proposal' && !preferences.shareLiveData)
           fail(409, '任务操作需要在模型设置中允许发送当前账号可见的实时任务数据');
         const proposal =
           plan.kind === 'proposal'
             ? prepareWorkProposal(database, user, plan, attachmentOptions)
             : null;
+        const writingMetadata =
+          plan.kind === 'document' ? prepareWritingMetadata(plan.data, formatGuides) : null;
         const document =
           plan.kind === 'document'
-            ? prepareWorkDocument(plan, [...attachmentOptions, ...documentImageOptions])
+            ? {
+                ...prepareWorkDocument(plan, [...attachmentOptions, ...documentImageOptions]),
+                layout: writingMetadata.layout,
+              }
             : null;
         const snapshot = proposal ? workSnapshot(database, user, proposal) : null;
+        if (document) materialSelection?.assertCurrent();
         const generatedExports = document
           ? await exportWorkDocument(
               document,
@@ -534,7 +626,12 @@ export function createAssistantWorkRoutes({
                 ...document.images.map(
                   (image) => `配图：${image.name}${image.caption ? `（${image.caption}）` : ''}`,
                 ),
-                '已生成 Word 和 PDF 草稿，请核对事实、图片说明和格式后使用。',
+                writingMetadata.formatSources.length
+                  ? `格式依据：${writingMetadata.formatSources.map((source) => source.title).join('；')}（本轮实时读取）。`
+                  : '采用通用版式：本轮未采用工作资料中的专用格式要求。',
+                ...writingMetadata.reviewNotes.map((note) => `复核提醒：${note}`),
+                ...(generatedExports.warnings || []).map((note) => `导出提醒：${note}`),
+                '已完成文稿复核并生成 Word 和 PDF 草稿，请确认待核实事实后使用。',
               ]
                 .filter(Boolean)
                 .join('\n\n')
@@ -544,7 +641,6 @@ export function createAssistantWorkRoutes({
         const assistantMessageId = id();
         const proposalId = proposal ? id() : null;
         const title = conversation.title === '新对话' ? question.slice(0, 40) : conversation.title;
-        const usage = usageFrom(providerResult) || estimatedTokens(messages, raw);
         let prunedFiles = [];
         let generatedFiles = [];
         let storedFiles;
@@ -559,6 +655,7 @@ export function createAssistantWorkRoutes({
           storedFiles = await attachmentService.withUploadedAttachments(uploaded, user, (files) => {
             transaction(db, () => {
               requireActiveRequest();
+              if (document) materialSelection?.assertCurrent();
               for (const [messageId, role, content] of [
                 [userMessageId, 'user', question],
                 [assistantMessageId, 'assistant', answer],
@@ -623,21 +720,6 @@ export function createAssistantWorkRoutes({
                   createdAt,
                 );
               run(
-                `INSERT INTO assistant_usage
-           (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?)`,
-                id(),
-                user.id,
-                conversation.id,
-                provider.model,
-                usage.prompt,
-                usage.completion,
-                usage.prompt + usage.completion,
-                'completed',
-                provider.source,
-                createdAt,
-              );
-              run(
                 "UPDATE assistant_conversations SET title=?,operation_mode='work',updated_at=? WHERE id=? AND user_id=?",
                 title,
                 createdAt,
@@ -693,6 +775,22 @@ export function createAssistantWorkRoutes({
             ? publicProposal(get('SELECT * FROM assistant_work_proposals WHERE id=?', proposalId))
             : null,
           operationMode: 'work',
+          ...(document
+            ? {
+                writingReview: {
+                  sources: writingMetadata.formatSources.map(({ id, title, updatedAt }) => ({
+                    id,
+                    title,
+                    updatedAt,
+                  })),
+                  notes: [...writingMetadata.reviewNotes, ...(generatedExports.warnings || [])],
+                  modelCalls,
+                  elapsedMs: Date.now() - modelStartedAt,
+                  reasoningReported,
+                  totalTokens: modelUsage.prompt + modelUsage.completion,
+                },
+              }
+            : {}),
           conversationTitle: title,
           usage: provider.personal ? personalUsageFor(user.id) : sharedUsageForToday(),
         });
@@ -717,7 +815,6 @@ export function createAssistantWorkRoutes({
         clearTimeout(timeout);
         res.off('close', abortForDisconnect);
         if (browserProvider) controller.abort();
-        releaseSharedBudget(reservation);
         releaseInflight(user.id);
       }
     } finally {

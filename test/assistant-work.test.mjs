@@ -19,6 +19,7 @@ import { createStatements } from '../server/store.mjs';
 async function fixture(t) {
   let answer = { kind: 'ask', message: '请说明要做什么。' };
   let lastPayload;
+  const payloads = [];
   const uploadRoot = mkdtempSync(join(tmpdir(), 'publicity-work-test-'));
   const app = createApp({
     demo: true,
@@ -27,8 +28,14 @@ async function fixture(t) {
     llmApiKey: 'test-key',
     llmFetch: async (_url, options) => {
       lastPayload = JSON.parse(options.body);
+      payloads.push(lastPayload);
+      const currentAnswer = typeof answer === 'function' ? await answer(lastPayload) : answer;
       return new Response(
-        JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }),
+        JSON.stringify(
+          currentAnswer.choices
+            ? currentAnswer
+            : { choices: [{ message: { content: JSON.stringify(currentAnswer) } }] },
+        ),
         {
           headers: { 'Content-Type': 'application/json' },
         },
@@ -106,6 +113,7 @@ async function fixture(t) {
     plan,
     conversation,
     lastPayload: () => lastPayload,
+    payloads: () => payloads,
   };
 }
 
@@ -132,6 +140,246 @@ function workRequest(data = {}) {
   req.headers = { 'content-type': 'application/json' };
   return req;
 }
+
+test('Work 自行选择并实时读取格式附件，复核后应用版式，索引旧文本不影响结果且多轮用量都计入', async (t) => {
+  const f = await fixture(t);
+  const minister = await f.login('minister');
+  const author = await f.login('member-b');
+  const source = (
+    await exportWorkDocument({
+      kind: 'news',
+      title: '文稿格式说明',
+      lead: '新闻稿格式规则。',
+      sections: [
+        {
+          heading: '正文',
+          paragraphs: ['正文使用黑体，小四12磅，固定行距24磅，首行缩进2字符；标题18磅居中加粗。'],
+        },
+      ],
+    })
+  )[0];
+  const created = await f.request('/api/materials', minister, 'POST', {
+    category: 'requirement',
+    title: '新闻稿格式要求',
+    description: '请按附件中的规范排版。',
+    link: '',
+    attachments: [source],
+  });
+  assert.equal(created.status, 200);
+  const materialId = created.body.id;
+  f.app.db
+    .prepare(
+      "UPDATE assistant_material_chunks SET content='过时索引版本：字号100磅' WHERE material_id=?",
+    )
+    .run(materialId);
+  const conversationId = await f.conversation(author);
+  let rounds = 0;
+  const result = await f.plan(
+    author,
+    conversationId,
+    (payload) => {
+      rounds++;
+      const system = payload.messages[0].content;
+      let plan;
+      if (rounds === 1) {
+        assert.match(system, /新闻稿格式要求/);
+        plan = { kind: 'materials', materialIds: [materialId] };
+      } else {
+        assert.match(system, /固定行距24磅/);
+        assert.ok(!system.includes('过时索引版本'));
+        if (rounds === 3) assert.match(system, /当前是文稿复核阶段/);
+        plan = {
+          kind: 'document',
+          data: {
+            documentType: 'news',
+            title: rounds === 3 ? '复核后的新闻稿' : '初稿',
+            lead: '活动时间[待核实]。',
+            sections: [{ heading: '', paragraphs: ['同学们进行了交流。'] }],
+            images: [],
+            formatSources: [materialId],
+            layout: {
+              styles: {
+                title: { font: '黑体', sizePt: 18, bold: true, align: 'center' },
+                body: {
+                  font: '黑体',
+                  sizePt: rounds === 3 ? 12 : 14,
+                  lineSpacing: { mode: 'exact', value: 24 },
+                  firstLineChars: 2,
+                },
+              },
+            },
+            reviewNotes: rounds === 3 ? ['请确认活动时间。'] : [],
+          },
+        };
+      }
+      return {
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify(plan),
+              reasoning_content: 'internal-test-reasoning',
+            },
+          },
+        ],
+        usage: { prompt_tokens: 7, completion_tokens: 11, total_tokens: 18 },
+      };
+    },
+    { question: '请按工作资料的要求写一篇新闻稿' },
+  );
+  assert.ok(result.done, result.error?.error);
+  assert.equal(rounds, 3);
+  assert.equal(result.done.writingReview.sources[0].id, materialId);
+  assert.equal(result.done.writingReview.reasoningReported, true);
+  assert.match(result.done.answer, /复核后的新闻稿/);
+  assert.match(result.done.answer, /格式依据：新闻稿格式要求/);
+  assert.ok(!result.done.answer.includes('internal-test-reasoning'));
+  const word = result.done.assistantAttachments.find((file) =>
+    file.mime.includes('wordprocessingml'),
+  );
+  const bytes = await fetch(f.base + '/api/attachments/' + word.id, {
+    headers: { Cookie: author },
+  }).then((res) => res.arrayBuffer());
+  const styles = Buffer.from(unzipSync(Buffer.from(bytes))['word/styles.xml']).toString();
+  const bodyStyle = styles.match(/w:styleId="Normal"[^>]*>(.*?)<\/w:style>/s)[1];
+  assert.match(bodyStyle, /w:sz w:val="24"/);
+  assert.match(bodyStyle, /w:line="480" w:lineRule="exact"/);
+  const usage = f.app.db
+    .prepare(
+      'SELECT SUM(total_tokens) AS total,COUNT(*) AS calls FROM assistant_usage WHERE conversation_id=?',
+    )
+    .get(conversationId);
+  assert.equal(usage.total, 54);
+  assert.equal(usage.calls, 3);
+  assert.ok(f.payloads().every((p) => p.max_tokens === 16384 && p.thinking.type === 'enabled'));
+  f.app.db
+    .prepare('UPDATE work_materials SET description=?,updated_at=? WHERE id=?')
+    .run('新版补充要求：第三段应删去重复内容。', new Date().toISOString(), materialId);
+  let followupCalls = 0;
+  const followup = await f.plan(
+    author,
+    conversationId,
+    (payload) => {
+      followupCalls++;
+      assert.match(payload.messages[0].content, /新版补充要求/);
+      if (followupCalls === 1) return { kind: 'materials', materialIds: [materialId] };
+      assert.match(payload.messages[0].content, /固定行距24磅/);
+      return {
+        kind: 'document',
+        data: {
+          documentType: 'news',
+          title: '后续修改的文稿',
+          lead: '活动时间[待核实]。',
+          sections: [{ heading: '', paragraphs: ['同学们进行了交流。'] }],
+          images: [],
+          formatSources: [materialId],
+          layout: { styles: { body: { font: '黑体', sizePt: 12 } } },
+        },
+      };
+    },
+    { question: '请调整上面的第三段' },
+  );
+  assert.ok(followup.done, followup.error?.error);
+  assert.equal(followupCalls, 3);
+  assert.equal(followup.done.writingReview.sources[0].id, materialId);
+});
+
+test('Work 复核期间格式资料变更、未读取的来源和截断响应不会生成错误文稿', async (t) => {
+  const f = await fixture(t);
+  const author = await f.login('member-b');
+  const materialId = 'dfe63841-ad21-4da6-af88-d0645374a89a';
+  f.app.db
+    .prepare(
+      'INSERT INTO work_materials (id,category,title,description,link,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
+    )
+    .run(
+      materialId,
+      'requirement',
+      '新闻稿版式',
+      '正文小四字号。',
+      '',
+      'minister',
+      new Date().toISOString(),
+      new Date().toISOString(),
+    );
+  const document = {
+    kind: 'document',
+    data: {
+      documentType: 'news',
+      title: '草稿',
+      lead: '导语。',
+      sections: [{ paragraphs: ['正文。'] }],
+      images: [],
+      formatSources: [materialId],
+      layout: { styles: { body: { sizePt: 12 } } },
+    },
+  };
+  let calls = 0;
+  const changed = await f.plan(
+    author,
+    await f.conversation(author),
+    () => {
+      if (++calls === 2)
+        f.app.db
+          .prepare("UPDATE work_materials SET description='正文三号字号。',updated_at=? WHERE id=?")
+          .run(new Date(Date.now() + 1000).toISOString(), materialId);
+      return document;
+    },
+    { question: '请写一篇新闻稿' },
+  );
+  assert.match(changed.error.error, /工作资料已更新/);
+  const unverified = await f.plan(
+    author,
+    await f.conversation(author),
+    { ...document, data: { ...document.data, formatSources: ['private-attachment-id'] } },
+    { question: '请写新闻稿' },
+  );
+  assert.match(unverified.error.error, /目录/);
+  const truncated = await f.plan(
+    author,
+    await f.conversation(author),
+    () => ({
+      choices: [{ finish_reason: 'length', message: { content: JSON.stringify(document) } }],
+      usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+    }),
+    { question: '请写新闻稿' },
+  );
+  assert.match(truncated.error.error, /长度上限/);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM assistant_messages').get().n, 0);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM attachments').get().n, 0);
+});
+
+test('Work 遵守关闭资料分享的设置，复核不能转换为任务写操作', async (t) => {
+  const f = await fixture(t);
+  const author = await f.login('member-b');
+  await f.request('/api/assistant/settings', author, 'PUT', { shareMaterials: false });
+  const blocked = await f.plan(
+    author,
+    await f.conversation(author),
+    { kind: 'materials', materialIds: ['unshared'] },
+    { question: '请写新闻稿' },
+  );
+  assert.match(blocked.error.error, /允许读取工作资料/);
+  const draft = {
+    kind: 'document',
+    data: {
+      documentType: 'news',
+      title: '草稿',
+      lead: '导语。',
+      sections: [{ paragraphs: ['正文。'] }],
+      images: [],
+    },
+  };
+  let calls = 0;
+  const rejected = await f.plan(
+    author,
+    await f.conversation(author),
+    () => (++calls === 1 ? draft : { kind: 'proposal', action: 'create', data: {} }),
+    { question: '请写新闻稿' },
+  );
+  assert.match(rejected.error.error, /文稿复核未返回完整文稿/);
+  assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM assistant_work_proposals').get().n, 0);
+});
 
 test('Chat 和 Work 对话分别保留，开始聊天后不能改模式或混用接口', async (t) => {
   const f = await fixture(t);

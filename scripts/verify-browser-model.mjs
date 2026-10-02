@@ -60,7 +60,24 @@ try {
     }
     const payload = route.request().postDataJSON();
     assert.equal(payload.model, 'campus-fixture');
-    const answer = payload.stream ? '这是从本机浏览器发出的回答。' : '连接成功';
+    const writing = payload.messages?.[0]?.content?.includes('当前处于 work 模式');
+    const answer = writing
+      ? JSON.stringify({
+          kind: 'document',
+          data: {
+            documentType: 'news',
+            title: '本机直连文稿',
+            lead: '活动时间[待核实]。',
+            sections: [{ paragraphs: ['活动内容待用户确认。'] }],
+            images: [],
+            formatSources: [],
+            layout: { styles: { title: { font: 'SimHei' }, body: { font: 'SimHei' } } },
+            reviewNotes: ['请核对活动信息。'],
+          },
+        })
+      : payload.stream
+        ? '这是从本机浏览器发出的回答。'
+        : '连接成功';
     if (payload.tools) toolRequests++;
     const response = payload.tools
       ? {
@@ -197,6 +214,22 @@ try {
   assert.ok(
     (await page.locator('.assistant-provider-summary').textContent()).includes('本机校园网直连'),
   );
+  await page.locator('[data-action="assistant-new-conversation"]').click();
+  await page.locator('[data-action="assistant-mode"][data-mode="work"]').click();
+  await page
+    .locator('[data-action="assistant-mode"][data-mode="work"][aria-pressed="true"]')
+    .waitFor();
+  const beforeWriting = providerRequests;
+  await page.locator('#assistant-question').fill('请写一篇新闻稿');
+  await page.locator('.assistant-form [type="submit"]').click();
+  await page.locator('.assistant-message-assistant .assistant-message-files a').first().waitFor();
+  assert.equal(providerRequests - beforeWriting, 2);
+  assert.equal(serverRequests, 0);
+  assert.equal(
+    await page.locator('.assistant-message-assistant .assistant-message-files a').count(),
+    2,
+  );
+  assert.match(await page.locator('.assistant-message-assistant').last().textContent(), /复核提醒/);
   await page.locator('[data-action="assistant-settings"]').first().click();
   await page.locator('[data-action="assistant-remove-settings"]').click();
   await page.locator('#dialog [type="submit"]').click();
@@ -222,6 +255,7 @@ try {
           'browser-tool-round',
           'cancel-pending-provider',
           'logout-retains-account-config',
+          'browser-work-writing-review-and-downloads',
         ],
       },
       null,

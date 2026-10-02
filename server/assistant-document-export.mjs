@@ -2,10 +2,9 @@ import { PDFDocument, GlobalFonts, createCanvas, loadImage } from '@napi-rs/canv
 import { strToU8, zipSync } from 'fflate';
 import { fail } from './validation.mjs';
 import { imageDimensions } from './image-dimensions.mjs';
+import { documentLayout } from './assistant-document-layout.mjs';
+import { MAX_ATTACHMENT_BYTES } from './attachments.mjs';
 
-const A4_WIDTH = 595.28;
-const A4_HEIGHT = 841.89;
-const PAGE_MARGIN = 66;
 const MAX_IMAGE_PIXELS = 40_000_000;
 const MAX_IMAGE_EDGE = 1400;
 
@@ -80,20 +79,40 @@ function paragraph(text, style = 'Normal') {
   return `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr>${runs}</w:p>`;
 }
 
-function imageParagraph(image, index) {
-  const maxWidth = 5_400_000;
-  const desiredWidth = Math.min(maxWidth, Math.max(2_700_000, Math.round(image.width * 8000)));
-  const height = Math.min(6_000_000, Math.round((desiredWidth * image.height) / image.width));
+function imageParagraph(image, index, layout) {
+  const desiredWidth = Math.round(layout.imageWidthMm * 36000);
+  const maximumHeight =
+    Math.max(30, layout.heightMm - layout.page.topMm - layout.page.bottomMm - 50) * 36000;
+  const height = Math.min(maximumHeight, Math.round((desiredWidth * image.height) / image.width));
   const width = Math.round((height * image.width) / image.height);
-  return `<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="160" w:after="80"/></w:pPr><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/word" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${width}" cy="${height}"/><wp:docPr id="${index + 1}" name="配图 ${index + 1}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${index + 1}" name="image${index + 1}.jpeg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdImage${index + 1}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+  return `<w:p><w:pPr><w:jc w:val="center"/><w:ind w:firstLine="0" w:firstLineChars="0"/><w:spacing w:before="160" w:after="80" w:line="240" w:lineRule="auto"/>${image.caption ? '<w:keepNext/>' : ''}</w:pPr><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${width}" cy="${height}"/><wp:docPr id="${index + 1}" name="配图 ${index + 1}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${index + 1}" name="image${index + 1}.jpeg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdImage${index + 1}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${height}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
 }
 
-function style(id, name, size, font, extra = '') {
-  return `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/>${id === 'Normal' ? '' : '<w:basedOn w:val="Normal"/>'}<w:pPr>${extra}</w:pPr><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:eastAsia="${font}"/><w:sz w:val="${size}"/></w:rPr></w:style>`;
+function style(id, name, value, keepNext = false) {
+  const line =
+    value.lineSpacing.mode === 'exact'
+      ? value.lineSpacing.value * 20
+      : value.lineSpacing.value * 240;
+  const rule = value.lineSpacing.mode === 'exact' ? 'exact' : 'auto';
+  return `<w:style w:type="paragraph" w:styleId="${id}"${id === 'Normal' ? ' w:default="1"' : ''}><w:name w:val="${name}"/>${id === 'Normal' ? '' : '<w:basedOn w:val="Normal"/>'}<w:pPr><w:jc w:val="${value.align === 'justify' ? 'both' : value.align}"/><w:spacing w:before="${Math.round(value.spaceBeforePt * 20)}" w:after="${Math.round(value.spaceAfterPt * 20)}" w:line="${Math.round(line)}" w:lineRule="${rule}"/><w:ind w:firstLine="${Math.round(value.firstLineChars * value.sizePt * 20)}" w:firstLineChars="${Math.round(value.firstLineChars * 100)}"/><w:widowControl/>${keepNext ? '<w:keepNext/>' : ''}</w:pPr><w:rPr><w:rFonts w:ascii="${xml(value.font)}" w:hAnsi="${xml(value.font)}" w:eastAsia="${xml(value.font)}"/><w:sz w:val="${value.sizePt * 2}"/><w:szCs w:val="${value.sizePt * 2}"/><w:b w:val="${value.bold ? 1 : 0}"/><w:color w:val="${value.color}"/></w:rPr></w:style>`;
 }
 
 function docx(document, images) {
-  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="SimSun" w:hAnsi="SimSun" w:eastAsia="SimSun"/><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>${style('Normal', '正文', 24, 'SimSun', '<w:spacing w:line="360" w:lineRule="auto"/><w:ind w:firstLine="480"/>')}${style('Title', '标题', 40, 'Microsoft YaHei', `<w:jc w:val="center"/><w:spacing w:after="240"/><w:keepNext/>`)}${style('Subtitle', '副标题', 27, 'Microsoft YaHei', '<w:jc w:val="center"/><w:spacing w:after="220"/>')}${style('Byline', '署名', 20, 'SimSun', '<w:jc w:val="center"/><w:spacing w:after="240"/>')}${style('Lead', '导语', 25, 'SimSun', '<w:spacing w:after="160"/><w:ind w:firstLine="480"/>')}${style('Heading1', '小标题', 29, 'Microsoft YaHei', '<w:spacing w:before="280" w:after="160"/><w:keepNext/>')}${style('Caption', '图片说明', 19, 'SimSun', '<w:jc w:val="center"/><w:spacing w:after="200"/>')}</w:styles>`;
+  const layout = document.layout;
+  const roles = {
+    Normal: 'body',
+    Title: 'title',
+    Subtitle: 'subtitle',
+    Byline: 'byline',
+    Lead: 'lead',
+    Heading1: 'heading',
+    Caption: 'caption',
+  };
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${Object.entries(
+    roles,
+  )
+    .map(([id, role]) => style(id, role, layout.styles[role], ['Title', 'Heading1'].includes(id)))
+    .join('')}</w:styles>`;
   const content = [
     paragraph(document.title, 'Title'),
     paragraph(document.subtitle, 'Subtitle'),
@@ -104,14 +123,21 @@ function docx(document, images) {
       ...section.paragraphs.map((text) => paragraph(text)),
       ...images.flatMap((image, imageIndex) =>
         image.afterSection === sectionIndex
-          ? [imageParagraph(image, imageIndex), paragraph(image.caption, 'Caption')]
+          ? [
+              imageParagraph(image, imageIndex, document.layout),
+              paragraph(image.caption, 'Caption'),
+            ]
           : [],
       ),
     ]),
   ].join('');
-  const body = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${content}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`;
-  const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${images.map((_, index) => `<Relationship Id="rIdImage${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image${index + 1}.jpeg"/>`).join('')}</Relationships>`;
-  const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`;
+  const twips = (mm) => Math.round((mm * 1440) / 25.4);
+  const footerReference = layout.pageNumbers
+    ? '<w:footerReference w:type="default" r:id="rIdFooter"/>'
+    : '';
+  const body = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${content}<w:sectPr>${footerReference}<w:pgSz w:w="${twips(layout.widthMm)}" w:h="${twips(layout.heightMm)}"${layout.page.orientation === 'landscape' ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="${twips(layout.page.topMm)}" w:right="${twips(layout.page.rightMm)}" w:bottom="${twips(layout.page.bottomMm)}" w:left="${twips(layout.page.leftMm)}" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>${layout.pageNumbers ? '<Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' : ''}${images.map((_, index) => `<Relationship Id="rIdImage${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image${index + 1}.jpeg"/>`).join('')}</Relationships>`;
+  const types = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>${layout.pageNumbers ? '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>' : ''}</Types>`;
   const files = {
     '[Content_Types].xml': strToU8(types),
     '_rels/.rels': strToU8(
@@ -121,6 +147,10 @@ function docx(document, images) {
     'word/styles.xml': strToU8(styles),
     'word/_rels/document.xml.rels': strToU8(rels),
   };
+  if (layout.pageNumbers)
+    files['word/footer1.xml'] = strToU8(
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:pPr><w:jc w:val="center"/><w:ind w:firstLine="0" w:firstLineChars="0"/><w:spacing w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>第 </w:t></w:r><w:fldSimple w:instr="PAGE"/><w:r><w:t> 页</w:t></w:r></w:p></w:ftr>',
+    );
   images.forEach((image, index) => {
     files[`word/media/image${index + 1}.jpeg`] = image.bytes;
   });
@@ -143,138 +173,200 @@ function chineseFont() {
   fail(500, '服务器缺少中文字体，暂时无法生成 PDF');
 }
 
-function pdf(document, images) {
-  const family = chineseFont();
+const FONT_ALIASES = {
+  宋体: ['SimSun', '宋体'],
+  仿宋: ['FangSong', '仿宋'],
+  仿宋_GB2312: ['FangSong_GB2312', '仿宋_GB2312', 'FangSong'],
+  楷体: ['KaiTi', '楷体'],
+  黑体: ['SimHei', '黑体'],
+  微软雅黑: ['Microsoft YaHei', '微软雅黑'],
+};
+function pdf(document, images, warnings, compactFonts = false) {
+  const fallback = chineseFont();
+  const families = new Set(GlobalFonts.families.map((item) => item.family));
+  const layout = document.layout;
+  const points = (mm) => (mm * 72) / 25.4;
+  const width = points(layout.widthMm),
+    height = points(layout.heightMm);
+  const left = points(layout.page.leftMm),
+    right = width - points(layout.page.rightMm);
+  const top = points(layout.page.topMm),
+    bottom = height - points(layout.page.bottomMm);
+  const usedRoles = new Set([
+    'body',
+    'title',
+    ...(document.subtitle ? ['subtitle'] : []),
+    ...(document.byline ? ['byline'] : []),
+    ...(document.lead ? ['lead'] : []),
+    ...(document.sections.some((s) => s.heading) ? ['heading'] : []),
+    ...(images.some((i) => i.caption) ? ['caption'] : []),
+  ]);
+  const fonts = Object.fromEntries(
+    Object.entries(layout.styles).map(([role, value]) => {
+      const alternatives = FONT_ALIASES[value.font] || [value.font];
+      const font = compactFonts
+        ? fallback
+        : alternatives.find((name) => families.has(name)) || fallback;
+      if (!compactFonts && !alternatives.includes(font) && usedRoles.has(role)) {
+        const note = `PDF 服务器未安装「${value.font}」，使用「${fallback}」替代；Word 保留指定字体，PDF 字体尚不符合原要求。`;
+        if (!warnings.includes(note)) warnings.push(note);
+      }
+      return [role, font];
+    }),
+  );
   const output = new PDFDocument({
     title: document.title,
     creator: '小宣',
     compressionLevel: 9,
     encodingQuality: 82,
   });
-  let context;
-  let y;
-  let page = 0;
+  let context,
+    y,
+    page = 0;
+  const footer = () => {
+    if (!layout.pageNumbers) return;
+    context.fillStyle = '#000000';
+    context.font = `10px "${fallback}"`;
+    const text = `第 ${page} 页`;
+    context.fillText(
+      text,
+      (width - context.measureText(text).width) / 2,
+      height - Math.min(20, points(layout.page.bottomMm) / 2),
+    );
+  };
   const openPage = () => {
     if (context) {
-      context.fillStyle = '#6b7280';
-      context.font = `10px "${family}"`;
-      context.fillText(`第 ${page} 页`, A4_WIDTH - PAGE_MARGIN - 42, A4_HEIGHT - 38);
+      footer();
       output.endPage();
     }
-    context = output.beginPage(A4_WIDTH, A4_HEIGHT);
+    context = output.beginPage(width, height);
     page++;
-    y = PAGE_MARGIN;
+    y = top;
   };
-  const ensure = (height) => {
-    if (y + height > A4_HEIGHT - PAGE_MARGIN) openPage();
+  const ensure = (value) => {
+    if (y + value > bottom) openPage();
   };
-  const paragraphText = (
-    text,
-    {
-      size = 12,
-      weight = 'normal',
-      color = '#111827',
-      indent = 24,
-      after = 8,
-      align = 'left',
-    } = {},
-  ) => {
-    const font = `${weight} ${size}px "${family}"`;
-    context.font = font;
-    context.fillStyle = color;
-    const wraps =
-      text.includes('\n') || context.measureText(text).width > A4_WIDTH - 2 * PAGE_MARGIN - indent;
-    // Keep the first two lines together instead of leaving a lone line at a page end.
-    ensure(size * 1.8 * (wraps ? 2 : 1));
-    let first = true;
-    let segment = '';
-    const flush = () => {
-      if (!segment) return;
-      ensure(size * 1.8);
+  const lineHeight = (value) =>
+    value.lineSpacing.mode === 'exact'
+      ? value.lineSpacing.value
+      : value.sizePt * value.lineSpacing.value;
+  const paragraphText = (text, role) => {
+    const value = layout.styles[role];
+    const font = `${value.bold ? 'bold' : 'normal'} ${value.sizePt}px "${fonts[role]}"`;
+    const step = lineHeight(value);
+    const indent = value.firstLineChars * value.sizePt;
+    const setFont = () => {
       context.font = font;
-      context.fillStyle = color;
+      context.fillStyle = '#' + value.color;
+    };
+    setFont();
+    const wraps = text.includes('\n') || context.measureText(text).width > right - left - indent;
+    ensure(value.spaceBeforePt + step * (wraps ? 2 : 1));
+    y += value.spaceBeforePt;
+    let first = true,
+      segment = '';
+    const flush = (last = false) => {
+      if (!segment) return;
+      ensure(step);
+      setFont();
+      const available = right - left - (first ? indent : 0);
+      const measured = context.measureText(segment).width;
       const x =
-        align === 'center'
-          ? (A4_WIDTH - context.measureText(segment).width) / 2
-          : PAGE_MARGIN + (first ? indent : 0);
-      context.fillText(segment, x, y + size);
-      y += size * 1.8;
+        value.align === 'center'
+          ? left + (right - left - measured) / 2
+          : value.align === 'right'
+            ? right - measured
+            : left + (first ? indent : 0);
+      const baseline = y + value.sizePt + Math.max(0, (step - value.sizePt) / 2);
+      const characters = [...segment];
+      if (value.align === 'justify' && !last && characters.length > 1) {
+        const natural = characters.map((c) => context.measureText(c).width);
+        const gap = Math.max(
+          0,
+          (available - natural.reduce((a, b) => a + b, 0)) / (characters.length - 1),
+        );
+        let position = x;
+        characters.forEach((c, index) => {
+          context.fillText(c, position, baseline);
+          position += natural[index] + gap;
+        });
+      } else context.fillText(segment, x, baseline);
+      y += step;
       segment = '';
       first = false;
     };
     for (const character of text) {
       if (character === '\n') {
-        if (segment) flush();
+        if (segment) flush(true);
         else {
-          ensure(size * 1.8);
-          y += size * 1.8;
+          ensure(step);
+          y += step;
           first = false;
         }
         continue;
       }
-      context.font = font;
-      const max = A4_WIDTH - 2 * PAGE_MARGIN - (first ? indent : 0);
-      if (segment && context.measureText(segment + character).width > max) flush();
+      setFont();
+      if (
+        segment &&
+        context.measureText(segment + character).width > right - left - (first ? indent : 0)
+      )
+        flush();
       segment += character;
     }
-    flush();
-    y += after;
+    flush(true);
+    y += value.spaceAfterPt;
+  };
+  const drawImage = (image) => {
+    const caption = layout.styles.caption;
+    const reserved = image.caption
+      ? lineHeight(caption) * 3 + caption.spaceBeforePt + caption.spaceAfterPt + 8
+      : 8;
+    const requestedWidth = points(layout.imageWidthMm);
+    const scale = Math.min(
+      1,
+      Math.max(30, bottom - top - reserved) / ((requestedWidth * image.height) / image.width),
+    );
+    const fittedWidth = requestedWidth * scale,
+      fittedHeight = (fittedWidth * image.height) / image.width;
+    ensure(fittedHeight + reserved);
+    context.drawImage(
+      image.bitmap,
+      left + (right - left - fittedWidth) / 2,
+      y,
+      fittedWidth,
+      fittedHeight,
+    );
+    y += fittedHeight + 8;
+    if (image.caption) paragraphText(image.caption, 'caption');
   };
   openPage();
-  paragraphText(document.title, {
-    size: 20,
-    weight: 'bold',
-    color: document.kind === 'news' ? '#111827' : '#1d4ed8',
-    indent: 0,
-    after: 12,
-    align: 'center',
-  });
-  if (document.subtitle)
-    paragraphText(document.subtitle, {
-      size: 14,
-      weight: 'bold',
-      indent: 0,
-      after: 10,
-      align: 'center',
-    });
-  if (document.byline)
-    paragraphText(document.byline, { size: 10, color: '#64748b', indent: 0, align: 'center' });
-  if (document.lead) paragraphText(document.lead, { size: 12, weight: 'bold' });
-  const drawImage = (image) => {
-    const displayWidth = Math.min(440, Math.max(280, image.width));
-    const scale = Math.min(1, 520 / ((displayWidth * image.height) / image.width));
-    const fittedWidth = displayWidth * scale;
-    const displayHeight = (fittedWidth * image.height) / image.width;
-    ensure(displayHeight + 48);
-    context.drawImage(image.bitmap, (A4_WIDTH - fittedWidth) / 2, y, fittedWidth, displayHeight);
-    y += displayHeight + 8;
-    if (image.caption)
-      paragraphText(image.caption, { size: 10, color: '#64748b', indent: 0, align: 'center' });
-  };
-  for (const [sectionIndex, section] of document.sections.entries()) {
+  paragraphText(document.title, 'title');
+  if (document.subtitle) paragraphText(document.subtitle, 'subtitle');
+  if (document.byline) paragraphText(document.byline, 'byline');
+  if (document.lead) paragraphText(document.lead, 'lead');
+  for (const [index, section] of document.sections.entries()) {
     if (section.heading) {
-      ensure(70);
-      y += 8;
-      paragraphText(section.heading, {
-        size: 15,
-        weight: 'bold',
-        color: document.kind === 'news' ? '#111827' : '#1d4ed8',
-        indent: 0,
-      });
+      ensure(
+        lineHeight(layout.styles.heading) +
+          lineHeight(layout.styles.body) * 2 +
+          layout.styles.heading.spaceBeforePt +
+          layout.styles.heading.spaceAfterPt,
+      );
+      paragraphText(section.heading, 'heading');
     }
-    for (const text of section.paragraphs) paragraphText(text);
-    for (const image of images) if (image.afterSection === sectionIndex) drawImage(image);
+    for (const text of section.paragraphs) paragraphText(text, 'body');
+    for (const image of images) if (image.afterSection === index) drawImage(image);
   }
-  context.fillStyle = '#6b7280';
-  context.font = `10px "${family}"`;
-  context.fillText(`第 ${page} 页`, A4_WIDTH - PAGE_MARGIN - 42, A4_HEIGHT - 38);
+  footer();
   output.endPage();
   return output.close();
 }
 
 export async function exportWorkDocument(input, sourceImages = []) {
+  const { widthMm, heightMm, ...requestedLayout } = input.layout || {};
   const document = {
     ...input,
+    layout: documentLayout(requestedLayout),
     ...Object.fromEntries(
       ['title', 'subtitle', 'byline', 'lead'].map((field) => [
         field,
@@ -289,8 +381,17 @@ export async function exportWorkDocument(input, sourceImages = []) {
   const images = await normalizeImages(sourceImages, document.sections.length);
   const stem = fileName(document.title, document.kind);
   const word = docx(document, images);
-  const printable = pdf(document, images);
-  return [
+  const warnings = [];
+  let printable = pdf(document, images, warnings);
+  if (printable.length > MAX_ATTACHMENT_BYTES) {
+    printable = pdf(document, images, warnings, true);
+    warnings.push(
+      '为满足附件大小限制，PDF 使用较小的中文字体；Word 保留指定字体，PDF 字体可能与格式要求不同。',
+    );
+  }
+  if (printable.length > MAX_ATTACHMENT_BYTES)
+    fail(413, '生成的 PDF 超过 10 MiB，请减少内容或配图后重试');
+  const files = [
     {
       name: `${stem}.docx`,
       type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -298,4 +399,6 @@ export async function exportWorkDocument(input, sourceImages = []) {
     },
     { name: `${stem}.pdf`, type: 'application/pdf', data: printable.toString('base64') },
   ];
+  files.warnings = warnings;
+  return files;
 }

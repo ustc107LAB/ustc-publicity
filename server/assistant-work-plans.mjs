@@ -182,6 +182,15 @@ export function parseWorkPlan(answer) {
   }
   object(plan, '操作方案');
   if (plan.kind === 'ask') return { kind: 'ask', message: str(plan.message, '说明', 600) };
+  if (plan.kind === 'materials') {
+    if (
+      !Array.isArray(plan.materialIds) ||
+      plan.materialIds.length > 8 ||
+      plan.materialIds.some((id) => typeof id !== 'string')
+    )
+      fail(502, '工作资料读取请求无效');
+    return { kind: 'materials', materialIds: plan.materialIds };
+  }
   if (plan.kind === 'document') return { kind: 'document', data: object(plan.data, '文稿内容') };
   if (plan.kind !== 'proposal' || !Object.hasOwn(LABELS, plan.action))
     fail(502, '模型没有生成受支持的操作方案');
