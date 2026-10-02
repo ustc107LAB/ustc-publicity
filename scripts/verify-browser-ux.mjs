@@ -577,6 +577,18 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('.showcase-grid .empty').waitFor();
     // Streaming must respect reading history; the provider is a local stub, no model network calls.
     await page.locator('[data-action="assistant-open"]').first().click();
+    await page.locator('[data-action="assistant-settings"]').first().click();
+    await page.locator('#dialog [name="transport"]').selectOption('browser');
+    assert.equal(
+      await page.locator('#dialog [name="apiKey"]').evaluate((input) => input.required),
+      true,
+    );
+    await page.locator('#dialog [name="transport"]').selectOption('server');
+    assert.equal(
+      await page.locator('#dialog [name="apiKey"]').evaluate((input) => input.required),
+      false,
+    );
+    await page.locator('#dialog [data-action="close"]').first().click();
     for (const width of [390, 1440]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
       const empty = page.locator('.assistant-page-conversation');
@@ -641,6 +653,76 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       assert.match(await page.locator('#dialog').textContent(), /当前浏览器限制自动复制/);
       await page.locator('#dialog [data-action="close"]').first().click();
     }
+    // Drafts survive feedback and switching conversations. Streaming completion
+    // after navigating away must not paint the assistant over another view.
+    const readingId = await page
+      .locator('.assistant-history-item.active .assistant-history-open')
+      .getAttribute('data-id');
+    const unsent = '这段问题草稿尚未发送，重绘后必须保留。';
+    await page.locator('#assistant-question').fill(unsent);
+    await page.locator('[data-action="assistant-feedback-up"]').last().click();
+    await page.locator('[data-action="assistant-feedback-up"].active').waitFor();
+    assert.equal(await page.locator('#assistant-question').inputValue(), unsent);
+    await page.locator('[data-action="assistant-new-conversation"]').click();
+    await page.waitForFunction(() => document.querySelector('#assistant-question')?.value === '');
+    await page
+      .locator(`[data-action="assistant-select-conversation"][data-id="${readingId}"]`)
+      .click();
+    await page.waitForFunction(
+      (value) => document.querySelector('#assistant-question')?.value === value,
+      unsent,
+    );
+    await page.locator('[data-action="assistant-new-conversation"]').click();
+    await page.waitForFunction(() => document.querySelector('#assistant-question')?.value === '');
+    await page.locator('#assistant-question').fill('导航离开后的回答');
+    await page.locator('.assistant-form [type="submit"]').click();
+    await page.locator('.assistant-thinking.is-streaming').waitFor();
+    await page.locator('[data-action="assistant-back"]').click();
+    await page.locator('.showcase-grid').waitFor();
+    await page.waitForFunction(async () => {
+      const history = await fetch('/api/assistant/history').then((response) => response.json());
+      return (
+        history.messages?.some(
+          (message) => message.role === 'user' && message.content === '导航离开后的回答',
+        ) && history.messages?.some((message) => message.role === 'assistant')
+      );
+    });
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    assert.equal(await page.locator('.assistant-workspace').count(), 0);
+    assert.equal(await page.locator('.showcase-grid').count(), 1);
+    await page.locator('[data-action="assistant-open"]').first().click();
+    await page.locator('.copy-answer').waitFor();
+    // Plain JSON and timezone-bearing timestamps fill the actual task form.
+    await page.evaluate(async () => {
+      const { draftTaskFromAssistant } = await import('/actions/task-actions.js');
+      await draftTaskFromAssistant(
+        JSON.stringify({
+          title: '结构化任务草稿',
+          description: '核对后发布',
+          deadline: '2026-10-05T10:00:00Z',
+          reference: 'https://example.com/source',
+          checklist: ['初稿', '定稿'],
+          slots: [
+            { name: '摄影', capacity: 2, hours: 3, stageDeadline: '2026-10-04T14:30:00+08:00' },
+          ],
+        }),
+      );
+    });
+    assert.equal(await page.locator('#dialog [name="title"]').inputValue(), '结构化任务草稿');
+    assert.equal(await page.locator('#dialog [name="deadline"]').inputValue(), '2026-10-05T18:00');
+    assert.equal(
+      await page.locator('#dialog [name="stageDeadline"]').inputValue(),
+      '2026-10-04T14:30',
+    );
+    assert.equal(await page.locator('#dialog [name="slotName"]').inputValue(), '摄影');
+    assert.equal(await page.locator('#dialog [name="checklistText"]').inputValue(), '初稿\n定稿');
+    assert.equal(
+      await page.locator('#dialog [name="reference"]').inputValue(),
+      'https://example.com/source',
+    );
+    await page.locator('#dialog [data-action="close"]').first().click();
     const beforeWork = app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n;
     await page.setViewportSize({ width: 390, height: 844 });
     assert.equal(
@@ -701,10 +783,37 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     );
     await page.locator('.assistant-form [type="submit"]').click();
     await page.locator('.assistant-work-proposal').last().getByText('work-poster.png').waitFor();
+    let releaseConfirmation;
+    const confirmationGate = new Promise((resolve) => {
+      releaseConfirmation = resolve;
+    });
+    let reachedConfirmation;
+    const confirmationStarted = new Promise((resolve) => {
+      reachedConfirmation = resolve;
+    });
+    const confirmPattern = '**/api/assistant/work/proposals/*/confirm';
+    await page.route(confirmPattern, async (route) => {
+      reachedConfirmation();
+      await confirmationGate;
+      await route.continue();
+    });
+    const confirmationFinished = page.waitForResponse((response) =>
+      /\/work\/proposals\/[^/]+\/confirm$/.test(response.url()),
+    );
     await page
       .locator('.assistant-work-proposal [data-action="assistant-work-confirm"]')
       .last()
       .click();
+    await confirmationStarted;
+    await page.locator('.assistant-mobile-history').click();
+    await page.locator('[data-action="assistant-back"]').click();
+    await page.locator('.showcase-grid').waitFor();
+    releaseConfirmation();
+    assert.equal((await confirmationFinished).status(), 200);
+    await page.unroute(confirmPattern);
+    assert.equal(await page.locator('.assistant-workspace').count(), 0);
+    await page.locator('[data-action="mobile-more"]').click();
+    await page.locator('#dialog [data-action="assistant-open"]').click();
     await page.locator('.assistant-work-proposal').last().getByText('已执行').waitFor();
     assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, beforeWork + 1);
     assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM task_attachments').get().n, 1);
@@ -838,6 +947,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'quiet-hours-preferences-and-calendar-download',
             'showcase-activity-tags-favorites-and-thumbnail',
             'assistant-empty-layout-and-reading-scroll-copy',
+            'assistant-question-draft-feedback-and-conversation-restore',
+            'assistant-streaming-cursor-and-navigation-away',
+            'assistant-work-confirm-navigation-away',
+            'assistant-api-key-required-by-transport',
+            'assistant-plain-json-task-draft-with-zoned-dates',
             'assistant-work-mobile-confirm-cancel-and-once-only-execution',
             'assistant-work-news-draft-downloads',
             'assistant-work-docx-image-revision',

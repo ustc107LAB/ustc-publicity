@@ -59,7 +59,10 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
         const start = `${year}-${term === 'spring' ? '03' : '09'}-01`;
         const end = term === 'spring' ? `${year}-09-01` : `${Number(year) + 1}-03-01`;
         clauses.push('r.created_at>=? AND r.created_at<?');
-        values.push(start, end);
+        values.push(
+          new Date(`${start}T00:00:00+08:00`).toISOString(),
+          new Date(`${end}T00:00:00+08:00`).toISOString(),
+        );
       }
       if (params.get('featured') === '1') clauses.push('COALESCE(p.featured,0)=1');
       const cursor = params.get('cursor');

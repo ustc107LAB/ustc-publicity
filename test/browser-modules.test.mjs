@@ -207,6 +207,8 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   });
   assert.equal(nodes.get('#assistant-question').value, '帮我根据活动通知起草任务');
   assert.match(nodes.get('#app').innerHTML, /先完成个人模型设置/);
+  await handleAssistantAction('assistant-follow-up', { dataset: { question: '追问需要模型配置' } });
+  assert.match(nodes.get('#app').innerHTML, /请先完成模型设置，再发送问题/);
   await handleAssistantAction('assistant-settings', { dataset: {} });
   assert.match(nodes.get('#dialog').innerHTML, /API Key/);
   await submitAssistantForm(
@@ -317,6 +319,55 @@ test('browser entry initializes and navigates all views through the real HTTP AP
   await previousRequest;
   assert.equal(nodes.get('#app').innerHTML, newAccountView);
   assert.doesNotMatch(nodes.get('#app').innerHTML, /旧账号/);
+  globalThis.fetch = authenticatedFetch;
+  await listeners.get('click')[0]({
+    target: { closest: () => ({ dataset: { action: 'demo', account: 'minister' } }) },
+  });
+  location.hash = '#assistant';
+  await navigate();
+  let returnLateQuality;
+  let markQualityStarted;
+  const qualityStarted = new Promise((resolve) => {
+    markQualityStarted = resolve;
+  });
+  const lateQuality = new Promise((resolve) => {
+    returnLateQuality = resolve;
+  });
+  globalThis.fetch = (url, options) => {
+    if (url === '/api/assistant/quality') {
+      markQualityStarted();
+      return lateQuality;
+    }
+    return authenticatedFetch(url, options);
+  };
+  const oldQuality = handleAssistantAction('assistant-quality', { dataset: {} });
+  await qualityStarted;
+  await listeners.get('click')[0]({
+    target: { closest: () => ({ dataset: { action: 'demo', account: 'member-b' } }) },
+  });
+  location.hash = '#assistant';
+  await navigate();
+  const newDialog = nodes.get('#dialog').innerHTML;
+  returnLateQuality(
+    new Response(
+      JSON.stringify({
+        today: { requests: 1, totalTokens: 10, users: 1 },
+        shared: { totalTokens: 10, dailyTokenLimit: 10000000 },
+        feedback: { total: 1, positive: 0, negative: 1 },
+        lowRatings: [
+          {
+            userName: 'PRIVATE_QUALITY_SENTINEL',
+            question: '私人问题',
+            answer: '私人回答',
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      }),
+    ),
+  );
+  await oldQuality;
+  assert.equal(nodes.get('#dialog').innerHTML, newDialog);
+  assert.doesNotMatch(nodes.get('#dialog').innerHTML, /PRIVATE_QUALITY_SENTINEL/);
   globalThis.fetch = authenticatedFetch;
   await listeners.get('click')[0]({
     target: { closest: () => ({ dataset: { action: 'demo', account: 'minister' } }) },

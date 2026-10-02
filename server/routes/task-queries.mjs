@@ -114,11 +114,15 @@ export function createTaskQueryRoutes({ domain, all, deadlineReminders }) {
           EXISTS(SELECT 1 FROM claims c JOIN slots s ON s.id=c.slot_id WHERE s.task_id=t.id AND c.user_id=? AND c.status!='withdrawn') AS mine,
           (t.created_by=?) AS owned
          FROM tasks t WHERE t.status='active' AND t.deadline>=? AND t.deadline<?
+           AND (t.created_by=? OR EXISTS(SELECT 1 FROM claims c JOIN slots s ON s.id=c.slot_id
+             WHERE s.task_id=t.id AND c.user_id=? AND c.status!='withdrawn'))
          ORDER BY t.deadline,t.id LIMIT 501`,
         user.id,
         user.id,
         from,
         until,
+        user.id,
+        user.id,
       );
       const stages = all(
         `SELECT t.id AS taskId,t.title,s.id AS slotId,s.name AS slotName,s.stage_deadline AS dueAt,
@@ -126,11 +130,15 @@ export function createTaskQueryRoutes({ domain, all, deadlineReminders }) {
           (t.created_by=?) AS owned
          FROM slots s JOIN tasks t ON t.id=s.task_id
          WHERE t.status='active' AND s.deleted_at IS NULL AND s.stage_deadline>=? AND s.stage_deadline<?
+           AND (t.created_by=? OR EXISTS(SELECT 1 FROM claims c
+             WHERE c.slot_id=s.id AND c.user_id=? AND c.status!='withdrawn'))
          ORDER BY s.stage_deadline,s.id LIMIT 501`,
         user.id,
         user.id,
         from,
         until,
+        user.id,
+        user.id,
       );
       return {
         start,

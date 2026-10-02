@@ -1,27 +1,33 @@
 import { fail } from './validation.mjs';
+import { lookup } from 'node:dns/promises';
+import { fetchProvider } from './assistant-provider.mjs';
 
 // This probes the same streaming endpoint as chat. A valid response confirms
 // connection and authorization; the user's next question verifies answer quality.
-export async function testProviderConnection(provider, fetchImpl, timeoutMs = 30000) {
+export async function testProviderConnection(provider, fetchImpl, timeoutMs = 30000, network = {}) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   const started = Date.now();
   try {
     const request = () =>
-      fetchImpl(provider.endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${provider.apiKey}`,
-          'Content-Type': 'application/json',
+      fetchProvider(
+        provider.endpoint,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${provider.apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: provider.model,
+            messages: [{ role: 'user', content: '请只回答：连接成功' }],
+            max_tokens: 32,
+            stream: true,
+          }),
+          signal: controller.signal,
         },
-        body: JSON.stringify({
-          model: provider.model,
-          messages: [{ role: 'user', content: '请只回答：连接成功' }],
-          max_tokens: 32,
-          stream: true,
-        }),
-        signal: controller.signal,
-      });
+        { personal: provider.personal, fetchImpl, dnsLookup: lookup, ...network },
+      );
     let response = await request();
     if (response.status === 429 || response.status >= 500) {
       await response.body?.cancel?.();

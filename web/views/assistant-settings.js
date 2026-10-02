@@ -1,6 +1,23 @@
 import { esc } from '../ui.js';
 import { formEnd } from '../actions/shared.js';
 
+export function updateSettingsTransport(form, settings) {
+  const key = form?.elements?.apiKey;
+  if (!key) return;
+  const local = form.elements.transport.value === 'browser';
+  const saved = local
+    ? settings?.hasBrowserConfig || settings?.source === 'browser'
+    : settings?.hasPersonalConfig;
+  key.required = !saved && (local || !settings?.hasSharedConfig);
+  key.placeholder = saved
+    ? '所选请求方式已保存 Key；留空保留'
+    : local
+      ? '本机直连必须填写个人 API Key'
+      : settings?.hasSharedConfig
+        ? '可选；留空使用共享模型'
+        : '请输入服务器请求使用的 API Key';
+}
+
 export function settingsForm(settings) {
   const local = settings?.source === 'browser';
   const personal = settings?.hasPersonalConfig || local;

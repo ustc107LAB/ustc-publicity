@@ -99,6 +99,18 @@ test('stage deadlines appear in the Beijing week and survive legacy edits', asyn
     slots: [{ name: '摄影', capacity: 1, hours: 2, stageDeadline: stageAt }],
   });
   assert.equal(unrelated.status, 200);
+  assert.equal(
+    (await request('/api/tasks/week?start=' + start, member)).data.events.some(
+      (item) => item.taskId === unrelated.data.id,
+    ),
+    false,
+  );
+  assert.equal(
+    (await request('/api/tasks/week?start=' + start, minister)).data.events.some(
+      (item) => item.taskId === unrelated.data.id,
+    ),
+    true,
+  );
   const month = await request('/api/tasks/month?start=' + monthStart, member);
   assert.equal(month.status, 200);
   const expectedKinds = events

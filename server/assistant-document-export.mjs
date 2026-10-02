@@ -381,6 +381,8 @@ export async function exportWorkDocument(input, sourceImages = []) {
   const images = await normalizeImages(sourceImages, document.sections.length);
   const stem = fileName(document.title, document.kind);
   const word = docx(document, images);
+  if (word.length > MAX_ATTACHMENT_BYTES)
+    fail(413, '生成的 Word 超过 10 MiB，请减少内容或配图后重试');
   const warnings = [];
   let printable = pdf(document, images, warnings);
   if (printable.length > MAX_ATTACHMENT_BYTES) {

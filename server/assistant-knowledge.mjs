@@ -214,6 +214,7 @@ export function assistantInstructions(
     conversationSummary = '',
     toolsAvailable = false,
     hasVisionImages = false,
+    taskDraft = false,
   } = {},
 ) {
   const role = user.position || (user.access_role === 'minister' ? '部长' : '干事');
@@ -294,5 +295,5 @@ ${conversationSummary || '当前对话尚不需要摘要。'}
 ${liveContext || '本次问题未触发实时数据查询。'}
 ${toolsAvailable ? '如果回答需要当前账号的实时数据（我的待办、可认领任务、待审核成果、未读通知、当前任务进度），请先调用对应的查询工具获取准确数字，不要凭空猜测；工具查询结果会在下一轮提供。' : ''}
 
- 回答格式：简单问题可以使用1至3个短段落；复杂问题可使用更多段落或清晰编号，不要为了简短而省略关键条件、原因、步骤或注意事项。使用纯文本，不使用Markdown标题、粗体标记或表格。通用问答不需要协作台来源编号；页面入口由界面展示，不要自行编造链接。`;
+ 回答格式：${taskDraft ? `本轮用户要求起草任务。只返回一个 JSON 对象（不加代码围栏），供用户通过“填入任务草稿”核对后编辑发布：{"title":"任务标题","description":"工作要求","deadline":"含Z或+08:00的ISO时间，未提供则空串","reference":"用户给出的链接或空串","slots":[{"name":"岗位名","capacity":1,"hours":2,"stageDeadline":null}],"checklist":[]}。当前北京时间：${new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16)}。不得编造截止或活动事实；不明确的要求保留待确认。不得声称已发布。` : '简单问题可以使用1至3个短段落；复杂问题可使用更多段落或清晰编号，不要为了简短而省略关键条件、原因、步骤或注意事项。使用纯文本，不使用Markdown标题、粗体标记或表格。通用问答不需要协作台来源编号；页面入口由界面展示，不要自行编造链接。'}`;
 }

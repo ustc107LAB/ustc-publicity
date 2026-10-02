@@ -75,14 +75,17 @@ export function createDownloadRoutes({ get, uploadDir }) {
       );
       if (!attachment) fail(404, '头像不存在');
       const file = join(uploadDir, attachment.stored_name);
+      let metadata;
       try {
-        await stat(file);
+        metadata = await stat(file);
       } catch {
         fail(410, '头像文件已丢失');
       }
+      if (!metadata.isFile() || metadata.size !== attachment.size)
+        fail(409, '头像文件与记录不一致，请重新上传');
       return {
         __file: file,
-        size: attachment.size,
+        size: metadata.size,
         mime: attachment.mime,
         filename: attachment.original_name,
         inline: true,
@@ -115,6 +118,8 @@ export function createDownloadRoutes({ get, uploadDir }) {
       } catch {
         fail(410, '附件文件已丢失');
       }
+      if (!metadata.isFile() || metadata.size !== attachment.size)
+        fail(409, '附件文件与记录不一致，请联系部长检查备份或重新上传');
       const safeName = attachment.original_name.replace(/[\r\n"\\]/g, '_');
       if (
         requestUrl?.searchParams.get('thumbnail') === '1' &&
@@ -130,7 +135,7 @@ export function createDownloadRoutes({ get, uploadDir }) {
         requestUrl?.searchParams.get('preview') === '1' && previewableMimes.has(attachment.mime);
       return {
         __file: file,
-        size: attachment.size,
+        size: metadata.size,
         mime: attachment.mime,
         filename: safeName,
         inline: preview,

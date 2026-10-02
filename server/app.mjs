@@ -21,7 +21,7 @@ import { createBackupService, startBackupScheduler } from './backup-service.mjs'
 import { createDeadlineReminderService } from './deadline-reminders.mjs';
 import { createMaterialIndexJobs } from './assistant-material-jobs.mjs';
 import { createSuccessionRoutes } from './routes/succession.mjs';
-import { body } from './http-body.mjs';
+import { body, cleanupPendingUploads } from './http-body.mjs';
 import { id, now, record, transaction } from './store.mjs';
 
 const packageVersion = JSON.parse(
@@ -78,6 +78,9 @@ export function createApp({
   const db = openStore(database);
   uploadDir ??= join(database === ':memory:' ? process.cwd() : dirname(database), 'uploads');
   mkdirSync(uploadDir, { recursive: true });
+  void cleanupPendingUploads(uploadDir).catch((error) =>
+    console.error('Pending upload cleanup failed:', error.message),
+  );
   if (demo) seedDemo(db);
   const { get, all, run } = createStatements(db);
   const observability = createObservability({ logRequests });

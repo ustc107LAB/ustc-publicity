@@ -37,6 +37,8 @@ import {
   handleAssistantAction,
   resetAssistant,
   selectAssistantFiles,
+  preserveAssistantQuestion,
+  refreshAssistantTransport,
   submitAssistantForm,
 } from './actions/assistant-actions.js';
 import { startNotificationPolling, stopNotificationPolling } from './notification-polling.js';
@@ -356,6 +358,7 @@ export function registerEvents() {
   });
   document.addEventListener('input', (event) => {
     const target = event.target;
+    if (target.id === 'assistant-question') preserveAssistantQuestion(target.value);
     const showcaseForm = target.closest?.('form[data-form="showcase-search"]');
     if (showcaseForm && ['query', 'tag'].includes(target.name)) {
       clearTimeout(showcaseFilterTimer);
@@ -421,6 +424,11 @@ export function registerEvents() {
   document.addEventListener('change', async (event) => {
     const target = event.target;
     try {
+      if (
+        target.name === 'transport' &&
+        target.closest?.('form')?.dataset.form === 'assistant-settings'
+      )
+        refreshAssistantTransport(target.closest('form'));
       const showcaseForm = target.closest?.('form[data-form="showcase-search"]');
       if (showcaseForm && !['query', 'tag'].includes(target.name)) {
         clearTimeout(showcaseFilterTimer);

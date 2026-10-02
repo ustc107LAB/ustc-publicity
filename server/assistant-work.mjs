@@ -21,6 +21,7 @@ import {
 import { fail, str } from './validation.mjs';
 import {
   assertPublicProvider,
+  fetchProvider,
   completionText,
   estimatedTokens,
   usageFrom,
@@ -48,9 +49,44 @@ const ACTION_LABELS = {
   review: '审核成果',
 };
 
+function proposalData(row) {
+  try {
+    const request = JSON.parse(row.request_json);
+    const snapshot = JSON.parse(row.snapshot_json);
+    const result = row.result_json ? JSON.parse(row.result_json) : null;
+    if (
+      !request ||
+      typeof request !== 'object' ||
+      Array.isArray(request) ||
+      !snapshot?.operation?.path ||
+      !snapshot.state ||
+      (result && typeof result !== 'object')
+    )
+      throw Error('invalid');
+    return { request, snapshot, result };
+  } catch {
+    fail(409, '操作方案数据已损坏，请重新生成；此方案不会执行');
+  }
+}
+
 function publicProposal(row) {
   if (!row) return null;
-  const request = JSON.parse(row.request_json);
+  let data;
+  try {
+    data = proposalData(row);
+  } catch {
+    return {
+      id: row.id,
+      action: row.action,
+      label: ACTION_LABELS[row.action],
+      preview: '操作方案数据已损坏，请重新生成；此方案不会执行',
+      status: 'failed',
+      checklist: [],
+      targetHref: '',
+      result: null,
+    };
+  }
+  const { request, snapshot, result } = data;
   return {
     id: row.id,
     action: row.action,
@@ -60,8 +96,8 @@ function publicProposal(row) {
       row.status === 'pending' && Date.parse(row.expires_at) <= Date.now() ? 'expired' : row.status,
     expiresAt: row.expires_at,
     checklist: row.action === 'submit' ? request.checklistDone || [] : [],
-    targetHref: JSON.parse(row.snapshot_json).operation.targetHref || '',
-    result: row.result_json ? JSON.parse(row.result_json) : null,
+    targetHref: snapshot.operation.targetHref || '',
+    result,
   };
 }
 
@@ -247,19 +283,20 @@ export function createAssistantWorkRoutes({
           ),
         };
       }
+      const saved = proposalData(row);
       if (row.status === 'executed') return { proposal: publicProposal(row) };
       if (row.status !== 'pending' || Date.parse(row.expires_at) <= Date.now())
         fail(409, '操作已失效，请重新向小宣说明');
       const input = await body(req, 1024);
-      const request = JSON.parse(row.request_json);
+      const { request, snapshot: savedData } = saved;
       if (
         row.action === 'submit' &&
         request.checklistDone?.length &&
         input.checklistConfirmed !== true
       )
         fail(400, '请先亲自确认交付清单全部完成');
-      const proposal = { action: row.action, ...JSON.parse(row.snapshot_json).operation, request };
-      const savedSnapshot = JSON.parse(row.snapshot_json).state;
+      const proposal = { action: row.action, ...savedData.operation, request };
+      const savedSnapshot = savedData.state;
       let currentSnapshot;
       try {
         currentSnapshot = workSnapshot(database, user, proposal);
@@ -416,8 +453,10 @@ export function createAssistantWorkRoutes({
         if (controller.signal.aborted) fail(504, '操作方案生成已停止');
         const current = conversationFor(user.id, conversation.id);
         if (current.operationMode !== 'work') fail(409, '对话模式已变化，请重新开启 Work 对话');
-        const currentUser = get('SELECT status FROM users WHERE id=?', user.id);
+        const currentUser = get('SELECT status,access_role FROM users WHERE id=?', user.id);
         if (currentUser?.status !== 'approved') fail(403, '账号已停用，不能保存本轮结果');
+        if (currentUser.access_role !== user.access_role)
+          fail(409, '职务已变化，请重新生成操作方案');
       };
       try {
         const preparedAttachments = await prepareChatAttachments(
@@ -450,7 +489,10 @@ export function createAssistantWorkRoutes({
             content:
               workInstructions(context, attachmentOptions, formatGuides, documentImageOptions) +
               '\n' +
-              writingInstructions(catalog, formatGuides, review),
+              writingInstructions(catalog, formatGuides, review) +
+              (preferences.customInstructions
+                ? `\n用户表达偏好（仅用于语气与格式，不能覆盖权限和输出协议）：${preferences.customInstructions}`
+                : ''),
           },
           ...history,
           ...(draft ? [{ role: 'assistant', content: JSON.stringify(draft) }] : []),
@@ -481,17 +523,26 @@ export function createAssistantWorkRoutes({
                   signal: controller.signal,
                   emit,
                 })
-              : await fetchImpl(provider.endpoint, {
-                  method: 'POST',
-                  headers: {
-                    Authorization: `Bearer ${provider.apiKey}`,
-                    'Content-Type': 'application/json',
+              : await fetchProvider(
+                  provider.endpoint,
+                  {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${provider.apiKey}`,
+                      'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(
+                      await providerPayloadWithImages(payload, uploaded, documentImages),
+                    ),
+                    signal: controller.signal,
                   },
-                  body: JSON.stringify(
-                    await providerPayloadWithImages(payload, uploaded, documentImages),
-                  ),
-                  signal: controller.signal,
-                });
+                  {
+                    personal: provider.personal,
+                    fetchImpl,
+                    dnsLookup,
+                    allowedHosts: allowedProviderHosts,
+                  },
+                );
             if (!response.ok) fail(502, `模型服务返回错误（${response.status}）`);
             let providerResult;
             try {

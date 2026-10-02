@@ -10,6 +10,7 @@ export function renderNotifications() {
       ['digest', '每日摘要'],
       ['change', '任务变更'],
       ['collaboration', '协作交接'],
+      ['handover', '换届交接'],
     ]
       .map(
         ([value, label]) =>

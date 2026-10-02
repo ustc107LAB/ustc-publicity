@@ -31,6 +31,7 @@ import {
 } from '../attachments.mjs';
 import {
   assertPublicProvider,
+  fetchProvider,
   completionText,
   createProviderResolver,
   DEFAULT_REQUEST_TIMEOUT_MS,
@@ -203,13 +204,13 @@ export function createAssistantRoutes({
   }
 
   async function readChatInput(req) {
-    if (!isMultipart(req)) return { input: await body(req, 16 * 1024), uploaded: [] };
+    if (!isMultipart(req)) return { input: await body(req, 64 * 1024), uploaded: [] };
     const parsed = await multipart(req, {
       uploadDir,
       maxBytes: MAX_MULTIPART_UPLOAD_BYTES,
       maxFileBytes: MAX_ATTACHMENT_BYTES,
       maxFields: 1,
-      maxFieldBytes: 16 * 1024,
+      maxFieldBytes: 64 * 1024,
     });
     try {
       if (typeof parsed.fields.payload !== 'string') fail(400, '对话请求格式无效');
@@ -389,6 +390,7 @@ export function createAssistantRoutes({
       rateLimit(user.id);
       acquireInflight(user.id);
       let sharedReservation = 0;
+      let cleanupRequest = () => {};
       try {
         const preparedAttachments = await prepareChatAttachments(
           uploaded,
@@ -437,10 +439,16 @@ export function createAssistantRoutes({
               : preferences.answerStyle === 'concise'
                 ? 1200
                 : MAX_COMPLETION_TOKENS;
+        const currentUser = () => {
+          const current = get('SELECT * FROM users WHERE id=?', user.id);
+          if (!current || current.status !== 'approved') fail(403, '账号已停用，不能继续本轮回答');
+          if (current.access_role !== user.access_role) fail(409, '职务已变化，请重新发送问题');
+          return current;
+        };
         const buildMessages = (liveContext, toolsAvailable) => [
           {
             role: 'system',
-            content: assistantInstructions(user, {
+            content: assistantInstructions(currentUser(), {
               knowledge,
               materials,
               liveContext,
@@ -449,6 +457,9 @@ export function createAssistantRoutes({
               conversationSummary: summary,
               toolsAvailable,
               hasVisionImages,
+              taskDraft:
+                ['minister', 'vice_minister'].includes(user.access_role) &&
+                /(?:起草|草拟|生成|写|整理).{0,12}任务|任务.{0,6}(?:草稿|草案)/.test(question),
             }),
           },
           ...history,
@@ -476,13 +487,33 @@ export function createAssistantRoutes({
           }
         };
         if (streaming) res.once('close', abortForDisconnect);
+        cleanupRequest = () => {
+          clearTimeout(timeout);
+          if (browserProvider) controller.abort();
+          if (streaming) res.off('close', abortForDisconnect);
+        };
         let answer;
         let rawAnswer;
-        const usageTotal = { prompt: 0, completion: 0 };
         const recordUsage = (usage, messages, answerText = '') => {
           const value = usage || estimatedTokens(messages, answerText);
-          usageTotal.prompt += value.prompt;
-          usageTotal.completion += value.completion;
+          if (get('SELECT id FROM users WHERE id=?', user.id))
+            run(
+              'INSERT INTO assistant_usage (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+              id(),
+              user.id,
+              get(
+                'SELECT id FROM assistant_conversations WHERE id=? AND user_id=?',
+                conversation.id,
+                user.id,
+              )?.id || null,
+              provider.model,
+              value.prompt,
+              value.completion,
+              value.prompt + value.completion,
+              'completed',
+              provider.source,
+              now(),
+            );
         };
         const beginStream = () => {
           if (streamStarted || res.destroyed || res.writableEnded) return;
@@ -509,19 +540,33 @@ export function createAssistantRoutes({
                 signal: controller.signal,
                 emit: (event) => writeAssistantEvent(res, event),
               })
-            : await fetchImpl(provider.endpoint, {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${provider.apiKey}`,
-                  'Content-Type': 'application/json',
+            : await fetchProvider(
+                provider.endpoint,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${provider.apiKey}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify(
+                    hasVisionImages
+                      ? await providerPayloadWithImages(
+                          payload,
+                          uploaded,
+                          documentImages,
+                          imageCache,
+                        )
+                      : payload,
+                  ),
+                  signal: controller.signal,
                 },
-                body: JSON.stringify(
-                  hasVisionImages
-                    ? await providerPayloadWithImages(payload, uploaded, documentImages, imageCache)
-                    : payload,
-                ),
-                signal: controller.signal,
-              });
+                {
+                  personal: provider.personal,
+                  fetchImpl,
+                  dnsLookup,
+                  allowedHosts: allowedProviderHosts,
+                },
+              );
           // One retry for transient provider errors. Even streaming requests are safe
           // to retry here because response bytes have not been forwarded to the client.
           if (!response.ok && (response.status === 429 || response.status >= 500) && attempt < 1) {
@@ -568,7 +613,7 @@ export function createAssistantRoutes({
             if (toolCalls.length) {
               assistantContext = runAssistantToolCalls(
                 { get, all },
-                user,
+                currentUser(),
                 toolCalls,
                 pageContext,
                 question,
@@ -617,10 +662,24 @@ export function createAssistantRoutes({
             }
             if (streaming) {
               const presentation = createAnswerPresentation();
-              const completed = await streamingCompletion(response, (content) => {
-                const visible = presentation.push(content);
-                if (visible) writeAssistantEvent(res, { type: 'delta', content: visible });
-              });
+              let reportedUsage;
+              let completed;
+              try {
+                completed = await streamingCompletion(
+                  response,
+                  (content) => {
+                    currentUser();
+                    const visible = presentation.push(content);
+                    if (visible) writeAssistantEvent(res, { type: 'delta', content: visible });
+                  },
+                  (usage) => {
+                    reportedUsage = usage;
+                  },
+                );
+              } catch (error) {
+                if (reportedUsage) recordUsage(reportedUsage, finalMessages);
+                throw error;
+              }
               rawAnswer = completed.answer;
               answer = presentation.finish();
               recordUsage(completed.usage, finalMessages, rawAnswer);
@@ -631,9 +690,13 @@ export function createAssistantRoutes({
               } catch {
                 fail(502, '模型服务返回了无法识别的内容');
               }
+              recordUsage(
+                usageFrom(payloadJson),
+                finalMessages,
+                payloadJson?.choices?.[0]?.message?.content || '',
+              );
               rawAnswer = completionText(payloadJson);
               answer = cleanAssistantAnswer(rawAnswer);
-              recordUsage(usageFrom(payloadJson), finalMessages, rawAnswer);
             }
             if (!answer) fail(502, '小宣暂时没有生成有效回答');
           }
@@ -667,10 +730,6 @@ export function createAssistantRoutes({
           if (error?.status) throw error;
           console.error('Assistant provider request failed:', error?.message || error);
           fail(502, message);
-        } finally {
-          clearTimeout(timeout);
-          if (browserProvider) controller.abort();
-          if (streaming) res.off('close', abortForDisconnect);
         }
         const materialSources = materials.flatMap((material) =>
           material.excerpts?.length
@@ -710,12 +769,15 @@ export function createAssistantRoutes({
         const userMessageId = id();
         const assistantMessageId = id();
         const followups = suggestedFollowups(question, mode, materials, assistantContext.intents);
-        const tokenEstimate = usageTotal;
         let prunedFiles = [];
         let storedFiles;
         try {
           storedFiles = await attachmentService.withUploadedAttachments(uploaded, user, (files) => {
             transaction(db, () => {
+              if (controller.signal.aborted || clientDisconnected) fail(409, '本轮回答已停止');
+              currentUser();
+              const currentConversation = conversationFor(user.id, conversation.id);
+              if (currentConversation.operationMode !== 'chat') fail(409, '对话模式已变化');
               run(
                 `INSERT INTO assistant_messages
           (id,conversation_id,user_id,role,content,sources_json,actions_json,mode,created_at)
@@ -762,21 +824,6 @@ export function createAssistantRoutes({
                   position,
                   followup,
                 ),
-              );
-              run(
-                `INSERT INTO assistant_usage
-          (id,user_id,conversation_id,model,prompt_tokens,completion_tokens,total_tokens,status,provider_source,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
-                id(),
-                user.id,
-                conversation.id,
-                provider.model,
-                tokenEstimate.prompt,
-                tokenEstimate.completion,
-                tokenEstimate.prompt + tokenEstimate.completion,
-                'completed',
-                provider.source,
-                createdAt,
               );
               run(
                 'UPDATE assistant_conversations SET title=?,updated_at=? WHERE id=? AND user_id=?',
@@ -848,6 +895,7 @@ export function createAssistantRoutes({
         }
         return result;
       } finally {
+        cleanupRequest();
         releaseSharedBudget(sharedReservation);
         releaseInflight(user.id);
       }

@@ -1,7 +1,7 @@
 import { navigate, taskHash, taskPagePath } from '../router.js';
 import { saveDraft } from '../drafts.js';
 import { S } from '../state.js';
-import { $, esc, notify, attachmentList } from '../ui.js';
+import { $, esc, notify, attachmentList, isTaskManager } from '../ui.js';
 import { api } from '../api.js';
 import { renderCards, renderList } from '../views/tasks.js';
 import { formDataWithFiles, formEnd, modal, uploadOptions } from './shared.js';
@@ -494,16 +494,21 @@ export async function handleTaskAction(action, button, event) {
 }
 
 export async function draftTaskFromAssistant(answer) {
-  S.taskTemplates = await api('/api/task-templates');
+  const userId = S.me?.id;
+  const templates = await api('/api/task-templates');
+  if (S.me?.id !== userId || !isTaskManager(S.me)) return;
+  S.taskTemplates = templates;
   showCreate();
   const form = document.querySelector('#dialog form[data-form="create"]');
   if (!form) return;
   const content = String(answer || '').trim();
   let structured = null;
   const jsonBlock = content.match(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/i);
-  if (jsonBlock) {
+  if (jsonBlock || content.startsWith('{')) {
     try {
-      structured = JSON.parse(jsonBlock[1]);
+      structured = JSON.parse(jsonBlock ? jsonBlock[1] : content);
+      if (!structured || typeof structured !== 'object' || Array.isArray(structured))
+        structured = null;
     } catch {
       // Keep the full answer editable when the model returns malformed JSON.
     }
@@ -514,13 +519,28 @@ export async function draftTaskFromAssistant(answer) {
     80,
   );
   form.elements.description.value = String(structured?.description || content).slice(0, 6000);
-  if (/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(structured?.deadline || ''))
-    form.elements.deadline.value = structured.deadline;
+  const draftDate = (value) => {
+    if (
+      typeof value !== 'string' ||
+      !/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?$/i.test(
+        value,
+      )
+    )
+      return null;
+    const zoned = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value)
+      ? value
+      : value + (value.length === 16 ? ':00' : '') + '+08:00';
+    return Number.isFinite(Date.parse(zoned)) ? new Date(zoned).toISOString() : null;
+  };
+  const deadline = draftDate(structured?.deadline);
+  if (deadline) form.elements.deadline.value = dateTimeValue(deadline);
+  if (typeof structured?.reference === 'string' && /^https?:\/\//i.test(structured.reference))
+    form.elements.reference.value = structured.reference.slice(0, 500);
   if (Array.isArray(structured?.checklist))
     form.elements.checklistText.value = structured.checklist
       .filter((item) => typeof item === 'string')
       .slice(0, 10)
-      .map((item) => item.slice(0, 200))
+      .map((item) => item.slice(0, 120))
       .join('\n');
   if (Array.isArray(structured?.slots)) {
     const slots = structured.slots
@@ -538,9 +558,7 @@ export async function draftTaskFromAssistant(answer) {
           Number(slot.hours) <= 100
             ? Number(slot.hours)
             : 2,
-        stage_deadline: /^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(slot.stageDeadline || '')
-          ? slot.stageDeadline + ':00+08:00'
-          : null,
+        stage_deadline: draftDate(slot.stageDeadline),
       }));
     if (slots.length) form.querySelector('#slots').innerHTML = slots.map(slotFields).join('');
   }

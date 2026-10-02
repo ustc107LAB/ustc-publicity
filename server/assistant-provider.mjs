@@ -1,10 +1,15 @@
 import { isIP } from 'node:net';
+import { request as httpsRequest } from 'node:https';
+import { Readable, pipeline } from 'node:stream';
+import { createGunzip, createInflate, createBrotliDecompress } from 'node:zlib';
 import { decryptAssistantApiKey } from './assistant-credentials.mjs';
 import { fail } from './validation.mjs';
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 90000;
 
 export function completionText(payload) {
+  if (payload?.choices?.[0]?.finish_reason === 'length')
+    fail(502, '回答达到模型长度上限，未完整生成，请调整回答长度后重试');
   const content = payload?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || !content.trim()) fail(502, '小宣暂时没有生成有效回答');
   return content.trim();
@@ -20,13 +25,18 @@ export function usageFrom(payload) {
   if (!usage) return null;
   const prompt = Number(usage.prompt_tokens);
   const completion = Number(usage.completion_tokens);
-  if (!Number.isFinite(prompt) || !Number.isFinite(completion)) return null;
+  if (!Number.isFinite(prompt) || !Number.isFinite(completion) || prompt < 0 || completion < 0)
+    return null;
   return { prompt, completion };
 }
 
-export async function streamingCompletion(response, onDelta) {
+export async function streamingCompletion(response, onDelta, onUsage = () => {}) {
   if (!String(response.headers.get('content-type') || '').includes('text/event-stream')) {
     const payload = await response.json();
+    const usage = usageFrom(payload);
+    if (usage) onUsage(usage);
+    if (payload?.choices?.[0]?.finish_reason === 'length')
+      fail(502, '回答达到模型长度上限，未完整生成，请调整回答长度后重试');
     const answer = completionText(payload);
     onDelta(answer);
     return { answer, usage: usageFrom(payload) };
@@ -38,6 +48,7 @@ export async function streamingCompletion(response, onDelta) {
   let answer = '';
   let usage = null;
   let finished = false;
+  let completionFinished = false;
 
   function consume(line) {
     if (!line.startsWith('data:')) return;
@@ -55,7 +66,13 @@ export async function streamingCompletion(response, onDelta) {
     }
     if (payload?.error) throw Error('模型流式生成失败');
     const reported = usageFrom(payload);
-    if (reported) usage = reported;
+    if (reported) {
+      usage = reported;
+      onUsage(reported);
+    }
+    const reason = payload?.choices?.[0]?.finish_reason;
+    if (reason === 'length') fail(502, '回答达到模型长度上限，未完整生成，请调整回答长度后重试');
+    if (reason) completionFinished = true;
     const delta = completionDelta(payload);
     if (delta) {
       answer += delta;
@@ -63,23 +80,33 @@ export async function streamingCompletion(response, onDelta) {
     }
   }
 
-  while (!finished) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-    let newline;
-    while ((newline = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, newline).replace(/\r$/, '');
-      buffer = buffer.slice(newline + 1);
-      consume(line);
-      if (finished) break;
+  try {
+    while (!finished) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '');
+        buffer = buffer.slice(newline + 1);
+        consume(line);
+        if (finished) break;
+      }
+      if (done) {
+        if (buffer.trim()) consume(buffer.replace(/\r$/, ''));
+        break;
+      }
     }
-    if (done) {
-      if (buffer.trim()) consume(buffer.replace(/\r$/, ''));
-      break;
+    if (!finished && !completionFinished) fail(502, '模型回答中途结束，请再次尝试');
+    if (!answer.trim()) fail(502, '小宣暂时没有生成有效回答');
+    return { answer: answer.trim(), usage };
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      /* The provider may already have closed the stream. */
     }
+    reader.releaseLock();
   }
-  if (!answer.trim()) fail(502, '小宣暂时没有生成有效回答');
-  return { answer: answer.trim(), usage };
 }
 
 function privateHostname(hostname) {
@@ -104,11 +131,18 @@ function privateHostname(hostname) {
 }
 
 function privateAddress(address) {
-  return privateHostname(
-    String(address || '')
-      .toLowerCase()
-      .replace(/^::ffff:/, ''),
-  );
+  let value = String(address || '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  if (isIP(value) === 6) value = new URL(`https://[${value}]/`).hostname.slice(1, -1);
+  // URL normalizes mapped IPv4 literals to two hexadecimal IPv6 groups.
+  const mapped = value.match(/^::ffff:([a-f0-9]{1,4}):([a-f0-9]{1,4})$/);
+  if (mapped) {
+    const high = parseInt(mapped[1], 16),
+      low = parseInt(mapped[2], 16);
+    value = `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  }
+  return privateHostname(value.replace(/^::ffff:/, ''));
 }
 
 export function providerEndpoint(value, allowLocal = false) {
@@ -118,7 +152,7 @@ export function providerEndpoint(value, allowLocal = false) {
     if (base.protocol !== 'https:' && !(allowLocal && base.protocol === 'http:'))
       throw Error('insecure endpoint');
     if (base.username || base.password || base.search || base.hash) throw Error('invalid endpoint');
-    if (!allowLocal && privateHostname(base.hostname)) throw Error('private endpoint');
+    if (!allowLocal && privateAddress(base.hostname)) throw Error('private endpoint');
     endpoint = new URL('chat/completions', base);
   } catch {
     fail(400, '请求地址必须是可公开访问的 HTTPS API 根地址');
@@ -132,15 +166,98 @@ export async function assertPublicProvider(endpoint, dnsLookup, allowedHosts = [
   );
   if (allowlist.size && !allowlist.has(endpoint.hostname.toLowerCase()))
     fail(400, '请求地址不在服务器允许的模型域名列表中');
-  if (privateHostname(endpoint.hostname)) fail(400, '请求地址不能指向本机或内网');
+  if (privateAddress(endpoint.hostname)) fail(400, '请求地址不能指向本机或内网');
   let addresses;
   try {
-    addresses = await dnsLookup(endpoint.hostname, { all: true, verbatim: true });
+    const literal = endpoint.hostname.replace(/^\[|\]$/g, '');
+    addresses = isIP(literal)
+      ? [{ address: literal, family: isIP(literal) }]
+      : await dnsLookup(endpoint.hostname, { all: true, verbatim: true });
   } catch {
     fail(400, '请求地址的域名无法解析');
   }
-  if (!addresses?.length || addresses.some((entry) => privateAddress(entry.address)))
+  if (
+    !addresses?.length ||
+    addresses.some((entry) => !isIP(entry.address) || privateAddress(entry.address))
+  )
     fail(400, '请求地址解析到了本机或内网，已拒绝连接');
+  return addresses;
+}
+
+// Pin personal requests to the addresses just validated, while retaining the
+// original hostname for certificate verification. Never follow provider redirects.
+export async function fetchProvider(
+  endpoint,
+  options,
+  { personal, fetchImpl, dnsLookup, allowedHosts = [] },
+) {
+  const addresses = personal ? await assertPublicProvider(endpoint, dnsLookup, allowedHosts) : null;
+  if (!personal || fetchImpl !== globalThis.fetch)
+    return fetchImpl(endpoint, { ...options, redirect: 'error' });
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(
+      endpoint,
+      {
+        method: options.method,
+        headers: { 'Accept-Encoding': 'gzip, deflate, br', ...options.headers },
+        signal: options.signal,
+        lookup(_hostname, lookupOptions, callback) {
+          const checked = addresses.map(({ address }) => ({ address, family: isIP(address) }));
+          if (lookupOptions?.all) callback(null, checked);
+          else callback(null, checked[0].address, checked[0].family);
+        },
+      },
+      (res) => {
+        try {
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (value !== undefined)
+              headers.set(key, Array.isArray(value) ? value.join(', ') : value);
+          }
+          if (res.statusCode >= 300 && res.statusCode < 400) {
+            res.resume();
+            reject(
+              Object.assign(Error('模型地址发生重定向，请填写最终 HTTPS API 地址'), {
+                status: 502,
+              }),
+            );
+            return;
+          }
+          const encoding = String(headers.get('content-encoding') || '')
+            .toLowerCase()
+            .trim();
+          const decode =
+            encoding === 'gzip'
+              ? createGunzip()
+              : encoding === 'deflate'
+                ? createInflate()
+                : encoding === 'br'
+                  ? createBrotliDecompress()
+                  : null;
+          if (encoding && encoding !== 'identity' && !decode)
+            fail(502, '模型服务使用了不支持的响应压缩格式');
+          const body = decode ? pipeline(res, decode, () => {}) : res;
+          if (decode) {
+            headers.delete('content-encoding');
+            headers.delete('content-length');
+          }
+          const empty = [204, 205].includes(res.statusCode);
+          if (empty) body.resume();
+          resolve(
+            new Response(empty ? null : Readable.toWeb(body), {
+              status: res.statusCode,
+              headers,
+            }),
+          );
+        } catch (error) {
+          res.destroy();
+          reject(error);
+        }
+      },
+    );
+    req.once('error', reject);
+    req.end(options.body);
+  });
 }
 
 export function estimatedPromptUnits(messages) {

@@ -124,7 +124,10 @@ export function createAssistantControlRoutes({
         fail(409, '账号已启用本机直连，请刷新后明确选择请求方式');
       const savingPersonalProvider = !preferencesOnly && Boolean(current || suppliedApiKey);
       if (!preferencesOnly && !savingPersonalProvider && (browserMode || !sharedProviderEnabled))
-        fail(400, '当前没有可用的共享模型，请填写 API Key');
+        fail(
+          400,
+          browserMode ? '本机直连需要填写个人 API Key' : '当前没有可用的共享模型，请填写 API Key',
+        );
       const nextBaseUrl = savingPersonalProvider
         ? str(input.baseUrl, '请求地址', 500).replace(/\/+$/, '')
         : baseUrl;
@@ -218,7 +221,10 @@ export function createAssistantControlRoutes({
       if (provider.personal)
         await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
       try {
-        return await testProviderConnection(provider, fetchImpl);
+        return await testProviderConnection(provider, fetchImpl, 30000, {
+          dnsLookup,
+          allowedHosts: allowedProviderHosts,
+        });
       } catch (error) {
         run(
           'INSERT INTO assistant_provider_errors (id,user_id,status,created_at) VALUES (?,?,?,?)',

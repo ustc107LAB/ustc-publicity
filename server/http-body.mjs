@@ -1,7 +1,33 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, unlink } from 'node:fs/promises';
+import { mkdir, open, unlink, readdir, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fail } from './validation.mjs';
+
+export async function cleanupPendingUploads(uploadDir, staleBefore = Date.now() - 24 * 3600000) {
+  const directory = join(uploadDir, '.pending');
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return 0;
+    throw error;
+  }
+  let removed = 0;
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^upload-[a-f0-9-]{36}\.part$/i.test(entry.name)) continue;
+    const file = join(directory, entry.name);
+    try {
+      const metadata = await lstat(file);
+      if (metadata.isFile() && metadata.mtimeMs < staleBefore) {
+        await unlink(file);
+        removed++;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  return removed;
+}
 
 export async function body(req, maxBytes = 32768) {
   const chunks = [];

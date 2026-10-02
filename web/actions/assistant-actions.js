@@ -9,7 +9,7 @@ import { navigate } from '../router.js';
 import { S } from '../state.js';
 import { $, avatar, esc, fmt, notify } from '../ui.js';
 import { formEnd, modal } from './shared.js';
-import { settingsForm } from '../views/assistant-settings.js';
+import { settingsForm, updateSettingsTransport } from '../views/assistant-settings.js';
 import { draftTaskFromAssistant } from './task-actions.js';
 import { isTaskManager } from '../ui.js';
 
@@ -29,6 +29,11 @@ let entryContext = null;
 let returnHash = '#all';
 let renderedConversationId = null;
 let assistantEpoch = 0;
+const questionDrafts = new Map();
+export function preserveAssistantQuestion(value) {
+  if (activeConversation && !pending)
+    questionDrafts.set(activeConversation.id, String(value || ''));
+}
 const operationMode = () =>
   activeConversation?.operationMode || activeConversation?.operation_mode || 'chat';
 export const isNearBottom = (element) =>
@@ -242,10 +247,14 @@ function assistantWorkspaceMarkup() {
   const sendButton = pending
     ? '<button class="danger assistant-stop" type="button" data-action="assistant-stop">停止生成</button>'
     : `<button class="primary" type="submit" ${settings?.source === 'none' ? 'disabled' : ''}>发送</button>`;
-  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">${xiaoxuanPortrait()}</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${visibleConversations.length ? visibleConversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><button type="button" class="assistant-history-backdrop" data-action="assistant-toggle-history" aria-label="关闭对话记录"></button>${modeSwitch}<main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录" aria-expanded="false">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${entryContext?.taskId ? `<div class="assistant-task-context">当前关联任务：<button data-action="assistant-navigate" data-hash="#task/${entryContext.taskId}">${esc(S.detail?.id === entryContext.taskId ? S.detail.title : '查看任务')}</button></div>` : ''}${configurationNotice}<div class="sr-only" id="assistant-reader-status" role="status" aria-live="polite" aria-atomic="true">${esc(announcement)}</div><div class="assistant-conversation assistant-page-conversation" role="log" aria-live="off">${conversation}${pendingMessage}</div><button type="button" id="assistant-latest" class="assistant-latest" data-action="assistant-latest" hidden>查看最新回答 ↓</button><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="${work ? '描述任务操作，或告诉小宣要写的推文、新闻稿' : '输入问题，或添加附件后发送'}" ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(lastFailedQuestion)}</textarea>${sendButton}</div><div class="assistant-attachment-controls"><label class="assistant-attach-button">＋ 添加附件<input type="file" name="attachments" accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" multiple ${pending || settings?.source === 'none' ? 'disabled' : ''}></label><span>附件最多 5 个，单个不超过 10 MiB；${settings?.preferences?.visionEnabled ? '识图已开启，图片和扫描件会发送给当前模型（需模型支持）' : '识图未开启，图片和扫描件无法读取内容'}${work ? '；文稿可下载 Word、PDF 草稿，任务或成果附件在确认操作后提交' : ''}</span></div><div class="assistant-selected-files">${selectedFileMarkup()}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div></form></main></div>`;
+  return `<div class="assistant-workspace"><aside class="assistant-history-panel"><div class="assistant-history-brand"><button type="button" data-action="assistant-back" aria-label="返回协作台">←</button><div class="assistant-avatar" aria-hidden="true">${xiaoxuanPortrait()}</div><div><strong>问问小宣</strong><span>宣传部协作助手</span></div></div><button type="button" class="assistant-new-conversation" data-action="assistant-new-conversation" ${pending ? 'disabled' : ''}>＋ 开启新对话</button><div class="assistant-history-list">${visibleConversations.length ? visibleConversations.map(conversationItem).join('') : '<div class="assistant-history-empty">还没有历史对话</div>'}</div><div class="assistant-provider-summary"><span>${esc(settingsStatus())}</span>${usageLabel ? `<small>${esc(usageLabel)}</small>` : ''}<button type="button" data-action="assistant-settings">模型设置</button></div></aside><button type="button" class="assistant-history-backdrop" data-action="assistant-toggle-history" aria-label="关闭对话记录"></button>${modeSwitch}<main class="assistant-chat-panel"><header class="assistant-chat-header"><button type="button" class="assistant-mobile-history" data-action="assistant-toggle-history" aria-label="打开对话记录" aria-expanded="false">☰</button><div><span>当前对话</span><h1>${esc(activeConversation?.title || '新对话')}</h1></div><div class="assistant-chat-header-actions"><span>${esc(settings?.model || '未配置模型')}</span><button type="button" data-action="assistant-settings">⚙ 设置</button></div></header>${entryContext?.taskId ? `<div class="assistant-task-context">当前关联任务：<button data-action="assistant-navigate" data-hash="#task/${entryContext.taskId}">${esc(S.detail?.id === entryContext.taskId ? S.detail.title : '查看任务')}</button></div>` : ''}${configurationNotice}<div class="sr-only" id="assistant-reader-status" role="status" aria-live="polite" aria-atomic="true">${esc(announcement)}</div><div class="assistant-conversation assistant-page-conversation" role="log" aria-live="off">${conversation}${pendingMessage}</div><button type="button" id="assistant-latest" class="assistant-latest" data-action="assistant-latest" hidden>查看最新回答 ↓</button><form class="assistant-form assistant-page-form" data-form="assistant"><label class="sr-only" for="assistant-question">向小宣提问</label><div class="assistant-input-row"><textarea id="assistant-question" name="question" maxlength="800" rows="2" placeholder="${work ? '描述任务操作，或告诉小宣要写的推文、新闻稿' : '输入问题，或添加附件后发送'}" ${pending || settings?.source === 'none' ? 'disabled' : ''}>${pending ? '' : esc(questionDrafts.get(activeConversation?.id) ?? lastFailedQuestion)}</textarea>${sendButton}</div><div class="assistant-attachment-controls"><label class="assistant-attach-button">＋ 添加附件<input type="file" name="attachments" accept=".pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.gif,.webp" multiple ${pending || settings?.source === 'none' ? 'disabled' : ''}></label><span>附件最多 5 个，单个不超过 10 MiB；${settings?.preferences?.visionEnabled ? '识图已开启，图片和扫描件会发送给当前模型（需模型支持）' : '识图未开启，图片和扫描件无法读取内容'}${work ? '；文稿可下载 Word、PDF 草稿，任务或成果附件在确认操作后提交' : ''}</span></div><div class="assistant-selected-files">${selectedFileMarkup()}</div><div class="form-error" role="alert">${esc(lastError)}${retry}</div></form></main></div>`;
 }
 
 function renderAssistantWorkspace() {
+  if (S.view !== 'assistant' || location.hash !== '#assistant' || !S.me) return;
+  const input = $('#assistant-question');
+  if (!pending && input && !input.disabled && renderedConversationId)
+    questionDrafts.set(renderedConversationId, input.value);
   const previous = $('.assistant-page-conversation');
   const follow = renderedConversationId !== activeConversation?.id || isNearBottom(previous);
   const oldTop = previous?.scrollTop || 0;
@@ -340,9 +349,18 @@ export function resetAssistant() {
   currentRequest = null;
   entryContext = null;
   returnHash = '#all';
+  renderedConversationId = null;
+  questionDrafts.clear();
+}
+
+export function refreshAssistantTransport(form) {
+  updateSettingsTransport(form, settings);
 }
 
 export async function handleAssistantAction(action, button) {
+  const epoch = assistantEpoch;
+  const userId = S.me?.id;
+  const isCurrent = () => epoch === assistantEpoch && userId === S.me?.id;
   if (action === 'assistant-mode') {
     if (pending || messages.length || !activeConversation) return true;
     const mode = button.dataset.mode;
@@ -357,11 +375,13 @@ export async function handleAssistantAction(action, button) {
         'PUT',
         { mode },
       );
+      if (!isCurrent()) return true;
       activeConversation.operationMode = mode;
       conversations = conversations.map((item) =>
         item.id === activeConversation.id ? { ...item, operationMode: mode } : item,
       );
     }
+    if (!isCurrent()) return true;
     selectedAssistantFiles = [];
     lastError = '';
     lastFailedQuestion = '';
@@ -394,11 +414,13 @@ export async function handleAssistantAction(action, button) {
         'POST',
         { checklistConfirmed },
       );
+      if (!isCurrent()) return true;
       message.proposal = result.proposal;
       lastError = '';
       notify(action === 'assistant-work-confirm' ? '操作已执行' : '操作已取消');
       renderAssistantWorkspace();
     } catch (error) {
+      if (!isCurrent()) return true;
       lastError = error.message || '操作失败，请重新生成方案';
       try {
         await loadConversation(activeConversation.id);
@@ -420,8 +442,10 @@ export async function handleAssistantAction(action, button) {
     try {
       if (!navigator.clipboard?.writeText) throw Error();
       await navigator.clipboard.writeText(message.content);
+      if (!isCurrent()) return true;
       notify('回答已复制');
     } catch {
+      if (!isCurrent()) return true;
       modal(
         '复制回答',
         `<p class="small">当前浏览器限制自动复制，请全选后按 Ctrl+C 或长按复制。</p><textarea class="copy-answer-text" readonly>${esc(message.content)}</textarea>`,
@@ -450,7 +474,9 @@ export async function handleAssistantAction(action, button) {
     return true;
   }
   if (action === 'assistant-back') {
-    location.hash = safeHash(returnHash) || '#all';
+    const target = safeHash(returnHash) || '#all';
+    if (location.hash === target) await navigate();
+    else location.hash = target;
     return true;
   }
   if (action === 'assistant-new-conversation') {
@@ -469,6 +495,7 @@ export async function handleAssistantAction(action, button) {
     const result = await api('/api/assistant/conversations', 'POST', {
       mode: operationMode(),
     });
+    if (!isCurrent()) return true;
     activeConversation = result.conversation;
     conversations = [
       { ...result.conversation, messageCount: 0 },
@@ -486,6 +513,7 @@ export async function handleAssistantAction(action, button) {
   if (action === 'assistant-select-conversation') {
     selectedAssistantFiles = [];
     await loadConversation(button.dataset.id);
+    if (!isCurrent()) return true;
     entryContext = { view: 'assistant' };
     lastError = '';
     lastFailedQuestion = '';
@@ -505,6 +533,9 @@ export async function handleAssistantAction(action, button) {
   }
   if (action === 'assistant-settings') {
     modal('小宣模型设置', settingsForm(settings), true, 'dialog-assistant-settings');
+    refreshAssistantTransport(
+      $('#dialog')?.querySelector?.('form[data-form="assistant-settings"]'),
+    );
     return true;
   }
   if (action === 'assistant-remove-settings' || action === 'assistant-remove-browser-settings') {
@@ -525,6 +556,7 @@ export async function handleAssistantAction(action, button) {
     const input = $('#assistant-question');
     if (input) {
       input.value = button.dataset.question || '';
+      preserveAssistantQuestion(input.value);
       input.focus();
     }
     return true;
@@ -547,6 +579,7 @@ export async function handleAssistantAction(action, button) {
       'POST',
       { rating: 'up', reason: '' },
     );
+    if (!isCurrent()) return true;
     const message = messages.find((item) => item.id === button.dataset.id);
     if (message) message.feedback = result.feedback;
     notify('感谢反馈');
@@ -562,12 +595,14 @@ export async function handleAssistantAction(action, button) {
   }
   if (action === 'assistant-reindex-materials') {
     const result = await api('/api/materials/reindex', 'POST', {});
+    if (!isCurrent()) return true;
     const ready = result.files.filter((item) => item.status === 'ready').length;
     notify(`资料索引已更新：${ready} 个文件可检索`);
     return true;
   }
   if (action === 'assistant-quality') {
     const quality = await api('/api/assistant/quality');
+    if (!isCurrent() || S.view !== 'assistant' || location.hash !== '#assistant') return true;
     const lowRatings = quality.lowRatings.length
       ? quality.lowRatings
           .map(
@@ -609,7 +644,13 @@ async function submitQuestion(data) {
         ? '请将这些文件作为任务或成果附件；如果缺少目标或必要信息，请先询问我。'
         : '请概述我上传的附件。'
       : '');
-  if (pending || settings?.source === 'none') return;
+  if (pending) return;
+  if (settings?.source === 'none') {
+    preserveAssistantQuestion(question);
+    lastError = '请先完成模型设置，再发送问题';
+    renderAssistantWorkspace();
+    return;
+  }
   if (!question) {
     lastError = '请输入问题或添加附件';
     renderAssistantWorkspace();
@@ -623,6 +664,8 @@ async function submitQuestion(data) {
     attachments: files.map((file) => ({ original_name: file.name })),
   };
   messages.push(userMessage);
+  if (questionDrafts.get(activeConversation.id) === question)
+    questionDrafts.delete(activeConversation.id);
   // A new send should bring its answer into view, even if the user was reading earlier messages.
   renderedConversationId = null;
   pending = true;
@@ -680,6 +723,7 @@ async function submitQuestion(data) {
         }
         streamingAnswer += event.content;
         const output = $('#assistant-stream-output');
+        output?.closest?.('.assistant-thinking')?.classList?.add('is-streaming');
         if (output) output.innerHTML = esc(streamingAnswer).replace(/\n/g, '<br>');
         if (conversation && follow) conversation.scrollTop = conversation.scrollHeight;
         const latest = document.getElementById?.('assistant-latest');
@@ -740,6 +784,9 @@ async function submitQuestion(data) {
 
 export async function submitAssistantForm(form, data) {
   const type = form.dataset.form;
+  const epoch = assistantEpoch;
+  const userId = S.me?.id;
+  const isCurrent = () => epoch === assistantEpoch && userId === S.me?.id;
   if (type === 'assistant') {
     await submitQuestion(data);
     return;
@@ -758,9 +805,16 @@ export async function submitAssistantForm(form, data) {
         : {}),
     };
     const localMode = data.transport === 'browser';
-    if (!localMode && settings?.source === 'browser' && !String(data.apiKey || '').trim())
-      throw Error('切换到服务器模式时，请重新填写用于服务器请求的 Key');
-    settings = await api('/api/assistant/settings', 'PUT', payload);
+    if (
+      localMode &&
+      settings?.source !== 'browser' &&
+      !settings?.hasBrowserConfig &&
+      !String(data.apiKey || '').trim()
+    )
+      throw Error('本机直连需要填写个人 API Key');
+    const savedSettings = await api('/api/assistant/settings', 'PUT', payload);
+    if (!isCurrent()) return;
+    settings = savedSettings;
     clearBrowserModel(S.me.id);
     const keyInput = form.querySelector?.('[name="apiKey"]');
     if (keyInput) keyInput.value = '';
@@ -770,24 +824,28 @@ export async function submitAssistantForm(form, data) {
         ? await testBrowserModel(await browserModel())
         : await api('/api/assistant/settings/test', 'POST', {});
     } catch (error) {
+      if (!isCurrent()) return;
       form.querySelector('.form-error').textContent =
         `设置已保存；本次连接检测未确认可用：${error.message}。可重试检测或直接提问。`;
       renderAssistantWorkspace();
       return;
     }
+    if (!isCurrent()) return;
     $('#dialog')?.close();
     notify(`模型设置已保存，接口已响应（${connection.latencyMs} ms）；可发送问题验证回答`);
     renderAssistantWorkspace();
     return;
   }
   if (type === 'assistant-settings-delete' || type === 'assistant-browser-settings-delete') {
-    settings = await api(
+    const savedSettings = await api(
       type === 'assistant-browser-settings-delete'
         ? '/api/assistant/browser-settings'
         : '/api/assistant/settings',
       'DELETE',
       {},
     );
+    if (!isCurrent()) return;
+    settings = savedSettings;
     clearBrowserModel(S.me.id);
     $('#dialog')?.close();
     notify('个人模型设置已删除');
@@ -800,6 +858,7 @@ export async function submitAssistantForm(form, data) {
       'POST',
       { rating: 'down', reason: data.reason || '' },
     );
+    if (!isCurrent()) return;
     const message = messages.find((item) => item.id === form.dataset.id);
     if (message) message.feedback = result.feedback;
     $('#dialog')?.close();
@@ -810,6 +869,8 @@ export async function submitAssistantForm(form, data) {
   if (type === 'assistant-conversation-delete') {
     const selectedId = form.dataset.id;
     await api('/api/assistant/conversations/' + encodeURIComponent(selectedId), 'DELETE', {});
+    if (!isCurrent()) return;
+    questionDrafts.delete(selectedId);
     conversations = conversations.filter((item) => item.id !== selectedId);
     if (activeConversation?.id === selectedId) {
       const mode = operationMode();
@@ -818,6 +879,7 @@ export async function submitAssistantForm(form, data) {
       messages = [];
       await ensureConversation(mode);
     }
+    if (!isCurrent()) return;
     $('#dialog')?.close();
     notify('对话已删除');
     renderAssistantWorkspace();
