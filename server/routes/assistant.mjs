@@ -16,6 +16,7 @@ import {
   ASSISTANT_TOOL_DEFINITIONS,
   collectAssistantContext,
   runAssistantToolCalls,
+  isWorkflowInstruction,
 } from '../assistant-tools.mjs';
 import { retrieveIndexedMaterials } from '../assistant-material-index.mjs';
 import {
@@ -174,6 +175,7 @@ export function createAssistantRoutes({
     hasInflight,
     reserveSharedBudget,
     releaseSharedBudget,
+    sharedBudgetSnapshot,
   } = createAssistantGuardrails({
     sharedUsageForToday,
     toolDefinitions: ASSISTANT_TOOL_DEFINITIONS,
@@ -283,7 +285,7 @@ export function createAssistantRoutes({
     sharedUsageForToday,
   });
 
-  return async function assistant({ path, method, req, res, user }) {
+  const assistant = async function ({ path, method, req, res, user }) {
     const workResult = await workRoutes.route({ path, method, req, res, user });
     if (workResult !== undefined) return workResult;
     const controlResult = await controlRoute({ path, method, req, res, user });
@@ -430,6 +432,7 @@ export function createAssistantRoutes({
           preferences.shareLiveData &&
           mode === 'workspace' &&
           assistantContext.sources.length === 0 &&
+          !isWorkflowInstruction(question) &&
           LIVE_TOOL_HINT.test(question);
         const completionLimit =
           preferences.answerStyle === 'unlimited'
@@ -903,4 +906,6 @@ export function createAssistantRoutes({
       await attachmentService.removeIncomingUploads(uploaded);
     }
   };
+  assistant.snapshot = sharedBudgetSnapshot;
+  return assistant;
 }

@@ -1423,3 +1423,108 @@ test('小宣问答拒绝超长问题和伪造的历史角色', async (t) => {
   assert.equal(badContext.status, 400);
   assert.match(badContext.body.error, /任务编号格式无效/);
 });
+
+test('内置快捷提问和自然查询直接使用正确的知识或权限过滤数据', async (t) => {
+  let upstream;
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async (_url, options) => {
+      upstream = JSON.parse(options.body);
+      return contentResponse('请以协作台页面和提供的数据为准。');
+    },
+  });
+  t.after(async () => {
+    f.app.close();
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+  const minister = (await f.call('/api/web/demo', { account: 'minister' })).cookie;
+  const cases = [
+    ['新成员如何提交成果？', null, /提交/, f.cookie],
+    ['帮我整理本周工作', 'LIVE-MY-WORK', /myWork/, f.cookie],
+    ['哪些成果等我审核？', 'LIVE-REVIEW-QUEUE', /reviewQueue/, minister],
+    ['林同学提交了什么', 'LIVE-MEMBER-SUBMISSIONS', /memberSubmissions/, f.cookie],
+  ];
+  for (const [question, source, content, cookie] of cases) {
+    const result = await f.call('/api/assistant/chat', { question }, cookie);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(result.body.mode, 'workspace', question);
+    assert.match(upstream.messages[0].content, content);
+    assert.equal(upstream.tools, undefined, question);
+    assert.equal(result.body.usedLiveData, Boolean(source));
+    if (source) assert.ok(result.body.sources.some((item) => item.id === source));
+    else
+      assert.doesNotMatch(
+        upstream.messages[0].content,
+        /memberSubmissions|LIVE-MEMBER-SUBMISSIONS/,
+      );
+  }
+  const settings = await f.call(
+    '/api/assistant/settings',
+    { shareLiveData: false, preferencesOnly: true },
+    f.cookie,
+    'PUT',
+  );
+  assert.equal(settings.status, 200);
+  const privateResult = await f.call(
+    '/api/assistant/chat',
+    { question: '帮我整理本周工作' },
+    f.cookie,
+  );
+  assert.equal(privateResult.body.usedLiveData, false);
+  assert.doesNotMatch(upstream.messages[0].content, /LIVE-MY-WORK/);
+});
+
+test('部长运行状态可见不限长度共享占用，普通成员无权读取，结束后恢复', async (t) => {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let started;
+  const startedPromise = new Promise((resolve) => {
+    started = resolve;
+  });
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async () => {
+      started();
+      await gate;
+      return contentResponse('回答已完成。');
+    },
+  });
+  t.after(async () => {
+    release();
+    f.app.close();
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+  const minister = (await f.call('/api/web/demo', { account: 'minister' })).cookie;
+  const preferences = await f.call(
+    '/api/assistant/settings',
+    { preferencesOnly: true, answerStyle: 'unlimited' },
+    f.cookie,
+    'PUT',
+  );
+  assert.equal(preferences.status, 200);
+  const pending = f.call('/api/assistant/chat', { question: '一加一等于多少？' }, f.cookie);
+  try {
+    await startedPromise;
+    const metrics = await f.call('/api/admin/metrics', undefined, minister);
+    assert.equal(metrics.body.assistant.unlimitedInFlight, true);
+    assert.ok(metrics.body.assistant.reservedTokens > 0);
+    assert.ok(Number.isFinite(Date.parse(metrics.body.assistant.unlimitedStartedAt)));
+    const operations = await f.call('/api/admin/operations', undefined, minister);
+    assert.deepEqual(operations.body.assistant, metrics.body.assistant);
+    assert.equal((await f.call('/api/admin/metrics', undefined, f.cookie)).status, 403);
+    assert.equal((await f.call('/api/admin/operations', undefined, f.cookie)).status, 403);
+  } finally {
+    release();
+  }
+  assert.equal((await pending).status, 200);
+  const metrics = await f.call('/api/admin/metrics', undefined, minister);
+  assert.deepEqual(metrics.body.assistant, {
+    reservedTokens: 0,
+    unlimitedInFlight: false,
+    unlimitedStartedAt: null,
+  });
+});

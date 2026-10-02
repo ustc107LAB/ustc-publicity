@@ -1,5 +1,6 @@
 import { canManageTask, isMinister, isTaskManager } from './permissions.mjs';
 import { memberSubmissionHistory, myTaskHistory } from './assistant-history.mjs';
+import { taskState } from './tasks/domain.mjs';
 
 const TOOL_TASK_ID = /^[a-f0-9-]{36}$/i;
 
@@ -76,14 +77,15 @@ export const ASSISTANT_TOOL_DEFINITIONS = Object.freeze([
 
 const intentPatterns = Object.freeze({
   my_work:
-    /我的.{0,4}(任务|工作|待办|认领)|我有.{0,4}(任务|工作|待办)|待办|被退回|需要修改|重新提交|快到期|即将截止/,
+    /我的.{0,4}(任务|工作|待办|认领)|我有.{0,4}(任务|工作|待办)|(?:整理|安排|梳理).{0,8}(?:本周|这周|本星期|今天|今日).{0,4}(?:工作|任务)|待办|被退回|需要修改|重新提交|快到期|即将截止/,
   my_history:
     /(?:我|本人|自己).{0,16}(?:做过|干过|干了|做了|参与过|参与了|历史|以前|过去|工时|累计|完成过)|(?:今年|去年|本月|上个?月|20\d{2}年).{0,12}(?:我|本人|自己).{0,12}(?:任务|工作|工时|成果)|历史任务|个人工时|累计工时|工作记录|工作总结/,
   member_submissions:
-    /(?:上传|提交|交付).{0,6}(?:什么|哪些|哪份).{0,5}(?:成果|作品|附件)|(?:同学|成员).{0,12}(?:成果|作品)|(?:成果|作品).{0,8}(?:同学|成员)/,
+    /(?:上传|提交|交付).{0,6}(?:什么|哪些|哪份).{0,5}(?:成果|作品|附件)|(?:同学|成员).{0,12}(?:成果|作品)|(?:成果|作品).{0,8}(?:同学|成员)|(?:提交|上传|交付).{0,5}(?:什么|哪些|哪份)(?:[？?]|$)/,
   notifications:
     /(?:我的|有|多少|查看|最近|未读|协作台|站内).{0,6}(?:通知|消息|提醒)|(?:通知|消息|提醒).{0,6}(?:多少|未读|有哪些|查看)/,
-  review_queue: /待审核|审核.{0,5}(成果|任务|几个|哪些)|谁.{0,4}(没提交|未提交)|还没提交/,
+  review_queue:
+    /待审核|等.{0,3}审核|审核.{0,5}(成果|任务|几个|哪些)|谁.{0,4}(没提交|未提交)|还没提交/,
   available_tasks:
     /可认领|可以认领|能认领|空缺|还有什么任务|哪些任务|任务还缺|缺几人|缺多少人|剩余名额/,
 });
@@ -95,80 +97,16 @@ const claimLabels = Object.freeze({
   approved: '已验收',
 });
 
-const MATERIAL_REQUEST = /工作资料|资料|规范|模板|示例|范例|要求|标准|排版|文案|摄影|海报/;
-const GENERIC_QUERY_TERMS = new Set([
-  '什么',
-  '怎么',
-  '如何',
-  '一下',
-  '可以',
-  '帮我',
-  '这个',
-  '那个',
-  '有关',
-  '相关',
-  '工作',
-  '资料',
-]);
-
-function materialTerms(value) {
-  const normalized = String(value || '')
-    .toLowerCase()
-    .replace(/[\s\p{P}\p{S}]+/gu, ' ');
-  const terms = new Set(normalized.match(/[a-z0-9]{2,}/g) || []);
-  for (const sequence of normalized.match(/[\p{Script=Han}]{2,}/gu) || []) {
-    if (sequence.length <= 12) terms.add(sequence);
-    for (let index = 0; index < sequence.length - 1; index += 1)
-      terms.add(sequence.slice(index, index + 2));
-  }
-  GENERIC_QUERY_TERMS.forEach((term) => terms.delete(term));
-  return [...terms];
-}
-
-function materialScore(material, question) {
-  const terms = materialTerms(question);
-  const title = material.title.toLowerCase();
-  const description = material.description.toLowerCase();
-  const attachments = material.attachment_names.toLowerCase();
-  let score = 0;
-  for (const term of terms) {
-    if (title.includes(term)) score += 8;
-    if (description.includes(term)) score += 3;
-    if (attachments.includes(term)) score += 4;
-  }
-  if (MATERIAL_REQUEST.test(question)) score += 1;
-  return score;
-}
-
-export function retrieveWorkMaterials({ all }, question, limit = 3) {
-  const rows = all(
-    `SELECT m.id,m.category,m.title,m.description,m.link,m.updated_at,
-      COALESCE((SELECT GROUP_CONCAT(a.original_name,'\n')
-        FROM work_material_attachments wma JOIN attachments a ON a.id=wma.attachment_id
-        WHERE wma.work_material_id=m.id),'') AS attachment_names
-     FROM work_materials m ORDER BY m.updated_at DESC,m.id DESC`,
-  );
-  return rows
-    .map((material, index) => ({ material, index, score: materialScore(material, question) }))
-    .filter((item) => item.score > 0)
-    .sort((left, right) => right.score - left.score || left.index - right.index)
-    .slice(0, limit)
-    .map(({ material }) => ({
-      id: material.id,
-      category: material.category,
-      title: material.title,
-      description: material.description.slice(0, 1800),
-      link: material.link.slice(0, 500),
-      attachments: material.attachment_names
-        ? material.attachment_names.split('\n').slice(0, 5)
-        : [],
-      updatedAt: material.updated_at,
-    }));
+export function isWorkflowInstruction(question) {
+  return /(?:如何|怎么|怎样).{0,10}(?:提交|上传|交付|审核)/.test(question);
 }
 
 export function detectAssistantIntents(question, context = {}) {
   const intents = [];
   for (const [intent, pattern] of Object.entries(intentPatterns)) {
+    // Instructions about submitting/reviewing are knowledge questions, not history lookups.
+    if (['member_submissions', 'review_queue'].includes(intent) && isWorkflowInstruction(question))
+      continue;
     if (pattern.test(question)) intents.push(intent);
   }
   if (
@@ -209,7 +147,8 @@ function taskContext({ get, all }, user, taskId) {
   const slots = all(
     `SELECT s.id,s.name,s.capacity,
       (SELECT COUNT(*) FROM claims c WHERE c.slot_id=s.id AND c.status!='withdrawn') AS filled,
-      (SELECT COUNT(*) FROM claims c WHERE c.slot_id=s.id AND c.status='approved') AS approved
+      (SELECT COUNT(*) FROM claims c WHERE c.slot_id=s.id AND c.status='approved') AS approved,
+      (SELECT COUNT(*) FROM claims c WHERE c.slot_id=s.id AND c.status='submitted') AS submitted
      FROM slots s WHERE s.task_id=? AND s.deleted_at IS NULL ORDER BY s.rowid`,
     task.id,
   );
@@ -242,20 +181,20 @@ function taskContext({ get, all }, user, taskId) {
       }))
     : undefined;
   const complete = slots.length > 0 && slots.every((slot) => slot.approved >= slot.capacity);
+  const capacity = slots.reduce((total, slot) => total + slot.capacity, 0);
+  const filled = slots.reduce((total, slot) => total + slot.filled, 0);
   return {
     id: task.id,
     title: task.title,
-    status:
-      task.status === 'withdrawn'
-        ? '已撤回'
-        : complete
-          ? '已完成'
-          : Date.parse(task.deadline) < Date.now()
-            ? '已逾期'
-            : '进行中',
+    ...taskState(task, {
+      complete,
+      capacity,
+      filled,
+      pending: slots.some((slot) => slot.submitted),
+    }),
     deadline: task.deadline,
-    capacity: slots.reduce((total, slot) => total + slot.capacity, 0),
-    filled: slots.reduce((total, slot) => total + slot.filled, 0),
+    capacity,
+    filled,
     slots: slots.map((slot) => ({
       name: slot.name,
       capacity: slot.capacity,

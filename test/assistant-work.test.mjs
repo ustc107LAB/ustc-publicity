@@ -16,7 +16,7 @@ import { createAttachmentService } from '../server/attachments.mjs';
 import { createTaskRoutes } from '../server/routes/tasks.mjs';
 import { createStatements } from '../server/store.mjs';
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   let answer = { kind: 'ask', message: '请说明要做什么。' };
   let lastPayload;
   const payloads = [];
@@ -41,6 +41,7 @@ async function fixture(t) {
         },
       );
     },
+    ...options,
   });
   await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -832,6 +833,7 @@ test('Work 模式五类操作必须由本人确认，且确认只执行一次', 
     action: 'create',
     data: {
       title: 'Work 测试任务',
+      reference: null,
       description: '撰写活动新闻稿',
       deadline: future,
       slots: [{ name: '撰稿', capacity: 1, hours: 2 }],
@@ -878,7 +880,7 @@ test('Work 模式五类操作必须由本人确认，且确认只执行一次', 
   const edit = await f.plan(minister, managerConversation, {
     kind: 'proposal',
     action: 'edit',
-    data: { taskId, changes: { description: '修改后的新闻稿要求' } },
+    data: { taskId, changes: { description: '修改后的新闻稿要求', reference: null } },
   });
   assert.equal(edit.done.proposal.status, 'pending');
   assert.equal(
@@ -925,10 +927,16 @@ test('Work 模式五类操作必须由本人确认，且确认只执行一次', 
     1,
   );
 
+  const linkOnly = await f.plan(staff, staffConversation, {
+    kind: 'proposal',
+    action: 'submit',
+    data: { claimId, note: null, link: 'https://example.com/work', hours: 2, changeSummary: null },
+  });
+  assert.equal(linkOnly.done.proposal.status, 'pending');
   const submit = await f.plan(staff, staffConversation, {
     kind: 'proposal',
     action: 'submit',
-    data: { claimId, note: '新闻稿已完成', link: '', hours: 2 },
+    data: { claimId, note: '新闻稿已完成', link: null, changeSummary: null, hours: 2 },
   });
   assert.deepEqual(submit.done.proposal.checklist, ['已校对']);
   assert.equal(
@@ -962,10 +970,16 @@ test('Work 模式五类操作必须由本人确认，且确认只执行一次', 
     1,
   );
 
+  const missingRevisionNote = await f.plan(minister, managerConversation, {
+    kind: 'proposal',
+    action: 'review',
+    data: { claimId, decision: 'revision', note: null },
+  });
+  assert.match(missingRevisionNote.error.error, /审核意见不能为空/);
   const review = await f.plan(minister, managerConversation, {
     kind: 'proposal',
     action: 'review',
-    data: { claimId, decision: 'approved', note: '内容符合要求' },
+    data: { claimId, decision: 'approved', note: null },
   });
   assert.match(review.done.proposal.preview, /新闻稿已完成/);
   assert.equal(f.app.db.prepare('SELECT COUNT(*) AS n FROM reviews').get().n, 0);
@@ -1473,4 +1487,34 @@ test('Work 模式可经账号本机直连规划，服务器不代发模型请求
   assert.equal(events.at(-1).type, 'done');
   assert.equal(events.at(-1).answer, '请说明想接取哪个岗位。');
   assert.equal(outbound, 0);
+});
+
+test('Work 无效或过大的超时配置不会立即中止普通请求', async (t) => {
+  for (const llmTimeoutMs of [NaN, Infinity, 0, -1, 2 ** 32]) {
+    await t.test(String(llmTimeoutMs), async (t) => {
+      const f = await fixture(t, {
+        llmTimeoutMs,
+        llmFetch: async (_url, options) => {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          assert.equal(options.signal.aborted, false);
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({ kind: 'ask', message: '请说明需要执行的工作。' }),
+                  },
+                },
+              ],
+            }),
+          );
+        },
+      });
+      const user = await f.login('member-b');
+      const conversationId = await f.conversation(user);
+      const result = await f.plan(user, conversationId, {});
+      assert.ok(result.done, JSON.stringify(result));
+      assert.equal(result.error, undefined);
+    });
+  }
 });

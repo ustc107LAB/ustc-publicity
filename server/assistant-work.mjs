@@ -25,6 +25,7 @@ import {
   completionText,
   estimatedTokens,
   usageFrom,
+  DEFAULT_REQUEST_TIMEOUT_MS,
 } from './assistant-provider.mjs';
 import {
   executeWorkProposal,
@@ -48,6 +49,17 @@ const ACTION_LABELS = {
   submit: '提交成果',
   review: '审核成果',
 };
+
+export function recoverInterruptedWorkProposals({ run }) {
+  // Never retry an interrupted write: it may have committed before the crash.
+  return run(
+    "UPDATE assistant_work_proposals SET status='failed',completed_at=?,result_json=? WHERE status='executing'",
+    now(),
+    JSON.stringify({
+      error: '服务重启中断了操作确认，请先查看任务或成果的实际状态，再决定是否重新生成方案。',
+    }),
+  ).changes;
+}
 
 function proposalData(row) {
   try {
@@ -128,6 +140,10 @@ export function createAssistantWorkRoutes({
   sharedUsageForToday,
 }) {
   const database = { db, get, all, run };
+  const effectiveTimeoutMs =
+    Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
+      ? Math.min(requestTimeoutMs, 600000)
+      : DEFAULT_REQUEST_TIMEOUT_MS;
   const { conversationFor, conversationContext, preferencesFor } = conversations;
 
   async function readWorkInput(req) {
@@ -446,7 +462,10 @@ export function createAssistantWorkRoutes({
         if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event) + '\n');
       };
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), Math.min(requestTimeoutMs * 5, 600000));
+      const timeout = setTimeout(
+        () => controller.abort(),
+        Math.min(effectiveTimeoutMs * 5, 600000),
+      );
       const abortForDisconnect = () => {
         if (!res.writableEnded) controller.abort();
       };
@@ -510,7 +529,7 @@ export function createAssistantWorkRoutes({
           const roundReservation = provider.personal
             ? null
             : reserveSharedBudget(messages, options.max_tokens ?? null, false);
-          const roundTimeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+          const roundTimeout = setTimeout(() => controller.abort(), effectiveTimeoutMs);
           try {
             const payload = {
               model: provider.model,

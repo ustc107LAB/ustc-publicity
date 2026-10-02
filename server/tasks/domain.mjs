@@ -2,6 +2,22 @@ import { id, now, record } from '../store.mjs';
 import { fail } from '../validation.mjs';
 import { canManageTask } from '../permissions.mjs';
 
+export function taskState(task, { complete, pending, capacity, filled }) {
+  return {
+    status:
+      task.status === 'withdrawn'
+        ? '已撤回'
+        : complete
+          ? '已完成'
+          : pending
+            ? '待审核'
+            : filled < capacity
+              ? '待认领'
+              : '进行中',
+    overdue: task.status === 'active' && !complete && Date.parse(task.deadline) < Date.now(),
+  };
+}
+
 export function createTaskDomain({ db, get, all, run }) {
   const taskExists = (taskId) => {
     const task = get('SELECT * FROM tasks WHERE id=?', taskId);
@@ -202,17 +218,12 @@ export function createTaskDomain({ db, get, all, run }) {
         capacity,
         filled,
         complete,
-        overdue: task.status === 'active' && !complete && Date.parse(task.deadline) < Date.now(),
-        status:
-          task.status === 'withdrawn'
-            ? '已撤回'
-            : complete
-              ? '已完成'
-              : taskClaims.some((claim) => claim.status === 'submitted')
-                ? '待审核'
-                : filled < capacity
-                  ? '待认领'
-                  : '进行中',
+        ...taskState(task, {
+          complete,
+          capacity,
+          filled,
+          pending: taskClaims.some((claim) => claim.status === 'submitted'),
+        }),
         mine,
         mineHours: mine.reduce((total, claim) => total + (claim.actual_hours || 0), 0),
         pending: taskManageableByUser

@@ -16,6 +16,7 @@ import { createNotificationRoutes } from './routes/notifications.mjs';
 import { createDraftRoutes } from './routes/drafts.mjs';
 import { createWorkMaterialRoutes } from './routes/materials.mjs';
 import { createAssistantRoutes } from './routes/assistant.mjs';
+import { recoverInterruptedWorkProposals } from './assistant-work.mjs';
 import { createObservability } from './observability.mjs';
 import { createBackupService, startBackupScheduler } from './backup-service.mjs';
 import { createDeadlineReminderService } from './deadline-reminders.mjs';
@@ -83,6 +84,7 @@ export function createApp({
   );
   if (demo) seedDemo(db);
   const { get, all, run } = createStatements(db);
+  recoverInterruptedWorkProposals({ run });
   const observability = createObservability({ logRequests });
   const deadlineReminders = createDeadlineReminderService({
     all,
@@ -108,25 +110,26 @@ export function createApp({
     trustProxy,
   });
   const taskRoutes = createTaskRoutes({ ...databaseContext, uploadDir, deadlineReminders });
+  const assistantRoutes = createAssistantRoutes({
+    db,
+    get,
+    all,
+    run,
+    apiKey: llmApiKey,
+    baseUrl: llmBaseUrl,
+    model: llmModel,
+    fetchImpl: llmFetch,
+    ...(llmDnsLookup ? { dnsLookup: llmDnsLookup } : {}),
+    allowedProviderHosts: assistantAllowedHosts,
+    materialIndexJobs,
+    uploadDir,
+    requestTimeoutMs: llmTimeoutMs,
+    credentialKey: assistantCredentialKey,
+    browserOrigins,
+    taskRoutes,
+  });
   const privateRoutes = [
-    createAssistantRoutes({
-      db,
-      get,
-      all,
-      run,
-      apiKey: llmApiKey,
-      baseUrl: llmBaseUrl,
-      model: llmModel,
-      fetchImpl: llmFetch,
-      ...(llmDnsLookup ? { dnsLookup: llmDnsLookup } : {}),
-      allowedProviderHosts: assistantAllowedHosts,
-      materialIndexJobs,
-      uploadDir,
-      requestTimeoutMs: llmTimeoutMs,
-      credentialKey: assistantCredentialKey,
-      browserOrigins,
-      taskRoutes,
-    }),
+    assistantRoutes,
     createDownloadRoutes({ get, uploadDir }),
     createBackupRoutes({ requireMinister, backupService }),
     createNotificationRoutes(databaseContext),
@@ -169,7 +172,7 @@ export function createApp({
     context.user = accounts.auth(req);
     if (context.path === '/api/admin/metrics' && context.method === 'GET') {
       requireMinister(context.user);
-      return observability.snapshot();
+      return { ...observability.snapshot(), assistant: assistantRoutes.snapshot() };
     }
     if (context.path === '/api/admin/operations/restore-drill' && context.method === 'POST') {
       requireMinister(context.user);
@@ -221,6 +224,7 @@ export function createApp({
         restoreDrill: restoreDrill || null,
         backup: backupScheduler.snapshot?.() || { enabled: false },
         metrics: observability.snapshot(),
+        assistant: assistantRoutes.snapshot(),
         release: { version: releaseVersion, releasedAt: releaseTime },
         archiveLimitBytes: 1024 * 1024 * 1024,
       };

@@ -7,8 +7,6 @@ export function cleanAssistantAnswer(answer) {
   return String(answer || '')
     .replace(INTERNAL_CITATIONS, '')
     .replace(INCOMPLETE_INTERNAL_CITATION, '')
-    .replace(/[ \t]{2,}/g, ' ')
-    .replace(/[ \t]+(?=\r?\n)/g, '')
     .trim();
 }
 

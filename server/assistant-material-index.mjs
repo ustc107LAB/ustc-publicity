@@ -279,7 +279,7 @@ export function retrieveIndexedMaterials(database, question, limit = 6) {
     .slice(0, 12)
     .map((term) => `"${term.replace(/"/g, '""')}"`)
     .join(' OR ');
-  const chunks = ftsTerms
+  const ftsChunks = ftsTerms
     ? database.all(
         `SELECT c.rowid,c.*,m.title,m.category,m.description,m.link,m.updated_at
          FROM assistant_material_chunks_fts f
@@ -289,11 +289,27 @@ export function retrieveIndexedMaterials(database, question, limit = 6) {
          ORDER BY bm25(assistant_material_chunks_fts) LIMIT 120`,
         ftsTerms,
       )
-    : database.all(
+    : [];
+  // Trigram FTS cannot match two-character terms. Filter the entire corpus
+  // before limiting candidates, including when a longer phrase has no FTS hits.
+  const shortTerms = queryTerms.filter((term) => [...term].length === 2).slice(0, 12);
+  const shortMatches = shortTerms.map(
+    () =>
+      '(instr(lower(c.content),?)>0 OR instr(lower(c.source_name),?)>0 OR instr(lower(m.title),?)>0)',
+  );
+  const shortChunks = shortTerms.length
+    ? database.all(
         `SELECT c.rowid,c.*,m.title,m.category,m.description,m.link,m.updated_at
-         FROM assistant_material_chunks c JOIN work_materials m ON m.id=c.material_id
-         ORDER BY c.rowid DESC LIMIT 120`,
-      );
+     FROM assistant_material_chunks c JOIN work_materials m ON m.id=c.material_id
+     WHERE ${shortMatches.join(' OR ')}
+     ORDER BY (${shortMatches.join(' + ')}) DESC,c.rowid DESC LIMIT 120`,
+        ...shortTerms.flatMap((term) => [term, term, term]),
+        ...shortTerms.flatMap((term) => [term, term, term]),
+      )
+    : [];
+  const chunks = [
+    ...new Map([...ftsChunks, ...shortChunks].map((chunk) => [chunk.rowid, chunk])).values(),
+  ];
   const chunkTexts = chunks.map((chunk) =>
     `${chunk.source_name} ${chunk.location} ${chunk.content}`.toLowerCase(),
   );
@@ -304,7 +320,7 @@ export function retrieveIndexedMaterials(database, question, limit = 6) {
     const semantic = cosine(queryVector, vector(chunk.content));
     const title = keywordScore(chunk.title, queryTerms);
     const score = lexical * 5 + title * 8 + semantic * 12;
-    if (score > 1.5) candidates.push({ ...chunk, score });
+    if (lexical > 0 || title > 0 || score > 1.5) candidates.push({ ...chunk, score });
   }
   candidates.sort((left, right) => right.score - left.score || left.rowid - right.rowid);
   const selected = candidates.slice(0, limit);
@@ -315,7 +331,7 @@ export function retrieveIndexedMaterials(database, question, limit = 6) {
     const semantic = cosine(queryVector, vector(`${material.title} ${material.description}`)) * 8;
     const materialChunks = selected.filter((chunk) => chunk.material_id === material.id);
     const score = titleScore + descriptionScore + semantic + (materialChunks[0]?.score || 0);
-    if (score <= 1.5) continue;
+    if (score <= 1.5 && materialChunks.length === 0) continue;
     byMaterial.set(material.id, {
       id: material.id,
       category: material.category,

@@ -11,6 +11,10 @@ test('共享模型不限长度回答预留剩余额度，结束后释放并发�
   const reservation = guardrails.reserveSharedBudget([{ content: '问题' }], null, false);
   assert.equal(reservation.unlimited, true);
   assert.equal(reservation.amount, 9999900);
+  const active = guardrails.sharedBudgetSnapshot();
+  assert.equal(active.reservedTokens, reservation.amount);
+  assert.equal(active.unlimitedInFlight, true);
+  assert.ok(Number.isFinite(Date.parse(active.unlimitedStartedAt)));
   assert.throws(
     () => guardrails.reserveSharedBudget([{ content: '第二个问题' }], 2000, false),
     /正在生成不限长度的回答/,
@@ -19,6 +23,11 @@ test('共享模型不限长度回答预留剩余额度，结束后释放并发�
   const next = guardrails.reserveSharedBudget([{ content: '第二个问题' }], 2000, false);
   assert.equal(next.unlimited, false);
   guardrails.releaseSharedBudget(next);
+  assert.deepEqual(guardrails.sharedBudgetSnapshot(), {
+    reservedTokens: 0,
+    unlimitedInFlight: false,
+    unlimitedStartedAt: null,
+  });
 });
 
 test('共享识图请求会为图片预留额度而不按占位符长度估算', () => {

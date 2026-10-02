@@ -196,3 +196,60 @@ test('部长可强制重建失败的资料索引，普通账号不能读取状�
   );
   assert.deepEqual(app.db.prepare('PRAGMA foreign_key_check').all(), []);
 });
+
+test('两字查询能检索早于最近120片段的正文，长短词组合也能召回', (t) => {
+  const db = openStore(':memory:');
+  seedDemo(db);
+  t.after(() => db.close());
+  const s = createStatements(db);
+  const timestamp = new Date().toISOString();
+  const materialId = randomUUID(),
+    attachmentId = randomUUID();
+  s.run(
+    'INSERT INTO work_materials (id,category,title,description,link,created_by,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',
+    materialId,
+    'requirement',
+    '历史规范',
+    '',
+    '',
+    'minister',
+    timestamp,
+    timestamp,
+  );
+  s.run(
+    'INSERT INTO attachments VALUES (?,?,?,?,?,?,?,?)',
+    attachmentId,
+    attachmentId + '.docx',
+    '历史规范.docx',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    1,
+    'a'.repeat(64),
+    timestamp,
+    'minister',
+  );
+  s.run('INSERT INTO work_material_attachments VALUES (?,?,0)', materialId, attachmentId);
+  const add = (content) =>
+    s.run(
+      'INSERT INTO assistant_material_chunks (id,material_id,attachment_id,source_name,location,content,created_at) VALUES (?,?,?,?,?,?,?)',
+      randomUUID(),
+      materialId,
+      attachmentId,
+      '历史规范.docx',
+      '正文',
+      content,
+      timestamp,
+    );
+  add('海报需要注意文字排版。AI设计结束后，投稿前检查标题。');
+  for (let i = 0; i < 130; i++) add('活动新闻应客观记录现场采访信息，避免使用夸张表述。');
+  for (const question of ['海报', '排版', 'AI', '海报有哪些排版要求？']) {
+    const result = retrieveIndexedMaterials(s, question);
+    assert.equal(result[0]?.id, materialId, question);
+    assert.ok(
+      result[0].excerpts.some((item) => item.content.includes('海报需要')),
+      question,
+    );
+    assert.ok(result[0].excerpts.length <= 6);
+  }
+  assert.deepEqual(retrieveIndexedMaterials(s, ''), []);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});

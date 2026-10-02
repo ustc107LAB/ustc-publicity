@@ -291,7 +291,7 @@ export function prepareWorkProposal(database, user, plan, attachmentOptions = []
       title: str(data.title, '任务标题', 80),
       description: str(data.description, '任务说明', 6000),
       deadline: dueAt,
-      reference: link(data.reference),
+      reference: link(data.reference ?? ''),
       slots,
       checklist: checklist(data.checklist || []),
     };
@@ -348,7 +348,7 @@ export function prepareWorkProposal(database, user, plan, attachmentOptions = []
           ? task.description
           : str(changes.description, '任务说明', 6000),
       deadline: changes.deadline === undefined ? task.deadline : deadline(changes.deadline),
-      reference: changes.reference === undefined ? task.reference : link(changes.reference),
+      reference: changes.reference === undefined ? task.reference : link(changes.reference ?? ''),
       checklist:
         changes.checklist === undefined
           ? JSON.parse(task.checklist_json || '[]')
@@ -397,10 +397,10 @@ export function prepareWorkProposal(database, user, plan, attachmentOptions = []
       if (claim.user_id !== user.id) fail(403, '只能提交自己的工作');
       if (!['active', 'revision'].includes(claim.status)) fail(409, '当前状态不能提交');
       request = {
-        note: str(data.note, '完成说明', 4000, true),
-        link: link(data.link),
+        note: str(data.note ?? '', '完成说明', 4000, true),
+        link: link(data.link ?? ''),
         hours: number(data.hours, '累计实际工时', 0.1, 200),
-        changeSummary: str(data.changeSummary, '本次修改', 1000, true),
+        changeSummary: str(data.changeSummary ?? '', '本次修改', 1000, true),
       };
       if (!request.note && !request.link && !attachments.length)
         fail(400, '请提供完成说明、作品链接或附件');
@@ -420,7 +420,7 @@ export function prepareWorkProposal(database, user, plan, attachmentOptions = []
       if (!['approved', 'revision'].includes(data.decision)) fail(400, '审核结果无效');
       request = {
         decision: data.decision,
-        note: str(data.note, '审核意见', 2000, data.decision === 'approved'),
+        note: str(data.note ?? '', '审核意见', 2000, data.decision === 'approved'),
         submissionId: submission.id,
       };
       path = `/api/claims/${claimId}/review`;

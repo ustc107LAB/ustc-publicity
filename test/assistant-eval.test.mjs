@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { retrieveKnowledge } from '../server/assistant-knowledge.mjs';
 import { detectAssistantIntents } from '../server/assistant-tools.mjs';
+import { collectAssistantContext } from '../server/assistant-tools.mjs';
+import { createTaskDomain } from '../server/tasks/domain.mjs';
+import { createStatements, openStore, seedDemo } from '../server/store.mjs';
 import {
   answerSources,
   cleanAssistantAnswer,
@@ -58,6 +61,16 @@ const intentCases = [
   ['我的历史任务有哪些？', {}, ['my_history']],
   ['去年我有哪些任务？', {}, ['my_history']],
   ['林同学上传了什么成果？', {}, ['member_submissions']],
+  ['林同学提交了什么', {}, ['member_submissions']],
+  ['张三上传了哪些？', {}, ['member_submissions']],
+  ['新成员如何提交成果？', {}, []],
+  ['成员怎么上传作品？', {}, []],
+  ['怎样审核成员成果？', {}, []],
+  ['帮我整理本周工作', {}, ['my_work']],
+  ['梳理今天的任务', {}, ['my_work']],
+  ['哪些成果等我审核？', {}, ['review_queue']],
+  ['有哪些成果待审核', {}, ['review_queue']],
+  ['帮我写一篇工作感悟', {}, []],
   ['我的任务快到期了吗？', {}, ['my_work']],
   ['哪些成果被退回了？', {}, ['my_work']],
   ['我有多少条未读通知？', {}, ['notifications']],
@@ -125,4 +138,67 @@ test('内部引用编号不出现在回答中，普通方括号内容保持原�
   const truncated = createAnswerPresentation();
   assert.equal(truncated.push('还有空缺。[LIVE-'), '还有空缺。');
   assert.equal(truncated.finish(), '还有空缺。');
+});
+
+test('流式及最终正文保留双空格、代码缩进和 Markdown 换行', () => {
+  const raw = '第一段  有  双空格\n```js\n\t  run();\n```\n末段  \n下一行';
+  const presentation = createAnswerPresentation();
+  const streamed = [...raw].map((char) => presentation.push(char)).join('');
+  assert.equal(streamed, raw);
+  assert.equal(presentation.finish(), streamed);
+  assert.equal(cleanAssistantAnswer(raw), raw);
+});
+
+test('当前任务实时查询与任务页面的状态、逾期标志一致', (t) => {
+  const db = openStore(':memory:');
+  seedDemo(db);
+  t.after(() => db.close());
+  const database = { db, ...createStatements(db) };
+  const domain = createTaskDomain(database);
+  const user = database.get("SELECT * FROM users WHERE id='minister'");
+  const task = database.get("SELECT * FROM tasks WHERE status='active' LIMIT 1");
+  database.run(
+    'DELETE FROM claims WHERE slot_id IN (SELECT id FROM slots WHERE task_id=?)',
+    task.id,
+  );
+  const compare = () => {
+    const expected = domain.taskSummaries(user, [task.id])[0];
+    const actual = collectAssistantContext(database, user, '这个任务的进度如何？', {
+      taskId: task.id,
+    }).data.currentTask;
+    assert.deepEqual(
+      { status: actual.status, overdue: actual.overdue },
+      { status: expected.status, overdue: expected.overdue },
+    );
+    return actual;
+  };
+  database.run('UPDATE tasks SET deadline=? WHERE id=?', '2020-01-01T00:00:00Z', task.id);
+  assert.equal(compare().status, '待认领');
+  assert.equal(compare().overdue, true);
+  database.run("UPDATE tasks SET status='withdrawn' WHERE id=?", task.id);
+  assert.equal(compare().status, '已撤回');
+  assert.equal(compare().overdue, false);
+  database.run(
+    "UPDATE tasks SET status='active',deadline=? WHERE id=?",
+    '2099-01-01T00:00:00Z',
+    task.id,
+  );
+  const slots = database.all('SELECT * FROM slots WHERE task_id=? AND deleted_at IS NULL', task.id);
+  for (const slot of slots) {
+    database.run('UPDATE slots SET capacity=1 WHERE id=?', slot.id);
+    database.run(
+      'INSERT INTO claims (id,slot_id,user_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+      crypto.randomUUID(),
+      slot.id,
+      'member-b',
+      'submitted',
+      new Date().toISOString(),
+      new Date().toISOString(),
+    );
+  }
+  assert.equal(compare().status, '待审核');
+  database.run("UPDATE claims SET status='active'");
+  assert.equal(compare().status, '进行中');
+  database.run("UPDATE claims SET status='approved'");
+  assert.equal(compare().status, '已完成');
 });

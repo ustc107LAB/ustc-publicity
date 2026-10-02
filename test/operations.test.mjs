@@ -69,9 +69,15 @@ test('深度健康检查、请求指标和通知摘要保持权限边界', async
   assert.equal(setup.status, 200);
   const metrics = await request('/api/admin/metrics', 'GET', undefined, setup.cookie);
   assert.equal(metrics.status, 200);
+  assert.deepEqual(metrics.body.assistant, {
+    reservedTokens: 0,
+    unlimitedInFlight: false,
+    unlimitedStartedAt: null,
+  });
   assert.ok(metrics.body.requests >= 3);
   const operations = await request('/api/admin/operations', 'GET', undefined, setup.cookie);
   assert.equal(operations.status, 200);
+  assert.deepEqual(operations.body.assistant, metrics.body.assistant);
   assert.equal(operations.body.backup.enabled, false);
   assert.ok(operations.body.databaseBytes > 0);
   assert.equal(operations.body.attachments.count, 0);

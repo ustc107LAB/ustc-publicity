@@ -13,6 +13,7 @@ export function createAssistantGuardrails({
   const inflight = new Map();
   let sharedReservedTokens = 0;
   let unlimitedSharedInFlight = false;
+  let unlimitedStartedAt = null;
 
   function rateLimit(userId) {
     const time = Date.now();
@@ -59,13 +60,27 @@ export function createAssistantGuardrails({
     if (used + sharedReservedTokens + requested > dailyTokenLimit)
       fail(429, '共享模型今天已达到 1000 万 token 额度，请填写个人 API Key 后继续使用');
     sharedReservedTokens += requested;
-    if (unlimited) unlimitedSharedInFlight = true;
+    if (unlimited) {
+      unlimitedSharedInFlight = true;
+      unlimitedStartedAt = new Date().toISOString();
+    }
     return { amount: requested, unlimited };
   }
 
   function releaseSharedBudget(reservation) {
     sharedReservedTokens = Math.max(0, sharedReservedTokens - Number(reservation?.amount || 0));
-    if (reservation?.unlimited) unlimitedSharedInFlight = false;
+    if (reservation?.unlimited) {
+      unlimitedSharedInFlight = false;
+      unlimitedStartedAt = null;
+    }
+  }
+
+  function sharedBudgetSnapshot() {
+    return {
+      reservedTokens: sharedReservedTokens,
+      unlimitedInFlight: unlimitedSharedInFlight,
+      unlimitedStartedAt,
+    };
   }
 
   return {
@@ -75,5 +90,6 @@ export function createAssistantGuardrails({
     hasInflight,
     reserveSharedBudget,
     releaseSharedBudget,
+    sharedBudgetSnapshot,
   };
 }

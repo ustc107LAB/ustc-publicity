@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { createApp } from '../server/app.mjs';
+import { recoverInterruptedWorkProposals } from '../server/assistant-work.mjs';
+import { createStatements } from '../server/store.mjs';
 import { createCanvas } from '@napi-rs/canvas';
 import { unzipSync } from 'fflate';
 const require = createRequire(import.meta.url);
@@ -422,6 +424,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.waitForFunction(() => !document.querySelector('#dialog').open);
     await page.locator('[data-action="nav"][data-view="team"]').first().click();
     await page.getByText('运行状态', { exact: true }).waitFor();
+    await page.getByText(/共享模型：可接收请求/).waitFor();
     await page.locator('[data-action="restore-drill-record"]').click();
     await page.locator('#dialog [name="note"]').fill('浏览器演示：隔离备份已验证');
     await page.locator('#dialog [type="submit"]').click();
@@ -952,10 +955,40 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       app.db
         .prepare('UPDATE assistant_conversations SET updated_at=? WHERE id=?')
         .run(new Date(Date.now() + 1000).toISOString(), work.conversation.id);
+      const messageId = app.db
+        .prepare('SELECT id FROM assistant_messages WHERE conversation_id=?')
+        .get(work.conversation.id).id;
+      const proposalId = crypto.randomUUID();
+      app.db
+        .prepare(
+          `INSERT INTO assistant_work_proposals (id,user_id,conversation_id,message_id,action,request_json,snapshot_json,preview,status,expires_at,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        .run(
+          proposalId,
+          'member-b',
+          work.conversation.id,
+          messageId,
+          'claim',
+          '{}',
+          JSON.stringify({
+            operation: { path: '/api/slots/example/claim', targetHref: '#mine' },
+            state: {},
+          }),
+          '恢复演示方案',
+          'executing',
+          new Date(Date.now() + 60000).toISOString(),
+          timestamp,
+        );
+      recoverInterruptedWorkProposals(createStatements(app.db));
       await modePage.locator('[data-action="assistant-open"]').click();
       await modePage
         .locator('[data-action="assistant-mode"][data-mode="work"][aria-pressed="true"]')
         .waitFor();
+      await modePage
+        .getByText('服务重启中断了操作确认，请先查看任务或成果的实际状态，再决定是否重新生成方案。')
+        .waitFor();
+      assert.equal(await modePage.locator('[data-action="assistant-work-confirm"]').count(), 0);
       await modePage
         .locator(`[data-action="assistant-delete-conversation"][data-id="${work.conversation.id}"]`)
         .click();
@@ -1042,6 +1075,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'assistant-work-docx-image-revision',
             'assistant-delete-last-work-keeps-chat-history',
             'assistant-disabled-route-redirects-without-api-calls',
+            'assistant-interrupted-confirmation-recovery-message',
+            'operations-shared-model-budget-status',
           ],
         },
         null,
