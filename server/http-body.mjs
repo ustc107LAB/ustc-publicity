@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, unlink, readdir, lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fail } from './validation.mjs';
+import { createConcurrencyLimit } from './concurrency-limit.mjs';
 
 export async function cleanupPendingUploads(uploadDir, staleBefore = Date.now() - 24 * 3600000) {
   const directory = join(uploadDir, '.pending');
@@ -29,22 +30,66 @@ export async function cleanupPendingUploads(uploadDir, staleBefore = Date.now() 
   return removed;
 }
 
-export async function body(req, maxBytes = 32768) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buffer.length;
-    if (size > maxBytes) fail(413, '提交内容过大');
-    chunks.push(buffer);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8');
+// A maximum-size base64 JSON upload (currently 70 MiB) needs several hundred MB of
+// transient heap: the chunk list, the concatenated Buffer, the UTF-8 string, the parsed
+// base64 strings and the decoded attachment Buffers all coexist. This server is a single
+// process, so concurrent uploads can multiply that footprint. Large declared bodies
+// reserve before reading; bodies without an accurate length reserve when actual bytes
+// cross the threshold. The bounded waiters then stop reading and apply backpressure.
+export const LARGE_BODY_THRESHOLD_BYTES = 8 * 1024 * 1024;
+const largeBodies = createConcurrencyLimit(1, { maxWaiting: 4 });
+const bodyScopes = new WeakMap();
+
+// Hold a large JSON body's slot through attachment decoding and persistence, not
+// just JSON.parse. Nested callers (including Work's internal request) share a scope.
+export async function withBodyBudget(req, operation) {
+  if (bodyScopes.has(req)) return operation();
+  const scope = { release: null };
+  bodyScopes.set(req, scope);
   try {
-    const data = JSON.parse(raw || '{}');
-    if (!data || Array.isArray(data) || typeof data !== 'object') throw 0;
-    return data;
-  } catch {
-    fail(400, '请求格式有误');
+    return await operation();
+  } finally {
+    scope.release?.();
+    bodyScopes.delete(req);
+  }
+}
+
+export async function body(req, maxBytes = 32768) {
+  const scope = bodyScopes.get(req);
+  let release = null;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  req.once?.('aborted', abort);
+  const reserve = async () => {
+    if (release || scope?.release) return;
+    const done = await largeBodies.acquire({ signal: controller.signal });
+    if (scope) scope.release = done;
+    else release = done;
+  };
+  try {
+    const declared = Number(req.headers?.['content-length']);
+    if (Number.isFinite(declared) && declared > maxBytes) fail(413, '提交内容过大');
+    if (declared > LARGE_BODY_THRESHOLD_BYTES) await reserve();
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buffer.length;
+      if (size > maxBytes) fail(413, '提交内容过大');
+      if (size > LARGE_BODY_THRESHOLD_BYTES) await reserve();
+      chunks.push(buffer);
+    }
+    const raw = Buffer.concat(chunks).toString('utf8');
+    try {
+      const data = JSON.parse(raw || '{}');
+      if (!data || Array.isArray(data) || typeof data !== 'object') throw 0;
+      return data;
+    } catch {
+      fail(400, '请求格式有误');
+    }
+  } finally {
+    req.off?.('aborted', abort);
+    release?.();
   }
 }
 

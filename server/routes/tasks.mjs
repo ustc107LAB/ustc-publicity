@@ -6,6 +6,7 @@ import { createTaskQueryRoutes } from './task-queries.mjs';
 import { createTaskCommentRoutes } from './task-comments.mjs';
 import { createTaskHandoffRoutes } from './task-handoffs.mjs';
 import { createTaskTemplateRoutes } from './task-templates.mjs';
+import { withBodyBudget } from '../http-body.mjs';
 
 export function createTaskRoutes(context) {
   const domain = createTaskDomain(context);
@@ -34,9 +35,11 @@ export function createTaskRoutes(context) {
     }),
   ];
   return async function tasks(request) {
-    for (const route of routes) {
-      const result = await route(request);
-      if (result !== undefined) return result;
-    }
+    return withBodyBudget(request.req, async () => {
+      for (const route of routes) {
+        const result = await route(request);
+        if (result !== undefined) return result;
+      }
+    });
   };
 }

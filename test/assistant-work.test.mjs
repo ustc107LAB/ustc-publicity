@@ -131,6 +131,12 @@ function isolatedWorkRoutes(f, overrides = {}) {
       attachmentService,
       conversations: createAssistantConversationStore(database),
       taskRoutes: createTaskRoutes({ ...database, uploadDir }),
+      // The confirm/reject path now applies the same rate limit and in-flight cap as
+      // /chat and /work/plan, so the isolated route needs them too.
+      rateLimit: () => {},
+      acquireInflight: () => {},
+      releaseInflight: () => {},
+      hasInflight: () => false,
       ...overrides,
     }),
   };
@@ -1359,8 +1365,8 @@ test('Work 停止生成或删除对话后不保存消息，清除已生成的草
         ),
       attachmentService: {
         ...attachmentService,
-        withStoredAttachments: async (...args) => {
-          const files = await attachmentService.withStoredAttachments(...args);
+        stageStoredAttachments: async (...args) => {
+          const files = await attachmentService.stageStoredAttachments(...args);
           cancellationTriggered = true;
           if (scenario === 'stop') res.emit('close');
           else database.run('DELETE FROM assistant_conversations WHERE id=?', conversationId);

@@ -33,6 +33,14 @@ const {
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean),
+  publicOrigins: String(process.env.PUBLIC_ORIGINS || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean),
+  trustedProxyAddresses: String(process.env.TRUSTED_PROXY_ADDRESSES || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean),
   requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS || 10 * 60 * 1000),
   reminderIntervalMs: Number(process.env.REMINDER_INTERVAL_MS || 15 * 60 * 1000),
   automaticBackupDir: process.env.AUTO_BACKUP_DIR,

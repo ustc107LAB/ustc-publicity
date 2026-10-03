@@ -15,7 +15,7 @@ const MAX_TOTAL_TEXT = 30000;
 export async function prepareChatAttachments(
   files,
   visionEnabled = false,
-  { includeDocumentImages = false } = {},
+  { includeDocumentImages = false, signal } = {},
 ) {
   const validated = validateUploadedAttachments(files);
   let remaining = MAX_TOTAL_TEXT;
@@ -23,6 +23,7 @@ export async function prepareChatAttachments(
   let remainingDocumentBytes = 20 * 1024 * 1024;
   const prepared = [];
   for (const [index, file] of files.entries()) {
+    signal?.throwIfAborted();
     const extension = extname(file.name).toLowerCase();
     if (!readable.has(extension)) {
       prepared.push({
@@ -44,11 +45,12 @@ export async function prepareChatAttachments(
       try {
         const extracted =
           extension === '.docx'
-            ? await extractDocxImagesInWorker(file.tempPath)
+            ? await extractDocxImagesInWorker(file.tempPath, { signal })
             : await renderScannedPdfPagesInWorker(
                 file.tempPath,
                 remainingDocumentImages,
                 remainingDocumentBytes,
+                { signal },
               );
         let omitted = extracted.omitted;
         for (const [imageIndex, image] of extracted.images.entries()) {
@@ -77,7 +79,9 @@ export async function prepareChatAttachments(
               : `另有 ${omitted} 张图片因格式、数量或大小限制未发送。`;
         if (extracted.unexamined)
           imageNotice += `仅检查 PDF 前 40 页，后续 ${extracted.unexamined} 页未检查。`;
-      } catch {
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error.status === 503) throw error;
         imageNotice =
           extension === '.pdf'
             ? 'PDF 页面未能渲染，本轮只读取可提取的文字。'
@@ -86,8 +90,10 @@ export async function prepareChatAttachments(
     }
     let chunks;
     try {
-      chunks = await parseInWorker(file.tempPath, extension);
-    } catch {
+      chunks = await parseInWorker(file.tempPath, extension, { signal });
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error.status === 503) throw error;
       prepared.push({
         file,
         documentImages,

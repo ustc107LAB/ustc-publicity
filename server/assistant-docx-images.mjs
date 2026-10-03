@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { posix } from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { Unzip, UnzipInflate } from 'fflate';
+import { runDocumentWorker } from './document-worker.mjs';
 
 const MAX_ZIP_ENTRIES = 2000;
 const MAX_UNPACKED_BYTES = 24 * 1024 * 1024;
@@ -134,35 +134,19 @@ export async function extractDocxImages(path) {
   return { images, omitted };
 }
 
-export function extractDocxImagesInWorker(path) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./assistant-docx-image-worker.mjs', import.meta.url), {
-      workerData: { path },
-      execArgv: [],
-      resourceLimits: { maxOldGenerationSizeMb: 128 },
-    });
-    let settled = false;
-    const finish = (callback, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      worker.terminate().catch(() => {});
-      callback(value);
-    };
-    const timeout = setTimeout(() => finish(reject, Error('DOCX 图片解析超时')), 35000);
-    worker.once('message', (message) => {
-      if (!message?.ok) return finish(reject, Error(message?.error || 'DOCX 图片无法提取'));
-      finish(resolve, {
-        images: (message.images || []).map((image) => ({
-          ...image,
-          bytes: Buffer.from(image.bytes),
-        })),
-        omitted: message.omitted || 0,
-      });
-    });
-    worker.once('error', (error) => finish(reject, error));
-    worker.once('exit', (code) => {
-      if (!settled) finish(reject, Error(`DOCX 图片解析中断 (${code})`));
-    });
-  });
+export async function extractDocxImagesInWorker(path, options = {}) {
+  const message = await runDocumentWorker(
+    new URL('./assistant-docx-image-worker.mjs', import.meta.url),
+    { path },
+    {
+      timeoutMs: 35000,
+      timeoutMessage: 'DOCX 图片解析超时',
+      maxOldGenerationSizeMb: 128,
+      ...options,
+    },
+  );
+  return {
+    images: (message.images || []).map((image) => ({ ...image, bytes: Buffer.from(image.bytes) })),
+    omitted: message.omitted || 0,
+  };
 }

@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { fail } from '../validation.mjs';
 import { imageDimensions as parsedImageDimensions } from '../image-dimensions.mjs';
-import { isMinister } from '../permissions.mjs';
+import { createConcurrencyLimit } from '../concurrency-limit.mjs';
+import { isMinister, canManageTask } from '../permissions.mjs';
 // Only these types may render inside the browser; DOCX would download regardless.
 const previewableMimes = new Set([
   'image/png',
@@ -24,47 +25,64 @@ async function imageDimensions(file, mime, size) {
   return parsedImageDimensions(header, mime);
 }
 
+// A full-size decode is held in memory as RGBA: a 40 MP image (the per-image ceiling below)
+// is roughly 160 MB before scaling, while the process-wide thumbnail cache is only 8 MB. An
+// album page asking for several thumbnails at once could therefore start many decodes
+// simultaneously, so generation is bounded here rather than left to request concurrency.
+const MAX_CONCURRENT_THUMBNAILS = 2;
+const thumbnailLimit = createConcurrencyLimit(MAX_CONCURRENT_THUMBNAILS);
+
 export function createDownloadRoutes({ get, uploadDir }) {
   const thumbnails = new Map();
   let cacheBytes = 0;
+  function remember(key, result) {
+    thumbnails.set(key, result);
+    cacheBytes += result.length;
+    while (cacheBytes > 8 * 1024 * 1024) {
+      const oldest = thumbnails.keys().next().value;
+      cacheBytes -= thumbnails.get(oldest).length;
+      thumbnails.delete(oldest);
+    }
+  }
+  function cached(key) {
+    const hit = thumbnails.get(key);
+    if (!hit) return null;
+    // Refresh the LRU position.
+    thumbnails.delete(key);
+    thumbnails.set(key, hit);
+    return hit;
+  }
   async function thumbnail(file, attachment, metadata) {
     const key = `${attachment.id}:${metadata.size}:${metadata.mtimeMs}`;
-    const cached = thumbnails.get(key);
-    if (cached) {
-      thumbnails.delete(key);
-      thumbnails.set(key, cached);
-      return cached;
-    }
-    const dimensions = await imageDimensions(file, attachment.mime, metadata.size);
-    if (!dimensions || dimensions.some((value) => !value)) fail(415, '图片无法生成缩略图');
-    if (dimensions[0] * dimensions[1] > 40000000) fail(413, '图片像素过大，无法生成缩略图');
-    let source;
-    try {
-      source = await loadImage(file);
-    } catch {
-      fail(415, '图片无法生成缩略图');
-    }
-    if (source.width * source.height > 40000000) fail(413, '图片像素过大，无法生成缩略图');
-    const scale = Math.min(1, 480 / Math.max(source.width, source.height));
-    const canvas = createCanvas(
-      Math.max(1, Math.round(source.width * scale)),
-      Math.max(1, Math.round(source.height * scale)),
-    );
-    const context = canvas.getContext('2d');
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(source, 0, 0, canvas.width, canvas.height);
-    const result = await canvas.encode('jpeg', 78);
-    if (result.length <= 512 * 1024) {
-      thumbnails.set(key, result);
-      cacheBytes += result.length;
-      while (cacheBytes > 8 * 1024 * 1024) {
-        const oldest = thumbnails.keys().next().value;
-        cacheBytes -= thumbnails.get(oldest).length;
-        thumbnails.delete(oldest);
+    const hit = cached(key);
+    if (hit) return hit;
+    return thumbnailLimit.run(async () => {
+      // Another request may have produced the same thumbnail while this one waited for a slot.
+      const ready = cached(key);
+      if (ready) return ready;
+      const dimensions = await imageDimensions(file, attachment.mime, metadata.size);
+      if (!dimensions || dimensions.some((value) => !value)) fail(415, '图片无法生成缩略图');
+      if (dimensions[0] * dimensions[1] > 40000000) fail(413, '图片像素过大，无法生成缩略图');
+      let source;
+      try {
+        source = await loadImage(file);
+      } catch {
+        fail(415, '图片无法生成缩略图');
       }
-    }
-    return result;
+      if (source.width * source.height > 40000000) fail(413, '图片像素过大，无法生成缩略图');
+      const scale = Math.min(1, 480 / Math.max(source.width, source.height));
+      const canvas = createCanvas(
+        Math.max(1, Math.round(source.width * scale)),
+        Math.max(1, Math.round(source.height * scale)),
+      );
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(source, 0, 0, canvas.width, canvas.height);
+      const result = await canvas.encode('jpeg', 78);
+      if (result.length <= 512 * 1024) remember(key, result);
+      return result;
+    });
   }
   return async function downloads({ path, method, requestUrl, user }) {
     const avatarMatch = path.match(/^\/api\/avatars\/([A-Za-z0-9-]{1,64})$/);
@@ -103,7 +121,7 @@ export function createDownloadRoutes({ get, uploadDir }) {
         attachment.is_work_material === 1 ||
         attachment.submission_decision === 'approved' ||
         isMinister(user) ||
-        attachment.task_owner === user.id ||
+        canManageTask(user, { created_by: attachment.task_owner }) ||
         !!get(
           'SELECT 1 FROM submission_attachments sa JOIN submissions s ON s.id=sa.submission_id JOIN claims c ON c.id=s.claim_id WHERE sa.attachment_id=? AND c.user_id=?',
           attachment.id,

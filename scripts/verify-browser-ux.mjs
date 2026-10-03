@@ -418,6 +418,46 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       .filter({ hasText: '请核对原文中的时间' })
       .getByText('已确认')
       .waitFor();
+    // The annotation marker is positioned through CSSOM because the page CSP is
+    // `style-src 'self'` without 'unsafe-inline': a style attribute written in markup is
+    // parsed but dropped, which used to leave the marker in the top-left corner. Both
+    // directions are asserted here against the real CSP and the real collaboration.css.
+    const markerPositioning = await page.evaluate(() => {
+      const view = document.createElement('div');
+      view.className = 'annotation-image-view';
+      view.style.width = '400px';
+      view.style.height = '300px';
+      view.style.position = 'relative';
+      const inline = document.createElement('span');
+      inline.className = 'annotation-marker';
+      inline.setAttribute('style', 'left:70%;top:60%');
+      const cssom = document.createElement('span');
+      cssom.className = 'annotation-marker';
+      view.append(inline, cssom);
+      document.body.append(view);
+      cssom.style.left = '70%';
+      cssom.style.top = '60%';
+      const box = view.getBoundingClientRect();
+      const expected = { x: box.left + box.width * 0.7, y: box.top + box.height * 0.6 };
+      const centre = (node) => {
+        const rect = node.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      };
+      const cssomCentre = centre(cssom);
+      const inlineCentre = centre(inline);
+      view.remove();
+      return {
+        cssomOk:
+          Math.abs(cssomCentre.x - expected.x) < 2 && Math.abs(cssomCentre.y - expected.y) < 2,
+        inlineBlocked:
+          Math.abs(inlineCentre.x - expected.x) > 50 || Math.abs(inlineCentre.y - expected.y) > 50,
+      };
+    });
+    assert.ok(markerPositioning.cssomOk, 'CSSOM positioning must work under the page CSP');
+    assert.ok(
+      markerPositioning.inlineBlocked,
+      'an inline style attribute is expected to be dropped by the page CSP; if the CSP was deliberately relaxed, update this assertion and the check:source guard together',
+    );
     await page.locator('[data-action="save-task-template"]').click();
     await page.locator('#dialog [name="title"]').fill('浏览器验证模板');
     await page.locator('#dialog [type="submit"]').click();

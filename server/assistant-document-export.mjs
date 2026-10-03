@@ -4,6 +4,7 @@ import { fail } from './validation.mjs';
 import { imageDimensions } from './image-dimensions.mjs';
 import { documentLayout } from './assistant-document-layout.mjs';
 import { MAX_ATTACHMENT_BYTES } from './attachments.mjs';
+import { runDocumentWorker } from './document-worker.mjs';
 
 const MAX_IMAGE_PIXELS = 40_000_000;
 const MAX_IMAGE_EDGE = 1400;
@@ -182,9 +183,38 @@ const FONT_ALIASES = {
   黑体: ['SimHei', '黑体'],
   微软雅黑: ['Microsoft YaHei', '微软雅黑'],
 };
-function pdf(document, images, warnings, compactFonts = false) {
+// Resolves the font used for each layout role. Exposed separately so the caller can ask
+// what the exact-font render would embed before paying for a render. Only an
+// identical compact font plan can be skipped; one different family can be larger.
+function planPdfFonts(document, images, compactFonts, warnings = null) {
   const fallback = chineseFont();
   const families = new Set(GlobalFonts.families.map((item) => item.family));
+  const usedRoles = new Set([
+    'body',
+    'title',
+    ...(document.subtitle ? ['subtitle'] : []),
+    ...(document.byline ? ['byline'] : []),
+    ...(document.lead ? ['lead'] : []),
+    ...(document.sections.some((section) => section.heading) ? ['heading'] : []),
+    ...(images.some((image) => image.caption) ? ['caption'] : []),
+  ]);
+  return Object.fromEntries(
+    Object.entries(document.layout.styles).map(([role, value]) => {
+      const alternatives = FONT_ALIASES[value.font] || [value.font];
+      const font = compactFonts
+        ? fallback
+        : alternatives.find((name) => families.has(name)) || fallback;
+      if (warnings && !compactFonts && !alternatives.includes(font) && usedRoles.has(role)) {
+        const note = `PDF 服务器未安装「${value.font}」，使用「${fallback}」替代；Word 保留指定字体，PDF 字体尚不符合原要求。`;
+        if (!warnings.includes(note)) warnings.push(note);
+      }
+      return [role, font];
+    }),
+  );
+}
+
+function pdf(document, images, warnings, compactFonts = false) {
+  const fallback = chineseFont();
   const layout = document.layout;
   const points = (mm) => (mm * 72) / 25.4;
   const width = points(layout.widthMm),
@@ -193,28 +223,7 @@ function pdf(document, images, warnings, compactFonts = false) {
     right = width - points(layout.page.rightMm);
   const top = points(layout.page.topMm),
     bottom = height - points(layout.page.bottomMm);
-  const usedRoles = new Set([
-    'body',
-    'title',
-    ...(document.subtitle ? ['subtitle'] : []),
-    ...(document.byline ? ['byline'] : []),
-    ...(document.lead ? ['lead'] : []),
-    ...(document.sections.some((s) => s.heading) ? ['heading'] : []),
-    ...(images.some((i) => i.caption) ? ['caption'] : []),
-  ]);
-  const fonts = Object.fromEntries(
-    Object.entries(layout.styles).map(([role, value]) => {
-      const alternatives = FONT_ALIASES[value.font] || [value.font];
-      const font = compactFonts
-        ? fallback
-        : alternatives.find((name) => families.has(name)) || fallback;
-      if (!compactFonts && !alternatives.includes(font) && usedRoles.has(role)) {
-        const note = `PDF 服务器未安装「${value.font}」，使用「${fallback}」替代；Word 保留指定字体，PDF 字体尚不符合原要求。`;
-        if (!warnings.includes(note)) warnings.push(note);
-      }
-      return [role, font];
-    }),
-  );
+  const fonts = planPdfFonts(document, images, compactFonts, warnings);
   const output = new PDFDocument({
     title: document.title,
     creator: '小宣',
@@ -385,8 +394,17 @@ export async function exportWorkDocument(input, sourceImages = []) {
   if (word.length > MAX_ATTACHMENT_BYTES)
     fail(413, '生成的 Word 超过 10 MiB，请减少内容或配图后重试');
   const warnings = [];
+  // Rendering the PDF is the most expensive step here (per-character measureText/fillText
+  // plus font subsetting), so a second full render must be provably useful. compactFonts
+  // collapses every role onto the fallback family; skip it only if that plan is
+  // identical, including when one large requested family differs from the fallback.
+  const exactFonts = planPdfFonts(document, images, false);
+  const compactFonts = planPdfFonts(document, images, true);
+  const sameFonts = Object.keys(exactFonts).every(
+    (role) => exactFonts[role] === compactFonts[role],
+  );
   let printable = pdf(document, images, warnings);
-  if (printable.length > MAX_ATTACHMENT_BYTES) {
+  if (printable.length > MAX_ATTACHMENT_BYTES && !sameFonts) {
     printable = pdf(document, images, warnings, true);
     warnings.push(
       '为满足附件大小限制，PDF 使用较小的中文字体；Word 保留指定字体，PDF 字体可能与格式要求不同。',
@@ -403,5 +421,16 @@ export async function exportWorkDocument(input, sourceImages = []) {
     { name: `${stem}.pdf`, type: 'application/pdf', data: printable.toString('base64') },
   ];
   files.warnings = warnings;
+  return files;
+}
+
+export async function exportWorkDocumentInWorker(document, images = [], options = {}) {
+  const result = await runDocumentWorker(
+    new URL('./assistant-export-worker.mjs', import.meta.url),
+    { document, images },
+    options,
+  );
+  const files = result.files.map((file) => ({ ...file, bytes: Buffer.from(file.bytes) }));
+  files.warnings = result.warnings;
   return files;
 }

@@ -107,7 +107,7 @@ export async function handleAccountAction(action, button) {
     if (!member) throw Error('成员信息已过期，请刷新后重试');
     modal(
       '调整部门职务',
-      `<form data-form="access-role" data-id="${esc(member.id)}"><p class="muted">${esc(member.nickname || member.name)} · ${esc(member.studentId || '')}</p><label>职务<select name="accessRole"><option value="staff" ${member.accessRole === 'staff' ? 'selected' : ''}>干事</option><option value="vice_minister" ${member.accessRole === 'vice_minister' ? 'selected' : ''}>副部长</option></select></label>${formEnd('保存职务')}</form>`,
+      `<form data-form="access-role" data-id="${esc(member.id)}"><p class="muted">${esc(member.nickname || member.name)} · ${esc(member.studentId || '')}</p><label>职务<select name="accessRole"><option value="staff" ${member.accessRole === 'staff' ? 'selected' : ''}>干事</option><option value="vice_minister" ${member.accessRole === 'vice_minister' ? 'selected' : ''}>副部长</option></select></label><div class="notice">降职后保留原任务负责人，请部长安排进行中任务交接。</div>${formEnd('保存职务')}</form>`,
     );
     return true;
   }
@@ -121,7 +121,7 @@ export async function handleAccountAction(action, button) {
   if (action === 'delete-user') {
     modal(
       '停用成员账号',
-      `<form data-form="delete-user" data-id="${esc(button.dataset.id)}"><div class="notice">账号会被停用并退出所有会话，历史任务、提交和审核记录暂时保留。若成员仍有进行中、待审核或退回修改的岗位，须先完成、退出、取消或撤回相关任务；停用后可再永久删除全部个人记录。</div>${formEnd('确认停用账号')}</form>`,
+      `<form data-form="delete-user" data-id="${esc(button.dataset.id)}"><div class="notice">账号会被停用并退出所有会话，历史任务、提交和审核记录暂时保留。若成员仍有进行中、待审核或退回修改的岗位，须先完成、退出、取消或撤回相关任务。停用后保留原任务负责人，请部长安排进行中任务交接；停用后可再永久删除全部个人记录。</div>${formEnd('确认停用账号')}</form>`,
     );
     return true;
   }

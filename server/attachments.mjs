@@ -82,6 +82,15 @@ export function validateUploadedAttachments(values, allow) {
 function attachmentInput(value, allow) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, '附件格式不正确');
   const name = typeof value.name === 'string' ? value.name.trim() : '';
+  // Buffers can only come from trusted in-process callers, never parsed HTTP JSON.
+  if (Buffer.isBuffer(value.bytes))
+    return {
+      ...attachmentMetadata(
+        { name, type: value.type, size: value.bytes.length, firstBytes: value.bytes },
+        allow,
+      ),
+      buffer: value.bytes,
+    };
   if (typeof value.data !== 'string' || !value.data) fail(400, `附件 ${name} 内容为空`);
   const match = value.data.match(/^data:[^,]*;base64,([A-Za-z0-9+/=\s]+)$/);
   const encoded = match ? match[1].replace(/\s/g, '') : value.data.replace(/\s/g, '');
@@ -181,6 +190,7 @@ async function promoteUploads(values, user, uploadDir, allow) {
 }
 
 export function createAttachmentService({ run, uploadDir }) {
+  const persisted = new WeakSet();
   const removeFiles = async (attachments) => {
     await removeQuietly(
       attachments
@@ -190,7 +200,7 @@ export function createAttachmentService({ run, uploadDir }) {
     );
   };
   const persist = (attachments) => {
-    attachments.forEach((attachment) =>
+    attachments.forEach((attachment) => {
       run(
         'INSERT INTO attachments VALUES (?,?,?,?,?,?,?,?)',
         attachment.id,
@@ -201,13 +211,16 @@ export function createAttachmentService({ run, uploadDir }) {
         attachment.sha256,
         new Date().toISOString(),
         attachment.createdBy,
-      ),
-    );
+      );
+      persisted.add(attachment);
+    });
   };
   const withStoredAttachments = async (values, user, write, allow) => {
     const attachments = await writeAttachments(values, user, uploadDir, allow);
     try {
-      return write(attachments);
+      const result = await write(attachments);
+      await removeFiles(attachments.filter((attachment) => !persisted.has(attachment)));
+      return result;
     } catch (error) {
       await removeFiles(attachments);
       throw error;
@@ -223,13 +236,19 @@ export function createAttachmentService({ run, uploadDir }) {
   const withUploadedAttachments = async (values, user, write, allow) => {
     const attachments = await promoteUploads(values, user, uploadDir, allow);
     try {
-      return write(attachments);
+      const result = await write(attachments);
+      await removeFiles(attachments.filter((attachment) => !persisted.has(attachment)));
+      return result;
     } catch (error) {
       await removeFiles(attachments);
       throw error;
     }
   };
   return {
+    // Explicit staging: the caller must persist these in its transaction or remove
+    // them on failure. Normal callbacks automatically recycle unused/replayed files.
+    stageStoredAttachments: (values, user, allow) =>
+      writeAttachments(values, user, uploadDir, allow),
     persist,
     removeFiles,
     removeIncomingUploads,

@@ -6,12 +6,21 @@ import { decryptAssistantApiKey } from './assistant-credentials.mjs';
 import { fail } from './validation.mjs';
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 90000;
+// The upstream model is untrusted and unbounded: in server mode it can be the shared school
+// endpoint or any public HTTPS endpoint an approved member supplies in their own settings.
+// Every response is therefore read through these hard caps so one huge JSON body, one
+// unterminated SSE line or an endless stream cannot exhaust this single-process server.
+export const MAX_STREAM_LINE_BYTES = 1024 * 1024;
+export const MAX_STREAM_ANSWER_CHARS = 200000;
+export const MAX_STREAM_BODY_BYTES = 8 * 1024 * 1024;
+export const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
 
 export function completionText(payload) {
   if (payload?.choices?.[0]?.finish_reason === 'length')
     fail(502, '回答达到模型长度上限，未完整生成，请调整回答长度后重试');
   const content = payload?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || !content.trim()) fail(502, '小宣暂时没有生成有效回答');
+  if (content.length > MAX_STREAM_ANSWER_CHARS) fail(502, '模型返回回答过长，已中止本轮回答');
   return content.trim();
 }
 
@@ -30,15 +39,54 @@ export function usageFrom(payload) {
   return { prompt, completion };
 }
 
+// Reads a whole upstream body with a byte ceiling. `content-length` is only a hint — it can be
+// absent or lie — so the bytes actually read are capped as well, and the reader is cancelled
+// (which cancels the upstream request) as soon as the ceiling is crossed.
+async function providerText(response, maxBytes) {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    fail(502, '模型返回内容过大，已中止本轮回答');
+  }
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value?.length || 0;
+      if (bytes > maxBytes) fail(502, '模型返回内容过大，已中止本轮回答');
+      chunks.push(decoder.decode(value || new Uint8Array(), { stream: true }));
+    }
+    chunks.push(decoder.decode());
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      /* The provider may already have closed the body. */
+    }
+    reader.releaseLock();
+  }
+  return chunks.join('');
+}
+
+// Non-streaming replacement for `response.json()` with the same throw-on-bad-JSON contract.
+export async function providerJson(response, maxBytes = MAX_JSON_BODY_BYTES) {
+  return JSON.parse(await providerText(response, maxBytes));
+}
+
 export async function streamingCompletion(response, onDelta, onUsage = () => {}) {
   if (!String(response.headers.get('content-type') || '').includes('text/event-stream')) {
-    const payload = await response.json();
+    const payload = await providerJson(response);
     const usage = usageFrom(payload);
     if (usage) onUsage(usage);
     if (payload?.choices?.[0]?.finish_reason === 'length')
       fail(502, '回答达到模型长度上限，未完整生成，请调整回答长度后重试');
     const answer = completionText(payload);
-    onDelta(answer);
+    await onDelta(answer);
     return { answer, usage: usageFrom(payload) };
   }
   if (!response.body) fail(502, '模型服务没有返回可读取的内容');
@@ -49,8 +97,9 @@ export async function streamingCompletion(response, onDelta, onUsage = () => {})
   let usage = null;
   let finished = false;
   let completionFinished = false;
+  let streamBytes = 0;
 
-  function consume(line) {
+  async function consume(line) {
     if (!line.startsWith('data:')) return;
     const data = line.slice(5).trim();
     if (!data) return;
@@ -76,23 +125,31 @@ export async function streamingCompletion(response, onDelta, onUsage = () => {})
     const delta = completionDelta(payload);
     if (delta) {
       answer += delta;
-      onDelta(delta);
+      if (answer.length > MAX_STREAM_ANSWER_CHARS)
+        fail(502, '模型回答超过服务器长度上限，已中止本轮回答');
+      // Awaiting here makes a slow client apply backpressure to the upstream read loop.
+      await onDelta(delta);
     }
   }
 
   try {
     while (!finished) {
       const { done, value } = await reader.read();
+      streamBytes += value?.length || 0;
+      if (streamBytes > MAX_STREAM_BODY_BYTES) fail(502, '模型返回内容过大，已中止本轮回答');
       buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
       let newline;
       while ((newline = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, newline).replace(/\r$/, '');
         buffer = buffer.slice(newline + 1);
-        consume(line);
+        await consume(line);
         if (finished) break;
       }
+      // Only the still-unterminated remainder is bounded here; completed lines were consumed.
+      if (!finished && buffer.length > MAX_STREAM_LINE_BYTES)
+        fail(502, '模型返回的单行内容过长，已中止本轮回答');
       if (done) {
-        if (buffer.trim()) consume(buffer.replace(/\r$/, ''));
+        if (buffer.trim()) await consume(buffer.replace(/\r$/, ''));
         break;
       }
     }
@@ -258,6 +315,24 @@ export async function fetchProvider(
     req.once('error', reject);
     req.end(options.body);
   });
+}
+
+// One retry is attempted for transient provider errors (429/5xx). The wait honours a numeric
+// Retry-After (seconds) or an HTTP-date, is clamped, carries jitter, and stays bounded.
+export const RETRY_BASE_DELAY_MS = 800;
+export const RETRY_MAX_DELAY_MS = 8000;
+
+export function retryDelayMs(retryAfter, attempt = 0, random = Math.random) {
+  const header = String(retryAfter ?? '').trim();
+  let wait = 0;
+  if (/^\d+$/.test(header)) wait = Number(header) * 1000;
+  else if (header) {
+    const at = Date.parse(header);
+    if (Number.isFinite(at)) wait = at - Date.now();
+  }
+  if (!Number.isFinite(wait) || wait <= 0) wait = RETRY_BASE_DELAY_MS * 2 ** Math.min(attempt, 3);
+  wait = Math.min(Math.max(wait, 0), RETRY_MAX_DELAY_MS);
+  return Math.min(RETRY_MAX_DELAY_MS, Math.round(wait + random() * RETRY_BASE_DELAY_MS));
 }
 
 export function estimatedPromptUnits(messages) {

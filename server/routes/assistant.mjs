@@ -29,6 +29,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   MAX_MULTIPART_UPLOAD_BYTES,
   createAttachmentService,
+  validateUploadedAttachments,
 } from '../attachments.mjs';
 import {
   assertPublicProvider,
@@ -37,14 +38,18 @@ import {
   createProviderResolver,
   DEFAULT_REQUEST_TIMEOUT_MS,
   estimatedTokens,
+  providerJson,
+  retryDelayMs,
   streamingCompletion,
   usageFrom,
 } from '../assistant-provider.mjs';
 import {
   createAssistantConversationStore,
   MAX_STORED_MESSAGES,
+  storedMessageContent,
 } from '../assistant-conversations.mjs';
 import { createAssistantGuardrails } from '../assistant-guardrails.mjs';
+import { beginNdjsonStream, writeNdjsonEvent } from '../assistant-stream.mjs';
 import { body, isMultipart, multipart } from '../http-body.mjs';
 import { id, now, transaction } from '../store.mjs';
 import { fail, str } from '../validation.mjs';
@@ -88,8 +93,10 @@ function historyFrom(value) {
   });
 }
 
+// Awaiting the returned promise makes a slow client apply backpressure to the producer instead
+// of letting the socket buffer grow without bound.
 function writeAssistantEvent(res, event) {
-  if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event) + '\n');
+  return writeNdjsonEvent(res, event);
 }
 
 function pageContextFrom(value) {
@@ -353,6 +360,11 @@ export function createAssistantRoutes({
 
     if (path !== '/api/assistant/chat' || method !== 'POST') return;
     const { input, uploaded } = await readChatInput(req);
+    const finishStream = async () => {
+      // Finish removing rejected temporary files before clients observe EOF.
+      await attachmentService.removeIncomingUploads(uploaded);
+      res.end();
+    };
     try {
       const question = str(
         input.question || (uploaded.length ? '请概述我上传的附件。' : ''),
@@ -394,87 +406,14 @@ export function createAssistantRoutes({
       let sharedReservation = 0;
       let cleanupRequest = () => {};
       try {
-        const preparedAttachments = await prepareChatAttachments(
-          uploaded,
-          preferences.visionEnabled,
-        );
-        const documentImages = chatDocumentImages(preparedAttachments);
-        const userContent = chatMessageContent(
-          question,
-          preparedAttachments,
-          preferences.visionEnabled,
-        );
-        const hasVisionImages = Array.isArray(userContent);
-        const candidateMaterials = preferences.shareMaterials
-          ? retrieveIndexedMaterials({ all }, question)
-          : [];
-        const explicitGeneralRequest =
-          GENERAL_REQUEST.test(question) &&
-          !WORKSPACE_TERMS.test(question) &&
-          candidateMaterials.length === 0;
-        const materials = explicitGeneralRequest ? [] : candidateMaterials;
-        const knowledge = explicitGeneralRequest ? [] : retrieveKnowledge(question);
-        const emptyContext = { intents: [], data: {}, sources: [], actions: [], liveContext: '' };
-        let mode =
-          !explicitGeneralRequest &&
-          (knowledge.length || materials.length || WORKSPACE_TERMS.test(question))
-            ? 'workspace'
-            : 'general';
-        let assistantContext =
-          preferences.shareLiveData && !explicitGeneralRequest
-            ? collectAssistantContext({ get, all }, user, question, pageContext)
-            : emptyContext;
-        if (assistantContext.sources.length) mode = 'workspace';
-        // Known intents use deterministic, permission-filtered queries immediately.
-        // Tools are reserved for ambiguous live-data questions that still need routing.
-        const allowTools =
-          !explicitGeneralRequest &&
-          preferences.shareLiveData &&
-          mode === 'workspace' &&
-          assistantContext.sources.length === 0 &&
-          !isWorkflowInstruction(question) &&
-          LIVE_TOOL_HINT.test(question);
-        const completionLimit =
-          preferences.answerStyle === 'unlimited'
-            ? null
-            : preferences.answerStyle === 'detailed'
-              ? 3200
-              : preferences.answerStyle === 'concise'
-                ? 1200
-                : MAX_COMPLETION_TOKENS;
-        const currentUser = () => {
-          const current = get('SELECT * FROM users WHERE id=?', user.id);
-          if (!current || current.status !== 'approved') fail(403, '账号已停用，不能继续本轮回答');
-          if (current.access_role !== user.access_role) fail(409, '职务已变化，请重新发送问题');
-          return current;
-        };
-        const buildMessages = (liveContext, toolsAvailable) => [
-          {
-            role: 'system',
-            content: assistantInstructions(currentUser(), {
-              knowledge,
-              materials,
-              liveContext,
-              mode,
-              preferences,
-              conversationSummary: summary,
-              toolsAvailable,
-              hasVisionImages,
-              taskDraft:
-                ['minister', 'vice_minister'].includes(user.access_role) &&
-                /(?:起草|草拟|生成|写|整理).{0,12}任务|任务.{0,6}(?:草稿|草案)/.test(question),
-            }),
-          },
-          ...history,
-          { role: 'user', content: userContent },
-        ];
-        if (!provider.personal)
-          sharedReservation = reserveSharedBudget(
-            buildMessages(assistantContext.liveContext, allowTools),
-            completionLimit,
-            allowTools,
-          );
-
+        // Cheap attachment validation runs before the NDJSON headers are flushed, so an
+        // invalid upload still receives a normal JSON 400 and the caller keeps its error
+        // contract. The multipart body itself is therefore already on disk by the time the
+        // stream opens; what the early flush does buy is that the client and any
+        // intermediate proxy see a live response before the genuinely slow server-side
+        // phases: worker-based document parsing (up to 35s per file), material retrieval
+        // and context assembly. Without it those minutes produced no response bytes at all.
+        validateUploadedAttachments(uploaded);
         const controller = new AbortController();
         const effectiveTimeout =
           Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0
@@ -519,20 +458,101 @@ export function createAssistantRoutes({
             );
         };
         const beginStream = () => {
-          if (streamStarted || res.destroyed || res.writableEnded) return;
-          res.statusCode = 200;
-          res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store, no-transform');
-          res.setHeader('X-Accel-Buffering', 'no');
-          res.socket?.setNoDelay?.(true);
-          res.flushHeaders?.();
-          streamStarted = true;
+          if (streamStarted) return;
+          if (beginNdjsonStream(res)) streamStarted = true;
         };
-        const writeStatus = (message) => {
+        const writeStatus = async (message) => {
           if (!streaming) return;
           beginStream();
-          writeAssistantEvent(res, { type: 'status', message });
+          await writeAssistantEvent(res, { type: 'status', message });
         };
+        if (streaming) await writeStatus('正在理解问题…');
+        const preparedAttachments = await prepareChatAttachments(
+          uploaded,
+          preferences.visionEnabled,
+          { signal: controller.signal },
+        );
+        const documentImages = chatDocumentImages(preparedAttachments);
+        const userContent = chatMessageContent(
+          question,
+          preparedAttachments,
+          preferences.visionEnabled,
+        );
+        const hasVisionImages = Array.isArray(userContent);
+        const candidateMaterials = preferences.shareMaterials
+          ? retrieveIndexedMaterials({ all }, question)
+          : [];
+        const explicitGeneralRequest =
+          GENERAL_REQUEST.test(question) &&
+          !WORKSPACE_TERMS.test(question) &&
+          candidateMaterials.length === 0;
+        const materials = explicitGeneralRequest ? [] : candidateMaterials;
+        const knowledge = explicitGeneralRequest ? [] : retrieveKnowledge(question);
+        const emptyContext = { intents: [], data: {}, sources: [], actions: [], liveContext: '' };
+        let mode =
+          !explicitGeneralRequest &&
+          (knowledge.length || materials.length || WORKSPACE_TERMS.test(question))
+            ? 'workspace'
+            : 'general';
+        let assistantContext =
+          preferences.shareLiveData && !explicitGeneralRequest
+            ? collectAssistantContext({ get, all }, user, question, pageContext)
+            : emptyContext;
+        if (assistantContext.sources.length) mode = 'workspace';
+        // Known intents use deterministic, permission-filtered queries immediately.
+        // Tools are reserved for ambiguous live-data questions that still need routing.
+        const allowTools =
+          !explicitGeneralRequest &&
+          preferences.shareLiveData &&
+          mode === 'workspace' &&
+          assistantContext.sources.length === 0 &&
+          !isWorkflowInstruction(question) &&
+          LIVE_TOOL_HINT.test(question);
+        // `null` means the documented "unlimited" style: no per-request token ceiling is
+        // sent to the provider. That is safe because assistant-provider.mjs caps what it
+        // will read back (line buffer, total bytes, answer length) whatever the upstream
+        // does, so an unbounded provider can no longer exhaust this process.
+        const completionLimit =
+          preferences.answerStyle === 'unlimited'
+            ? null
+            : preferences.answerStyle === 'detailed'
+              ? 3200
+              : preferences.answerStyle === 'concise'
+                ? 1200
+                : MAX_COMPLETION_TOKENS;
+        const currentUser = () => {
+          const current = get('SELECT * FROM users WHERE id=?', user.id);
+          if (!current || current.status !== 'approved') fail(403, '账号已停用，不能继续本轮回答');
+          if (current.access_role !== user.access_role) fail(409, '职务已变化，请重新发送问题');
+          return current;
+        };
+        const buildMessages = (liveContext, toolsAvailable) => [
+          {
+            role: 'system',
+            content: assistantInstructions(currentUser(), {
+              knowledge,
+              materials,
+              liveContext,
+              mode,
+              preferences,
+              conversationSummary: summary,
+              toolsAvailable,
+              hasVisionImages,
+              taskDraft:
+                ['minister', 'vice_minister'].includes(user.access_role) &&
+                /(?:起草|草拟|生成|写|整理).{0,12}任务|任务.{0,6}(?:草稿|草案)/.test(question),
+            }),
+          },
+          ...history,
+          { role: 'user', content: userContent },
+        ];
+        if (!provider.personal)
+          sharedReservation = reserveSharedBudget(
+            buildMessages(assistantContext.liveContext, allowTools),
+            completionLimit,
+            allowTools,
+          );
+
         const imageCache = new Map();
         const callProvider = async (payload, attempt = 0) => {
           const response = browserProvider
@@ -541,7 +561,7 @@ export function createAssistantRoutes({
                 payload,
                 images: documentImages,
                 signal: controller.signal,
-                emit: (event) => writeAssistantEvent(res, event),
+                emit: (event) => writeNdjsonEvent(res, event, { signal: controller.signal }),
               })
             : await fetchProvider(
                 provider.endpoint,
@@ -578,16 +598,17 @@ export function createAssistantRoutes({
             } catch {
               // Some test doubles and providers expose no cancellable response body.
             }
-            await new Promise((resolve) => setTimeout(resolve, 800));
+            await new Promise((resolve) =>
+              setTimeout(resolve, retryDelayMs(response.headers.get('retry-after'), attempt)),
+            );
             return callProvider(payload, attempt + 1);
           }
           return response;
         };
         try {
-          writeStatus('正在理解问题…');
           let finalMessages;
           if (allowTools) {
-            writeStatus('正在查询协作台实时数据…');
+            await writeStatus('正在查询协作台实时数据…');
             const toolRoundMessages = buildMessages('', true);
             const toolResponse = await callProvider({
               model: provider.model,
@@ -600,7 +621,7 @@ export function createAssistantRoutes({
             let toolPayload = null;
             if (toolResponse.ok) {
               try {
-                toolPayload = await toolResponse.json();
+                toolPayload = await providerJson(toolResponse);
               } catch {
                 toolPayload = null;
               }
@@ -622,7 +643,7 @@ export function createAssistantRoutes({
                 question,
               );
               if (assistantContext.sources.length) mode = 'workspace';
-              writeStatus('已取得实时数据，正在整理…');
+              await writeStatus('已取得实时数据，正在整理…');
               finalMessages = buildMessages(assistantContext.liveContext, false);
             } else {
               // Never trust a plain planning-round answer for a live-data question.
@@ -634,7 +655,7 @@ export function createAssistantRoutes({
           }
 
           if (answer === undefined) {
-            writeStatus(
+            await writeStatus(
               materials.length
                 ? '正在结合工作资料生成回答…'
                 : assistantContext.sources.length
@@ -670,10 +691,12 @@ export function createAssistantRoutes({
               try {
                 completed = await streamingCompletion(
                   response,
-                  (content) => {
+                  async (content) => {
                     currentUser();
                     const visible = presentation.push(content);
-                    if (visible) writeAssistantEvent(res, { type: 'delta', content: visible });
+                    // Awaiting the write lets a slow client pause the upstream read loop.
+                    if (visible)
+                      await writeAssistantEvent(res, { type: 'delta', content: visible });
                   },
                   (usage) => {
                     reportedUsage = usage;
@@ -689,7 +712,7 @@ export function createAssistantRoutes({
             } else {
               let payloadJson;
               try {
-                payloadJson = await response.json();
+                payloadJson = await providerJson(response);
               } catch {
                 fail(502, '模型服务返回了无法识别的内容');
               }
@@ -724,8 +747,8 @@ export function createAssistantRoutes({
           }
           if (streamStarted) {
             if (!clientDisconnected) {
-              writeAssistantEvent(res, { type: 'error', error: message });
-              res.end();
+              await writeAssistantEvent(res, { type: 'error', error: message });
+              await finishStream();
             }
             return { __handled: true };
           }
@@ -814,7 +837,7 @@ export function createAssistantRoutes({
                 conversation.id,
                 user.id,
                 'assistant',
-                answer,
+                storedMessageContent(answer),
                 JSON.stringify(sources),
                 JSON.stringify(actions),
                 mode,
@@ -861,11 +884,11 @@ export function createAssistantRoutes({
         } catch (error) {
           console.error('Assistant conversation save failed:', error?.message || error);
           if (streaming && res.headersSent) {
-            writeAssistantEvent(res, {
+            await writeAssistantEvent(res, {
               type: 'error',
               error: '回答已生成，但对话保存失败，请重试',
             });
-            res.end();
+            await finishStream();
             return { __handled: true };
           }
           throw error;
@@ -892,8 +915,8 @@ export function createAssistantRoutes({
           usage: provider.personal ? personalUsageFor(user.id) : sharedUsageForToday(),
         };
         if (streaming) {
-          writeAssistantEvent(res, { type: 'done', ...result });
-          res.end();
+          await writeAssistantEvent(res, { type: 'done', ...result });
+          await finishStream();
           return { __handled: true };
         }
         return result;

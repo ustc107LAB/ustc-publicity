@@ -35,7 +35,11 @@ export const S = {
   auth: 'login',
   detail: null,
   reviews: [],
+  // Task id selected in the review queue; null means "every pending submission".
+  reviewTask: null,
   listStates: {},
+  // One-shot filter state for the next list navigation, applied and cleared by router.js.
+  nextListState: null,
   listReturn: 'all',
   currentHash: '',
   notificationFilter: { unread: false, type: '' },

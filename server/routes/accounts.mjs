@@ -5,6 +5,7 @@ import { transaction, record, id, now } from '../store.mjs';
 import { fail, str } from '../validation.mjs';
 import { body, isMultipart, multipart } from '../http-body.mjs';
 import { accessRoleLabels, assignableAccessRole } from '../permissions.mjs';
+import { createClientAddressResolver } from '../client-address.mjs';
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const positions = ['部长', '副部长', '干事'];
 const MAX_AVATAR_BYTES = 2 * MB;
@@ -42,8 +43,13 @@ export function createAccountRoutes({
   setupCode,
   secureCookies,
   trustProxy = false,
+  trustedProxyAddresses = [],
   uploadDir,
 }) {
+  const clientAddress = createClientAddressResolver({
+    trustProxy,
+    trustedProxies: trustedProxyAddresses,
+  });
   const attachmentService = createAttachmentService({ run, uploadDir });
   const cookieName = demo ? 'publicity_demo_session' : 'publicity_session';
   const inviteSettingKey = 'active_invite_code';
@@ -168,20 +174,15 @@ export function createAccountRoutes({
     if (++bucket.count > 30) fail(429, '登录过于频繁，请一分钟后重试');
     attempts.set(key, bucket);
   }
-  function clientIp(req) {
-    if (!trustProxy) return req.socket.remoteAddress;
-    const forwarded = String(req.headers['x-forwarded-for'] || '')
-      .split(',')[0]
-      .trim();
-    return forwarded || req.socket.remoteAddress;
-  }
   // Throttle per account and per source address: the account bucket stops targeted
-  // brute force, the address bucket stops spraying. Both stay accurate behind a
-  // reverse proxy only when TRUST_PROXY=true, otherwise everyone shares the proxy IP.
+  // brute force, the address bucket stops spraying. Behind a reverse proxy the
+  // address is taken from X-Forwarded-For only when the TCP peer is a configured
+  // proxy — see server/client-address.mjs — so a caller cannot mint a new bucket by
+  // inventing a header value.
   function throttle(req, account) {
     if (account !== undefined && account !== null && account !== '')
       hitLimit('account:' + String(account).toLowerCase().slice(0, 64));
-    hitLimit('ip:' + clientIp(req));
+    hitLimit('ip:' + clientAddress.resolve(req));
   }
 
   async function login(b, res) {
@@ -500,15 +501,18 @@ export function createAccountRoutes({
     const resetPasswordMatch = path.match(/^\/api\/admin\/users\/([^/]+)\/reset-password$/);
     if (resetPasswordMatch && method === 'POST') {
       requireMinister(user);
-      const b = await body(req),
-        target = get('SELECT * FROM users WHERE id=?', resetPasswordMatch[1]);
-      if (!target || target.role === 'admin') fail(404, '成员账号不存在');
-      if (target.status === 'deleted') fail(409, '该账号已删除');
+      const b = await body(req);
       const next = password(b.newPassword),
         confirmation = b.newPasswordConfirm ?? b.passwordConfirm;
       confirmPassword(next, confirmation, true);
       const encoded = await encodePassword(next);
       return transaction(db, () => {
+        // Re-read inside the transaction. The target used to be read and validated
+        // before the ~25ms scrypt call, so an account deleted or promoted during that
+        // window still received a reset. Every other admin action re-reads here.
+        const target = get('SELECT * FROM users WHERE id=?', resetPasswordMatch[1]);
+        if (!target || target.role === 'admin') fail(404, '成员账号不存在');
+        if (target.status === 'deleted') fail(409, '该账号已删除');
         if (!get('SELECT username FROM credentials WHERE user_id=?', target.id))
           fail(409, '该成员没有可用登录凭据');
         run('UPDATE credentials SET password_hash=? WHERE user_id=?', encoded, target.id);

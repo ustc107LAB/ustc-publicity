@@ -17,6 +17,10 @@ export function taskPage(all, user, params) {
   if (!allowed.includes(filter)) fail(400, '任务筛选无效');
   const clauses = [];
   const values = [];
+  // The FROM clause is normally just `tasks t`; the "mine" view replaces it with a
+  // join against the member's own claims so the planner walks that handful of rows
+  // instead of scanning every task and running a correlated EXISTS for each one.
+  let source = 'tasks t';
   if (view === 'all') clauses.push("t.status='active'");
   if (view === 'managed') {
     if (user.access_role === 'minister') clauses.push('1=1');
@@ -26,23 +30,24 @@ export function taskPage(all, user, params) {
     } else clauses.push('1=0');
   }
   if (view === 'mine') {
-    clauses.push(
-      "EXISTS(SELECT 1 FROM claims cm JOIN slots sm ON sm.id=cm.slot_id WHERE sm.task_id=t.id AND sm.deleted_at IS NULL AND cm.user_id=? AND cm.status!='withdrawn')",
-    );
-    values.push(user.id);
-    const statuses = {
-      未完成: ['active', 'submitted', 'revision'],
-      待提交: ['active'],
-      待审核: ['submitted'],
-      需修改: ['revision'],
-      已验收: ['approved'],
-    };
-    if (statuses[filter]) {
-      clauses.push(
-        `EXISTS(SELECT 1 FROM claims cf JOIN slots sf ON sf.id=cf.slot_id WHERE sf.task_id=t.id AND sf.deleted_at IS NULL AND cf.user_id=? AND cf.status IN (${statuses[filter].map(() => '?').join(',')}))`,
-      );
-      values.push(user.id, ...statuses[filter]);
-    }
+    const statuses =
+      {
+        未完成: ['active', 'submitted', 'revision'],
+        待提交: ['active'],
+        待审核: ['submitted'],
+        需修改: ['revision'],
+        已验收: ['approved'],
+      }[filter] || null;
+    // Every "mine" filter is a claim status test, so the whole clause collapses
+    // into the join. This is the same result set as the previous pair of
+    // correlated EXISTS clauses, because each status set is a subset of
+    // "not withdrawn".
+    const statusSql = statuses
+      ? `AND cm.status IN (${statuses.map(() => '?').join(',')})`
+      : "AND cm.status!='withdrawn'";
+    source = `tasks t JOIN (SELECT DISTINCT sm.task_id AS task_id FROM claims cm JOIN slots sm ON sm.id=cm.slot_id WHERE sm.deleted_at IS NULL AND cm.user_id=? ${statusSql}) mt ON mt.task_id=t.id`;
+    // The join sits in FROM, so its placeholders must come before the WHERE ones.
+    values.push(user.id, ...(statuses || []));
   } else if (filter === '待认领') {
     clauses.push(
       "t.status='active' AND t.deadline>? AND EXISTS(SELECT 1 FROM slots sv WHERE sv.task_id=t.id AND sv.deleted_at IS NULL AND (SELECT COUNT(*) FROM claims cv WHERE cv.slot_id=sv.id AND cv.status!='withdrawn')<sv.capacity)",
@@ -64,7 +69,7 @@ export function taskPage(all, user, params) {
     values.push(query, query, query);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  const total = all(`SELECT COUNT(*) AS n FROM tasks t ${where}`, ...values)[0].n;
+  const total = all(`SELECT COUNT(*) AS n FROM ${source} ${where}`, ...values)[0].n;
   const cursor = params.get('cursor');
   let cursorSql = '';
   const cursorValues = [];
@@ -76,7 +81,7 @@ export function taskPage(all, user, params) {
     cursorValues.push(date, date, Number(rowid));
   }
   const rows = all(
-    `SELECT t.id,t.created_at,t.rowid AS sortRow FROM tasks t ${where}${cursorSql} ORDER BY t.created_at DESC,t.rowid DESC LIMIT 25`,
+    `SELECT t.id,t.created_at,t.rowid AS sortRow FROM ${source} ${where}${cursorSql} ORDER BY t.created_at DESC,t.rowid DESC LIMIT 25`,
     ...values,
     ...cursorValues,
   );

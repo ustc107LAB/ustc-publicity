@@ -5,7 +5,8 @@ import { id, now, transaction } from './store.mjs';
 import { body, isMultipart, multipart } from './http-body.mjs';
 import { MAX_ATTACHMENT_BYTES, MAX_MULTIPART_UPLOAD_BYTES } from './attachments.mjs';
 import { MAX_STORED_MESSAGES } from './assistant-conversations.mjs';
-import { exportWorkDocument } from './assistant-document-export.mjs';
+import { beginNdjsonStream, writeNdjsonEvent } from './assistant-stream.mjs';
+import { exportWorkDocumentInWorker } from './assistant-document-export.mjs';
 import { writingCatalog, writingMaterials } from './assistant-writing-materials.mjs';
 import {
   workModelOptions,
@@ -22,6 +23,7 @@ import { fail, str } from './validation.mjs';
 import {
   assertPublicProvider,
   fetchProvider,
+  providerJson,
   completionText,
   estimatedTokens,
   usageFrom,
@@ -208,7 +210,7 @@ export function createAssistantWorkRoutes({
         createHash('sha256').update(bytes).digest('hex') !== file.sha256
       )
         fail(409, '附件文件已变化，请重新上传');
-      files.push({ name: file.original_name, type: file.mime, data: bytes.toString('base64') });
+      files.push({ name: file.original_name, type: file.mime, bytes });
     }
     return files;
   }
@@ -228,7 +230,7 @@ export function createAssistantWorkRoutes({
         }
         const saved = image.id ? await attachmentInputs(userId, conversationId, [image.id]) : null;
         const bytes = saved
-          ? Buffer.from(saved[0].data, 'base64')
+          ? saved[0].bytes
           : await readFile(uploaded[Number(image.ref.slice(7))].tempPath);
         return {
           name: image.name,
@@ -279,6 +281,10 @@ export function createAssistantWorkRoutes({
       /^\/api\/assistant\/work\/proposals\/([a-f0-9-]{36})\/(confirm|reject)$/i,
     );
     if (proposalMatch && method === 'POST') {
+      // Confirming used to bypass both the per-minute rate limit and the in-flight cap
+      // that /chat and /work/plan enforce, so concurrent confirms multiplied the peak
+      // memory of the attachment round-trip. Both guards now apply here too.
+      rateLimit(user.id);
       const row = get(
         'SELECT * FROM assistant_work_proposals WHERE id=? AND user_id=?',
         proposalMatch[1],
@@ -337,12 +343,17 @@ export function createAssistantWorkRoutes({
         row.conversation_id,
         proposal.attachmentIds || [],
       );
+      // Held only across the execution itself; the CAS below decides who runs it.
+      acquireInflight(user.id);
       const locked = run(
         "UPDATE assistant_work_proposals SET status='executing' WHERE id=? AND user_id=? AND status='pending'",
         row.id,
         user.id,
       );
-      if (locked.changes !== 1) fail(409, '操作正在处理，请稍后查看结果');
+      if (locked.changes !== 1) {
+        releaseInflight(user.id);
+        fail(409, '操作正在处理，请稍后查看结果');
+      }
       try {
         const result = await executeWorkProposal(taskRoutes, user, proposal, () => {
           // Task routes invoke this inside the write transaction, after all file I/O.
@@ -397,6 +408,8 @@ export function createAssistantWorkRoutes({
           row.id,
         );
         throw error;
+      } finally {
+        releaseInflight(user.id);
       }
       return {
         proposal: publicProposal(get('SELECT * FROM assistant_work_proposals WHERE id=?', row.id)),
@@ -450,16 +463,13 @@ export function createAssistantWorkRoutes({
       let reasoningReported = false;
       const modelStartedAt = Date.now();
       let started = false;
-      const emit = (event) => {
+      const emit = async (event) => {
         if (!started) {
-          res.statusCode = 200;
-          res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-store, no-transform');
-          res.setHeader('X-Accel-Buffering', 'no');
-          res.flushHeaders?.();
-          started = true;
+          started = beginNdjsonStream(res);
         }
-        if (!res.writableEnded && !res.destroyed) res.write(JSON.stringify(event) + '\n');
+        return writeNdjsonEvent(res, event, {
+          signal: event.type === 'error' ? undefined : controller.signal,
+        });
       };
       const controller = new AbortController();
       const timeout = setTimeout(
@@ -483,7 +493,7 @@ export function createAssistantWorkRoutes({
         const preparedAttachments = await prepareChatAttachments(
           uploaded,
           preferences.visionEnabled,
-          { includeDocumentImages: true },
+          { includeDocumentImages: true, signal: controller.signal },
         );
         requireActiveRequest();
         const documentImages = chatDocumentImages(preparedAttachments);
@@ -567,8 +577,9 @@ export function createAssistantWorkRoutes({
             if (!response.ok) fail(502, `模型服务返回错误（${response.status}）`);
             let providerResult;
             try {
-              providerResult = await response.json();
-            } catch {
+              providerResult = await providerJson(response);
+            } catch (error) {
+              if (error?.status || controller.signal.aborted) throw error;
               fail(502, '模型服务返回内容无法识别');
             }
             const content = providerResult?.choices?.[0]?.message?.content;
@@ -618,7 +629,7 @@ export function createAssistantWorkRoutes({
             fail(502, '模型引用了不在当前工作资料目录中的资料');
           if (++materialReads > 3)
             fail(502, '模型反复读取资料，未能确定格式要求，请补充资料名称后重试');
-          emit({ type: 'status', message: '正在实时读取工作资料中的写作与格式要求…' });
+          await emit({ type: 'status', message: '正在实时读取工作资料中的写作与格式要求…' });
           materialSelection = await writingMaterials(
             database,
             uploadDir,
@@ -628,7 +639,7 @@ export function createAssistantWorkRoutes({
           formatGuides = materialSelection.guides;
           requireActiveRequest();
         };
-        emit({ type: 'status', message: '正在核对资料与权限，整理文稿或待确认操作…' });
+        await emit({ type: 'status', message: '正在核对资料与权限，整理文稿或待确认操作…' });
         let plan = await requestPlan();
         while (plan.kind === 'materials') {
           await readSelectedMaterials(plan.materialIds);
@@ -647,7 +658,7 @@ export function createAssistantWorkRoutes({
             }
           }
           const draft = plan;
-          emit({ type: 'status', message: '正在复核原始事实、文稿内容与资料中的排版要求…' });
+          await emit({ type: 'status', message: '正在复核原始事实、文稿内容与资料中的排版要求…' });
           plan = await requestPlan(true, draft);
           while (plan.kind === 'materials') {
             await readSelectedMaterials(plan.materialIds);
@@ -674,7 +685,7 @@ export function createAssistantWorkRoutes({
         const snapshot = proposal ? workSnapshot(database, user, proposal) : null;
         if (document) materialSelection?.assertCurrent();
         const generatedExports = document
-          ? await exportWorkDocument(
+          ? await exportWorkDocumentInWorker(
               document,
               await documentImageInputs(
                 document,
@@ -683,6 +694,7 @@ export function createAssistantWorkRoutes({
                 user.id,
                 conversation.id,
               ),
+              { signal: controller.signal },
             )
           : [];
         requireActiveRequest();
@@ -718,11 +730,7 @@ export function createAssistantWorkRoutes({
         let storedFiles;
         try {
           if (generatedExports.length)
-            generatedFiles = await attachmentService.withStoredAttachments(
-              generatedExports,
-              user,
-              (files) => files,
-            );
+            generatedFiles = await attachmentService.stageStoredAttachments(generatedExports, user);
           requireActiveRequest();
           storedFiles = await attachmentService.withUploadedAttachments(uploaded, user, (files) => {
             transaction(db, () => {
@@ -826,7 +834,7 @@ export function createAssistantWorkRoutes({
           throw error;
         }
         await attachmentService.removeFiles(prunedFiles);
-        emit({
+        await emit({
           type: 'done',
           answer,
           messageId: assistantMessageId,
@@ -876,7 +884,7 @@ export function createAssistantWorkRoutes({
             ? error.message
             : '暂时无法生成操作方案，请稍后重试';
         if (started) {
-          emit({ type: 'error', error: message });
+          await emit({ type: 'error', error: message });
           await attachmentService.removeIncomingUploads(uploaded);
           res.end();
           return { __handled: true };

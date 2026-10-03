@@ -78,9 +78,15 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
         );
         if (!source || source.task_id !== target.task_id || source.id === target.id)
           fail(400, '前置岗位必须是同一任务中的其他岗位');
+        // Walk the dependency chain. The visited set stops the walk if the stored
+        // rows already contain a cycle that does not include the target — a bare
+        // `while (cursor)` would spin forever and hang the event loop.
+        const visited = new Set();
         let cursor = source.id;
         while (cursor) {
           if (cursor === target.id) fail(400, '岗位交接不能形成循环');
+          if (visited.has(cursor)) fail(409, '岗位交接数据存在循环，请联系部长检查');
+          visited.add(cursor);
           cursor = get(
             'SELECT depends_on_slot_id FROM slots WHERE id=?',
             cursor,
@@ -112,10 +118,17 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
       const input = await body(req, 2048);
       const reason = str(input.reason, '受阻原因', 500, true);
       return transaction(db, () => {
+        const current = get('SELECT * FROM claims WHERE id=?', claim.id);
+        const currentTask = domain.taskExists(claim.task_id);
+        domain.requireActive(currentTask);
+        if (!current || !['active', 'revision'].includes(current.status))
+          fail(409, '当前岗位不能报告阻塞');
+        if (current.user_id !== user.id && !canManageTask(user, currentTask))
+          fail(403, '无权调整阻塞状态');
         run(
           'UPDATE claims SET blocker_reason=?,blocker_since=? WHERE id=?',
           reason,
-          reason ? claim.blocker_since || now() : null,
+          reason ? current.blocker_since || now() : null,
           claim.id,
         );
         record(

@@ -1,6 +1,6 @@
 import { fail } from './validation.mjs';
 import { lookup } from 'node:dns/promises';
-import { fetchProvider } from './assistant-provider.mjs';
+import { fetchProvider, providerJson } from './assistant-provider.mjs';
 
 // This probes the same streaming endpoint as chat. A valid response confirms
 // connection and authorization; the user's next question verifies answer quality.
@@ -43,9 +43,9 @@ export async function testProviderConnection(provider, fetchImpl, timeoutMs = 30
     if (type.includes('application/json')) {
       let payload;
       try {
-        payload = await response.json();
+        payload = await providerJson(response);
       } catch (error) {
-        if (controller.signal.aborted) throw error;
+        if (controller.signal.aborted || error?.status) throw error;
         fail(502, '模型服务返回了无法识别的内容');
       }
       if (payload?.error || !Array.isArray(payload?.choices) || payload.choices.length === 0)

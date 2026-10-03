@@ -1,6 +1,6 @@
 import { S } from './state.js';
 import { $, esc } from './ui.js';
-import { api } from './api.js';
+import { api, setSessionExpiredHandler } from './api.js';
 import { navigate } from './router.js';
 import { renderAuth } from './views/auth.js';
 import { registerEvents } from './actions.js';
@@ -8,6 +8,7 @@ import { registerBrowserTools } from './browser-tools.js';
 import { startNotificationPolling } from './notification-polling.js';
 
 registerEvents();
+setSessionExpiredHandler(renderAuth);
 registerBrowserTools();
 window.addEventListener('hashchange', () => {
   if (S.me) navigate();

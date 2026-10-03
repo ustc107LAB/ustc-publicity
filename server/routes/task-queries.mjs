@@ -16,7 +16,8 @@ export function createTaskQueryRoutes({ domain, all, deadlineReminders }) {
       };
     }
     if (path === '/api/tasks' && method === 'GET') {
-      deadlineReminders.enqueue(user.id);
+      // Compensate a stale scan only; the background timer owns the normal case.
+      deadlineReminders.enqueueIfStale(user.id);
       return domain.taskSummaries(user);
     }
     if ((path === '/api/tasks/month' || path === '/api/tasks/month/export') && method === 'GET') {

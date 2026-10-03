@@ -39,7 +39,7 @@ export function createBrowserRelay() {
       });
       signal.addEventListener('abort', abort, { once: true });
       try {
-        emit({ type: 'browser-provider-request', requestId, payload });
+        Promise.resolve(emit({ type: 'browser-provider-request', requestId, payload })).catch(stop);
       } catch (error) {
         stop(error);
       }

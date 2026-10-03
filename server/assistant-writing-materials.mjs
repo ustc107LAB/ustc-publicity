@@ -75,8 +75,11 @@ export async function writingMaterials(database, uploadDir, ids, signal) {
         chunks = await parseInWorker(
           join(uploadDir, file.stored_name),
           extname(file.original_name).toLowerCase(),
+          { signal },
         );
-      } catch {
+      } catch (error) {
+        if (signal?.aborted) fail(504, '读取工作资料已停止');
+        if (error.status === 503) throw error;
         fail(409, `工作资料「${material.title}」的附件无法读取或已变化，请检查资料后重试`);
       }
       const text = chunks.map((c) => `${c.location}：${c.content}`).join('\n');

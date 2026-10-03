@@ -4,8 +4,43 @@ import { fail } from './validation.mjs';
 
 const MAX_HISTORY_MESSAGES = 12;
 export const MAX_STORED_MESSAGES = 100;
+// One upstream answer can be several MB. These ceilings keep a single huge message from being
+// re-served forever by GET /api/assistant/conversations/:id, and from being replayed into the
+// next prompt.
+export const MAX_STORED_MESSAGE_CHARS = 100000;
+export const MAX_CONTEXT_MESSAGE_CHARS = 24000;
+export const MAX_CONVERSATION_FETCH_CHARS = 400000;
+const TRUNCATED_NOTICE = '\n\n[内容过长，服务器只保留前面的部分。]';
 const MAX_CONVERSATIONS = 50;
 const UUID = /^[a-f0-9-]{36}$/i;
+
+// Applied before every INSERT of a message body, and again when stored messages are read back.
+export function storedMessageContent(value) {
+  const text = String(value ?? '');
+  return text.length > MAX_STORED_MESSAGE_CHARS
+    ? text.slice(0, MAX_STORED_MESSAGE_CHARS) + TRUNCATED_NOTICE
+    : text;
+}
+
+function fitConversationBudget(messages, budget = MAX_CONVERSATION_FETCH_CHARS) {
+  let total = messages.reduce((sum, message) => sum + message.content.length, 0);
+  if (total <= budget) return messages;
+  // Trim the oldest bodies first so the newest answer stays intact and the caller still
+  // receives one record per stored message.
+  for (let index = 0; index < messages.length && total > budget; index += 1) {
+    const message = messages[index];
+    const excess = total - budget;
+    const keep = Math.max(0, message.content.length - excess);
+    messages[index] = { ...message, content: message.content.slice(0, keep) };
+    total -= message.content.length - keep;
+  }
+  return messages;
+}
+
+function contextContent(value) {
+  const text = String(value ?? '');
+  return text.length > MAX_CONTEXT_MESSAGE_CHARS ? text.slice(0, MAX_CONTEXT_MESSAGE_CHARS) : text;
+}
 
 function jsonArray(value) {
   try {
@@ -67,26 +102,31 @@ export function createAssistantConversationStore({ get, all, run }) {
       followups.set(item.message_id, values);
     }
     const attachments = attachmentsForConversation(userId, selectedConversationId);
-    return messages.map((message) => ({
-      id: message.id,
-      role: message.role,
-      content:
-        message.role === 'assistant' ? cleanAssistantAnswer(message.content) : message.content,
-      attachments: (attachments.get(message.id) || []).map(({ id, original_name, mime, size }) => ({
-        id,
-        original_name,
-        mime,
-        size,
+    return fitConversationBudget(
+      messages.map((message) => ({
+        id: message.id,
+        role: message.role,
+        content: storedMessageContent(
+          message.role === 'assistant' ? cleanAssistantAnswer(message.content) : message.content,
+        ),
+        attachments: (attachments.get(message.id) || []).map(
+          ({ id, original_name, mime, size }) => ({
+            id,
+            original_name,
+            mime,
+            size,
+          }),
+        ),
+        sources: jsonArray(message.sources_json),
+        actions: jsonArray(message.actions_json),
+        followups: followups.get(message.id) || [],
+        feedback: message.feedback_rating
+          ? { rating: message.feedback_rating, reason: message.feedback_reason || '' }
+          : null,
+        mode: message.mode,
+        createdAt: message.created_at,
       })),
-      sources: jsonArray(message.sources_json),
-      actions: jsonArray(message.actions_json),
-      followups: followups.get(message.id) || [],
-      feedback: message.feedback_rating
-        ? { rating: message.feedback_rating, reason: message.feedback_reason || '' }
-        : null,
-      mode: message.mode,
-      createdAt: message.created_at,
-    }));
+    );
   }
 
   function conversationFor(userId, value) {
@@ -238,7 +278,7 @@ export function createAssistantConversationStore({ get, all, run }) {
         if (included.length)
           message.content += `\n\n此前上传的附件摘录：\n${included.join('\n\n')}`;
       }
-      return result.map(({ role, content }) => ({ role, content }));
+      return result.map(({ role, content }) => ({ role, content: contextContent(content) }));
     };
     if (allMessages.length <= MAX_HISTORY_MESSAGES)
       return {

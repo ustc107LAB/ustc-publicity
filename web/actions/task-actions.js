@@ -229,10 +229,21 @@ export async function handleTaskAction(action, button, event) {
     modal(
       '意见位置',
       comment.anchorType === 'image'
-        ? `<div class="annotation-image-view"><img src="${file}" alt="被标注的成果图片"><span class="annotation-marker" style="left:${Number(comment.anchorX)}%;top:${Number(comment.anchorY)}%"></span></div><p>${esc(comment.content)}</p>`
+        ? `<div class="annotation-image-view"><img src="${file}" alt="被标注的成果图片"><span class="annotation-marker"></span></div><p>${esc(comment.content)}</p>`
         : `<p>PDF 第 ${comment.anchorPage} 页 · 横向 ${comment.anchorX}% · 纵向 ${comment.anchorY}%</p><a href="${file}#page=${comment.anchorPage}" target="_blank" rel="noopener noreferrer">打开 PDF 对照 ↗</a><p>${esc(comment.content)}</p>`,
       true,
     );
+    // The page CSP is `style-src 'self'` without 'unsafe-inline', so a style
+    // attribute written in markup is discarded and the absolutely positioned
+    // marker would land in the top-left corner. CSSOM writes are not subject to
+    // CSP, so the coordinates are applied here instead of in the template.
+    const marker = $('#dialog').querySelector('.annotation-marker');
+    if (marker) {
+      const x = Number(comment.anchorX);
+      const y = Number(comment.anchorY);
+      if (Number.isFinite(x)) marker.style.left = `${x}%`;
+      if (Number.isFinite(y)) marker.style.top = `${y}%`;
+    }
     return true;
   }
   if (action === 'apply-task-template') {

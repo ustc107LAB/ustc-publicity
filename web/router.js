@@ -13,7 +13,6 @@ import { renderAccount } from './views/account.js';
 import { renderDetail } from './views/detail.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderMaterials } from './views/materials.js';
-import { openAssistantWorkspace } from './actions/assistant-actions.js';
 let routeSequence = 0,
   routeController = null;
 const lists = ['all', 'mine', 'managed', 'review'];
@@ -93,6 +92,9 @@ export async function navigate() {
   S.currentHash = '#' + route;
   try {
     if (S.view === 'assistant') {
+      // Loaded here rather than at the top of the file: the assistant workspace imports
+      // `navigate` from this module, so a static import would close an import cycle.
+      const { openAssistantWorkspace } = await import('./actions/assistant-actions.js');
       await openAssistantWorkspace();
       return;
     }

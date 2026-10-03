@@ -44,7 +44,8 @@ export function createTaskManagementRoutes({
       run('INSERT INTO task_attachments VALUES (?,?,?)', taskId, attachment.id, start + index),
     );
   };
-  const readTaskInput = async (req) => {
+  const readTaskInput = async (req, internalInput) => {
+    if (internalInput) return { input: taskInput(internalInput) };
     if (!isMultipart(req)) return { input: taskInput(await body(req, MAX_JSON_UPLOAD_BYTES)) };
     const parsed = await multipart(req, {
       uploadDir,
@@ -74,13 +75,13 @@ export function createTaskManagementRoutes({
       attachmentId,
     );
 
-  return async function taskManagement({ req, path, method, user, beforeWrite }) {
+  return async function taskManagement({ req, path, method, user, beforeWrite, internalInput }) {
     if (path === '/api/tasks' && method === 'POST') {
       requireTaskManager(user);
       const key = requestKey(req);
       const saved = replay(get, user.id, 'task-create', key);
       if (saved) return saved;
-      const { input, uploaded } = await readTaskInput(req);
+      const { input, uploaded } = await readTaskInput(req, internalInput);
       return await storeAttachments(uploaded, input.attachments, user, (appended) =>
         transaction(db, () => {
           beforeWrite?.();
@@ -154,7 +155,7 @@ export function createTaskManagementRoutes({
       const task = domain.taskExists(taskMatch[1]);
       requireTaskOwnerOrMinister(task, user);
       domain.requireMutable(task);
-      const { input, uploaded } = await readTaskInput(req);
+      const { input, uploaded } = await readTaskInput(req, internalInput);
       const result = await storeAttachments(uploaded, input.attachments, user, (appended) =>
         transaction(db, () => {
           beforeWrite?.();

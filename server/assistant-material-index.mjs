@@ -1,10 +1,11 @@
 import { extname, join } from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { id, now, transaction } from './store.mjs';
+import { runDocumentWorker } from './document-worker.mjs';
 
 const PARSABLE = new Set(['.pdf', '.docx', '.pptx', '.xlsx']);
 const MAX_CHUNKS_PER_FILE = 300;
 const MAX_INDEXED_CHARS = 250000;
+const MAX_SHORT_TERMS = 12;
 const CHUNK_OVERLAP_CHARS = 120;
 const VECTOR_SIZE = 192;
 const GENERIC_TERMS = new Set([
@@ -101,44 +102,13 @@ function statusError(error) {
   return '无法解析该文件的文字内容';
 }
 
-export function parseInWorker(path, extension) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./assistant-material-worker.mjs', import.meta.url), {
-      workerData: { path, extension },
-      execArgv: [],
-      resourceLimits: { maxOldGenerationSizeMb: 256 },
-    });
-    const timeout = setTimeout(() => {
-      worker.terminate();
-      const error = new Error('文件解析超时');
-      error.code = 'PARSE_TIMEOUT';
-      reject(error);
-    }, 35000);
-    const finish = (callback) => (value) => {
-      clearTimeout(timeout);
-      worker.terminate();
-      callback(value);
-    };
-    worker.once(
-      'message',
-      finish((message) => {
-        if (message?.ok) resolve(message.chunks || []);
-        else {
-          const error = new Error(message?.error?.message || '文件解析失败');
-          error.name = message?.error?.name || 'PARSE_FAILED';
-          error.code = message?.error?.code || '';
-          reject(error);
-        }
-      }),
-    );
-    worker.once('error', finish(reject));
-    worker.once(
-      'exit',
-      finish((code) => {
-        if (code) reject(Error('文件解析工作线程异常退出'));
-      }),
-    );
-  });
+export async function parseInWorker(path, extension, options = {}) {
+  const message = await runDocumentWorker(
+    new URL('./assistant-material-worker.mjs', import.meta.url),
+    { path, extension },
+    { timeoutMs: 35000, timeoutMessage: '文件解析超时', timeoutCode: 'PARSE_TIMEOUT', ...options },
+  );
+  return message.chunks || [];
 }
 
 async function indexFile(database, uploadDir, file, force = false) {
@@ -290,21 +260,19 @@ export function retrieveIndexedMaterials(database, question, limit = 6) {
         ftsTerms,
       )
     : [];
-  // Trigram FTS cannot match two-character terms. Filter the entire corpus
-  // before limiting candidates, including when a longer phrase has no FTS hits.
-  const shortTerms = queryTerms.filter((term) => [...term].length === 2).slice(0, 12);
-  const shortMatches = shortTerms.map(
-    () =>
-      '(instr(lower(c.content),?)>0 OR instr(lower(c.source_name),?)>0 OR instr(lower(m.title),?)>0)',
-  );
+  // Short terms use their own indexed corpus; the candidate cap does not exclude
+  // old documents before matching.
+  const shortTerms = queryTerms.filter((term) => [...term].length === 2).slice(0, MAX_SHORT_TERMS);
+  const shortMatch = shortTerms.map((term) => `"${term.replaceAll('"', '""')}"`).join(' OR ');
   const shortChunks = shortTerms.length
     ? database.all(
         `SELECT c.rowid,c.*,m.title,m.category,m.description,m.link,m.updated_at
-     FROM assistant_material_chunks c JOIN work_materials m ON m.id=c.material_id
-     WHERE ${shortMatches.join(' OR ')}
-     ORDER BY (${shortMatches.join(' + ')}) DESC,c.rowid DESC LIMIT 120`,
-        ...shortTerms.flatMap((term) => [term, term, term]),
-        ...shortTerms.flatMap((term) => [term, term, term]),
+         FROM assistant_material_bigrams_fts f
+         JOIN assistant_material_chunks c ON c.rowid=f.rowid
+         JOIN work_materials m ON m.id=c.material_id
+         WHERE assistant_material_bigrams_fts MATCH ?
+         ORDER BY bm25(assistant_material_bigrams_fts),c.rowid LIMIT 120`,
+        shortMatch,
       )
     : [];
   const chunks = [

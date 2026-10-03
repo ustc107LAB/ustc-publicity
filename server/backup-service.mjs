@@ -15,6 +15,9 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
+import { crc32 as nativeCrc32, createDeflateRaw } from 'node:zlib';
+import { runDocumentWorker } from './document-worker.mjs';
+import { createConcurrencyLimit } from './concurrency-limit.mjs';
 
 const attachmentListSql =
   'SELECT id,stored_name,original_name,mime,size,sha256 FROM attachments ORDER BY created_at,id';
@@ -26,28 +29,36 @@ function backupError(status, message) {
   return error;
 }
 
-const crcTable = Array.from({ length: 256 }, (_, value) => {
-  let crc = value;
-  for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-  return crc >>> 0;
-});
-
+// Node 22+ ships CRC-32 in zlib. The previous implementation walked every byte of every
+// attachment in JavaScript to fill the same ZIP field, and that loop dominated backup CPU.
 function crc32Start() {
-  let crc = 0xffffffff;
+  let crc = 0;
   return {
     update(buffer) {
-      for (const byte of buffer) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
+      crc = nativeCrc32(buffer, crc);
     },
     digest() {
-      return (crc ^ 0xffffffff) >>> 0;
+      return crc >>> 0;
     },
   };
 }
 
 function crc32(buffer) {
-  const state = crc32Start();
-  state.update(buffer);
-  return state.digest();
+  return nativeCrc32(buffer) >>> 0;
+}
+
+// One streaming pass over a staged file yields both the ZIP CRC and the manifest digest,
+// so the database snapshot never has to be held in memory as a whole.
+async function fileChecksums(path) {
+  const sha256 = createHash('sha256');
+  let crc = 0;
+  let size = 0;
+  for await (const chunk of createReadStream(path)) {
+    sha256.update(chunk);
+    crc = nativeCrc32(chunk, crc);
+    size += chunk.length;
+  }
+  return { size, crc: crc >>> 0, sha256: sha256.digest('hex') };
 }
 
 function safeEntryName(name) {
@@ -100,6 +111,7 @@ function sameAttachments(left, right) {
 
 async function writeStoredZip(outputPath, entries) {
   const handle = await open(outputPath, 'wx', 0o600);
+  let completed = false;
   const central = [];
   let offset = 0;
   const write = async (buffer) => {
@@ -116,16 +128,26 @@ async function writeStoredZip(outputPath, entries) {
       const name = safeEntryName(entry.name);
       const nameBuffer = Buffer.from(name);
       const size = entry.buffer?.length ?? entry.size;
+      const compressedSize = entry.compressedSize ?? size;
+      const method = entry.compressedSize === undefined ? 0 : 8;
       const crc = entry.buffer ? crc32(entry.buffer) : entry.crc;
-      if (!Number.isSafeInteger(size) || size < 0 || size > 0xffffffff) throw Error('备份条目过大');
+      if (
+        !Number.isSafeInteger(size) ||
+        size < 0 ||
+        size > 0xffffffff ||
+        !Number.isSafeInteger(compressedSize) ||
+        compressedSize < 0 ||
+        compressedSize > 0xffffffff
+      )
+        throw Error('备份条目过大');
       const localOffset = offset;
       const local = Buffer.alloc(30 + nameBuffer.length);
       local.writeUInt32LE(0x04034b50, 0);
       local.writeUInt16LE(20, 4);
       local.writeUInt16LE(0, 6);
-      local.writeUInt16LE(0, 8);
+      local.writeUInt16LE(method, 8);
       local.writeUInt32LE(crc, 14);
-      local.writeUInt32LE(size, 18);
+      local.writeUInt32LE(compressedSize, 18);
       local.writeUInt32LE(size, 22);
       local.writeUInt16LE(nameBuffer.length, 26);
       nameBuffer.copy(local, 30);
@@ -139,9 +161,9 @@ async function writeStoredZip(outputPath, entries) {
       directory.writeUInt16LE(20, 4);
       directory.writeUInt16LE(20, 6);
       directory.writeUInt16LE(0, 8);
-      directory.writeUInt16LE(0, 10);
+      directory.writeUInt16LE(method, 10);
       directory.writeUInt32LE(crc, 16);
-      directory.writeUInt32LE(size, 20);
+      directory.writeUInt32LE(compressedSize, 20);
       directory.writeUInt32LE(size, 24);
       directory.writeUInt16LE(nameBuffer.length, 28);
       directory.writeUInt32LE(localOffset, 42);
@@ -158,12 +180,13 @@ async function writeStoredZip(outputPath, entries) {
     end.writeUInt32LE(directorySize, 12);
     end.writeUInt32LE(directoryOffset, 16);
     await write(end);
+    completed = true;
   } finally {
     await handle.close();
+    if (!completed) await rm(outputPath, { force: true }).catch(() => {});
   }
 }
 
-const digest = (value) => createHash('sha256').update(value).digest('hex');
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
 
 async function buildArchive({ db, all, uploadDir, outputPath }) {
@@ -192,11 +215,44 @@ async function buildArchive({ db, all, uploadDir, outputPath }) {
     }
     const current = all(attachmentListSql);
     if (!sameAttachments(initial, current)) throw backupError(409, '备份期间附件发生变化，请重试');
-    const database = Buffer.from(db.serialize());
+    // VACUUM INTO writes a consistent, compacted snapshot straight to a file. The previous
+    // db.serialize() copied the entire database into a Buffer first, so a large database
+    // doubled its memory footprint before the archive was even written. The snapshot is
+    // staged next to the attachments and streamed into the ZIP from there.
+    const databasePath = join(stage, 'database.sqlite');
+    const source = db
+      .prepare('PRAGMA database_list')
+      .all()
+      .find((item) => item.name === 'main')?.file;
+    if (source) {
+      const snapshot = await runDocumentWorker(
+        new URL('./backup-snapshot-worker.mjs', import.meta.url),
+        { source, target: databasePath, attachmentListSql },
+        { timeoutMs: 300000 },
+      );
+      if (!sameAttachments(initial, snapshot.attachments))
+        throw backupError(409, '备份期间附件发生变化，请重试');
+    } else {
+      // In-memory fixtures cannot be reopened from another thread.
+      db.prepare('VACUUM INTO ?').run(databasePath);
+    }
+    const snapshotSize = statSync(databasePath).size;
+    if (snapshotSize > 512 * 1024 * 1024 || totalBytes + snapshotSize > MAX_ARCHIVE_BYTES)
+      throw backupError(413, '数据库快照超过 512 MiB 或备份总内容超过 1 GiB，无法创建可恢复归档');
+    const database = await fileChecksums(databasePath);
+    // Compress the snapshot as a stream into staging. ZIP headers can then carry
+    // known compressed sizes while the manifest keeps hashes of original bytes.
+    const compressedDatabasePath = join(stage, 'database.deflate');
+    await pipeline(
+      createReadStream(databasePath),
+      createDeflateRaw({ level: 6 }),
+      createWriteStream(compressedDatabasePath, { flags: 'wx' }),
+    );
+    const compressedDatabaseSize = statSync(compressedDatabasePath).size;
     const manifest = {
       format: 'ustc-publicity-backup-v1',
       createdAt: new Date().toISOString(),
-      database: { file: 'database.sqlite', sha256: digest(database), bytes: database.length },
+      database: { file: 'database.sqlite', sha256: database.sha256, bytes: database.size },
       attachments: staged.map((attachment) => ({
         file: 'uploads/' + attachment.stored_name,
         originalName: attachment.original_name,
@@ -206,9 +262,17 @@ async function buildArchive({ db, all, uploadDir, outputPath }) {
       })),
     };
     const manifestBuffer = Buffer.from(JSON.stringify(manifest, null, 2));
+    if (totalBytes + database.size + manifestBuffer.length > MAX_ARCHIVE_BYTES)
+      throw backupError(413, '备份总内容超过 1 GiB，无法创建可恢复归档');
     await writeStoredZip(outputPath, [
       { name: 'manifest.json', buffer: manifestBuffer },
-      { name: 'database.sqlite', buffer: database },
+      {
+        name: 'database.sqlite',
+        path: compressedDatabasePath,
+        size: database.size,
+        compressedSize: compressedDatabaseSize,
+        crc: database.crc,
+      },
       ...staged.map((attachment) => ({
         name: 'uploads/' + attachment.stored_name,
         path: attachment.path,
@@ -217,21 +281,14 @@ async function buildArchive({ db, all, uploadDir, outputPath }) {
       })),
     ]);
     return { path: outputPath, size: statSync(outputPath).size, manifest };
-  } catch (error) {
-    await rm(outputPath, { force: true }).catch(() => {});
-    throw error;
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
 }
 
 export function createBackupService({ db, all, uploadDir }) {
-  let queue = Promise.resolve();
-  const exclusive = (operation) => {
-    const result = queue.then(operation, operation);
-    queue = result.catch(() => {});
-    return result;
-  };
+  const queue = createConcurrencyLimit(1, { maxWaiting: 4 });
+  const exclusive = (operation) => queue.run(operation, { timeoutMs: 300000 });
   const createAt = (outputPath) =>
     exclusive(() => buildArchive({ db, all, uploadDir, outputPath }));
   const createTemporary = async () => {

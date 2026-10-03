@@ -1,7 +1,7 @@
 import { constants, mkdirSync, readFileSync } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { createStatements, openStore, seedDemo } from './store.mjs';
+import { createStatements, openStore, seedDemo, withWriteGuard } from './store.mjs';
 import { fail } from './validation.mjs';
 import { requireMinister } from './permissions.mjs';
 import { createHttpServer } from './http-server.mjs';
@@ -22,7 +22,7 @@ import { createBackupService, startBackupScheduler } from './backup-service.mjs'
 import { createDeadlineReminderService } from './deadline-reminders.mjs';
 import { createMaterialIndexJobs } from './assistant-material-jobs.mjs';
 import { createSuccessionRoutes } from './routes/succession.mjs';
-import { body, cleanupPendingUploads } from './http-body.mjs';
+import { body, cleanupPendingUploads, withBodyBudget } from './http-body.mjs';
 import { id, now, record, transaction } from './store.mjs';
 
 const packageVersion = JSON.parse(
@@ -37,6 +37,7 @@ export function createApp({
   setupCode = '',
   secureCookies = false,
   trustProxy = false,
+  trustedProxyAddresses = [],
   uploadDir,
   llmApiKey = '',
   llmBaseUrl = 'https://api.llm.ustc.edu.cn/v1',
@@ -47,6 +48,7 @@ export function createApp({
   assistantCredentialKey = '',
   assistantAllowedHosts = [],
   assistantBrowserOrigins = ['https://api.llm.ustc.edu.cn'],
+  publicOrigins = [],
   requestTimeoutMs = 10 * 60 * 1000,
   reminderIntervalMs = 15 * 60 * 1000,
   automaticBackupDir = '',
@@ -87,6 +89,7 @@ export function createApp({
   recoverInterruptedWorkProposals({ run });
   const observability = createObservability({ logRequests });
   const deadlineReminders = createDeadlineReminderService({
+    db,
     all,
     run,
     intervalMs: reminderIntervalMs,
@@ -108,6 +111,7 @@ export function createApp({
     setupCode,
     secureCookies,
     trustProxy,
+    trustedProxyAddresses,
   });
   const taskRoutes = createTaskRoutes({ ...databaseContext, uploadDir, deadlineReminders });
   const assistantRoutes = createAssistantRoutes({
@@ -170,77 +174,93 @@ export function createApp({
     const publicResult = await accounts.publicRoutes(context);
     if (publicResult !== undefined) return publicResult;
     context.user = accounts.auth(req);
-    if (context.path === '/api/admin/metrics' && context.method === 'GET') {
-      requireMinister(context.user);
-      return { ...observability.snapshot(), assistant: assistantRoutes.snapshot() };
-    }
-    if (context.path === '/api/admin/operations/restore-drill' && context.method === 'POST') {
-      requireMinister(context.user);
-      const input = await body(context.req, 1024);
-      const note = typeof input.note === 'string' ? input.note.trim() : '';
-      if (!note || note.length > 200) fail(400, '请记录恢复演练的验证结果（200 字以内）');
-      return transaction(db, () => {
-        run(
-          'INSERT INTO operations_events (id,type,user_id,note,created_at) VALUES (?,?,?,?,?)',
-          id(),
-          'restore-drill',
-          context.user.id,
-          note,
-          now(),
-        );
-        record(db, null, context.user.id, '记录恢复演练', note);
-        return { ok: true };
-      });
-    }
-    if (context.path === '/api/admin/operations' && context.method === 'GET') {
-      requireMinister(context.user);
-      const databaseBytes = get('PRAGMA page_count').page_count * get('PRAGMA page_size').page_size;
-      const attachments = get(
-        'SELECT COUNT(*) AS count,COALESCE(SUM(size),0) AS bytes FROM attachments',
-      );
-      const indexing = all(
-        'SELECT status,COUNT(*) AS count FROM assistant_material_files GROUP BY status',
-      );
-      const pendingReviews = get(
-        "SELECT COUNT(*) AS count,MIN(updated_at) AS oldest FROM claims WHERE status='submitted'",
-      );
-      const blockers = get(
-        "SELECT COUNT(*) AS count,MIN(blocker_since) AS oldest FROM claims WHERE blocker_reason!='' AND status IN ('active','revision')",
-      );
-      const providerErrors = get(
-        'SELECT COUNT(*) AS count,MAX(created_at) AS latest FROM assistant_provider_errors WHERE created_at>=?',
-        new Date(Date.now() - 86400000).toISOString(),
-      );
-      const restoreDrill = get(
-        "SELECT e.created_at AS createdAt,e.note,u.nickname AS operatorName FROM operations_events e JOIN users u ON u.id=e.user_id WHERE e.type='restore-drill' ORDER BY e.created_at DESC LIMIT 1",
-      );
-      return {
-        databaseBytes,
-        attachments,
-        indexing,
-        pendingReviews,
-        blockers,
-        providerErrors,
-        restoreDrill: restoreDrill || null,
-        backup: backupScheduler.snapshot?.() || { enabled: false },
-        metrics: observability.snapshot(),
-        assistant: assistantRoutes.snapshot(),
-        release: { version: releaseVersion, releasedAt: releaseTime },
-        archiveLimitBytes: 1024 * 1024 * 1024,
-      };
-    }
-    // A route returns undefined only when it does not match the request.
-    for (const route of privateRoutes) {
-      const result = await route(context);
-      if (result !== undefined) return result;
-    }
-    fail(404, '接口不存在');
+    return withBodyBudget(req, () =>
+      withWriteGuard(
+        db,
+        () => {
+          const account = get('SELECT status FROM users WHERE id=?', context.user.id);
+          if (!account || account.status !== 'approved') fail(403, '账号已停用，请重新登录');
+          const current = accounts.auth(req);
+          if (current.id !== context.user.id || current.access_role !== context.user.access_role)
+            fail(409, '账号职务已变化，请刷新后重试');
+        },
+        async () => {
+          if (context.path === '/api/admin/metrics' && context.method === 'GET') {
+            requireMinister(context.user);
+            return { ...observability.snapshot(), assistant: assistantRoutes.snapshot() };
+          }
+          if (context.path === '/api/admin/operations/restore-drill' && context.method === 'POST') {
+            requireMinister(context.user);
+            const input = await body(context.req, 1024);
+            const note = typeof input.note === 'string' ? input.note.trim() : '';
+            if (!note || note.length > 200) fail(400, '请记录恢复演练的验证结果（200 字以内）');
+            return transaction(db, () => {
+              run(
+                'INSERT INTO operations_events (id,type,user_id,note,created_at) VALUES (?,?,?,?,?)',
+                id(),
+                'restore-drill',
+                context.user.id,
+                note,
+                now(),
+              );
+              record(db, null, context.user.id, '记录恢复演练', note);
+              return { ok: true };
+            });
+          }
+          if (context.path === '/api/admin/operations' && context.method === 'GET') {
+            requireMinister(context.user);
+            const databaseBytes =
+              get('PRAGMA page_count').page_count * get('PRAGMA page_size').page_size;
+            const attachments = get(
+              'SELECT COUNT(*) AS count,COALESCE(SUM(size),0) AS bytes FROM attachments',
+            );
+            const indexing = all(
+              'SELECT status,COUNT(*) AS count FROM assistant_material_files GROUP BY status',
+            );
+            const pendingReviews = get(
+              "SELECT COUNT(*) AS count,MIN(updated_at) AS oldest FROM claims WHERE status='submitted'",
+            );
+            const blockers = get(
+              "SELECT COUNT(*) AS count,MIN(blocker_since) AS oldest FROM claims WHERE blocker_reason!='' AND status IN ('active','revision')",
+            );
+            const providerErrors = get(
+              'SELECT COUNT(*) AS count,MAX(created_at) AS latest FROM assistant_provider_errors WHERE created_at>=?',
+              new Date(Date.now() - 86400000).toISOString(),
+            );
+            const restoreDrill = get(
+              "SELECT e.created_at AS createdAt,e.note,u.nickname AS operatorName FROM operations_events e JOIN users u ON u.id=e.user_id WHERE e.type='restore-drill' ORDER BY e.created_at DESC LIMIT 1",
+            );
+            return {
+              databaseBytes,
+              attachments,
+              indexing,
+              pendingReviews,
+              blockers,
+              providerErrors,
+              restoreDrill: restoreDrill || null,
+              backup: backupScheduler.snapshot?.() || { enabled: false },
+              metrics: observability.snapshot(),
+              assistant: assistantRoutes.snapshot(),
+              release: { version: releaseVersion, releasedAt: releaseTime },
+              archiveLimitBytes: 1024 * 1024 * 1024,
+            };
+          }
+          // A route returns undefined only when it does not match the request.
+          for (const route of privateRoutes) {
+            const result = await route(context);
+            if (result !== undefined) return result;
+          }
+          fail(404, '接口不存在');
+        },
+      ),
+    );
   }
   return {
     server: createHttpServer(dispatch, {
       observability,
       requestTimeoutMs,
       connectOrigins: browserOrigins,
+      publicOrigins,
     }),
     db,
     close() {

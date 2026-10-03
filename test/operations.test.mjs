@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createApp } from '../server/app.mjs';
 import { createDeadlineReminderService } from '../server/deadline-reminders.mjs';
-import { createStatements, id, now, openStore, seedDemo } from '../server/store.mjs';
+import { createStatements, id, now, openStore, seedDemo, transaction } from '../server/store.mjs';
 
 async function runningApp(t) {
   const dir = mkdtempSync(join(tmpdir(), 'ustc-operations-'));
@@ -133,7 +133,7 @@ test('后台截止提醒无需打开任务列表即可生成且保持去重', ()
     now(),
     now(),
   );
-  const reminders = createDeadlineReminderService({ ...statements, intervalMs: 60000 });
+  const reminders = createDeadlineReminderService({ db, ...statements, intervalMs: 60000 });
   try {
     assert.equal(
       statements.get("SELECT COUNT(*) AS n FROM notifications WHERE type='deadline'").n,
@@ -176,7 +176,7 @@ test('成员可单独设置截止提醒和每日摘要，摘要每天只产生�
     1,
     now(),
   );
-  const reminders = createDeadlineReminderService({ ...statements, intervalMs: 60000 });
+  const reminders = createDeadlineReminderService({ db, ...statements, intervalMs: 60000 });
   try {
     assert.equal(
       statements.get(
@@ -248,7 +248,7 @@ test('免打扰时段暂缓站内截止提醒和每日摘要', () => {
     end,
     now(),
   );
-  const reminders = createDeadlineReminderService({ ...statements, intervalMs: 60000 });
+  const reminders = createDeadlineReminderService({ db, ...statements, intervalMs: 60000 });
   try {
     assert.equal(
       statements.get(
@@ -292,7 +292,7 @@ test('版本 25 数据升级保留定位意见并补齐已确认和受阻时间'
   db.close();
   const migrated = openStore(file);
   try {
-    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 28);
+    assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 29);
     assert.equal(
       migrated
         .prepare('SELECT resolution_status AS status FROM task_comments WHERE id=?')
@@ -329,7 +329,7 @@ test('阶段提醒只发送给仍需交付的成员', () => {
     now(),
     now(),
   );
-  const reminders = createDeadlineReminderService({ ...statements, intervalMs: 60000 });
+  const reminders = createDeadlineReminderService({ db, ...statements, intervalMs: 60000 });
   try {
     assert.equal(reminders.enqueue('member-b'), 0);
     assert.equal(
@@ -347,6 +347,128 @@ test('阶段提醒只发送给仍需交付的成员', () => {
     assert.deepEqual(titles.sort(), ['任务即将截止', '岗位阶段目标即将到期'].sort());
   } finally {
     reminders.close();
+    db.close();
+  }
+});
+
+test('截止提醒把整轮扫描的写入合并成一个事务，请求路径的补偿扫描按作用域节流', () => {
+  const db = openStore(':memory:');
+  seedDemo(db);
+  const statements = createStatements(db);
+  const { run, all } = statements;
+  // One claim per task for three different members, all inside the 24 hour window, so a
+  // single scan has three reminders to write.
+  const members = ['member-a', 'member-b', 'minister'];
+  const seen = new Set();
+  const picked = [];
+  for (const slot of all('SELECT id,task_id FROM slots ORDER BY rowid')) {
+    if (seen.has(slot.task_id)) continue;
+    seen.add(slot.task_id);
+    picked.push(slot);
+  }
+  const due = new Date(Date.now() + 20 * 3600000).toISOString();
+  picked.forEach((slot, index) => {
+    run('UPDATE tasks SET deadline=? WHERE id=?', due, slot.task_id);
+    run(
+      'INSERT INTO claims (id,slot_id,user_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+      id(),
+      slot.id,
+      members[index],
+      'active',
+      now(),
+      now(),
+    );
+  });
+
+  let begins = 0;
+  const exec = db.exec.bind(db);
+  db.exec = (sql) => {
+    if (/^\s*BEGIN/i.test(sql)) begins += 1;
+    return exec(sql);
+  };
+  const reminders = createDeadlineReminderService({ db, ...statements, intervalMs: 600000 });
+  try {
+    assert.equal(
+      all("SELECT COUNT(*) AS n FROM notifications WHERE type='deadline'")[0].n,
+      3,
+      'each member should receive one reminder',
+    );
+    // Previously every reminder was its own autocommit INSERT, and each commit was an
+    // fsync under synchronous=FULL. One transaction for the whole scan is the fix.
+    assert.equal(begins, 1, `the scan must commit once, saw ${begins} transactions`);
+
+    // The list endpoint's compensating scan is throttled per scope, so repeatedly opening
+    // the task list no longer re-runs the whole scan.
+    assert.equal(reminders.enqueueIfStale('member-a'), 0);
+    assert.equal(reminders.enqueueIfStale('member-a'), 0);
+    assert.equal(begins, 1, 'a throttled call must not open a transaction');
+  } finally {
+    reminders.close();
+    db.close();
+  }
+});
+
+test('WAL 保留 FULL 同步级别，提醒批处理不降低提交持久性', (t) => {
+  // journal_mode=WAL is a no-op for :memory:, so the file-backed case is what matters.
+  const dir = mkdtempSync(join(tmpdir(), 'ustc-pragma-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = openStore(join(dir, 'pragma.sqlite'));
+  try {
+    assert.equal(file.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
+    // 1 = NORMAL, 2 = FULL (the SQLite default that applied here before).
+    assert.equal(file.prepare('PRAGMA synchronous').get().synchronous, 2);
+  } finally {
+    file.close();
+  }
+  const memory = openStore(':memory:');
+  try {
+    assert.equal(memory.prepare('PRAGMA synchronous').get().synchronous, 2);
+  } finally {
+    memory.close();
+  }
+});
+
+test('transaction() 支持嵌套调用并保留原始错误', () => {
+  const db = openStore(':memory:');
+  try {
+    const outer = transaction(db, () => {
+      db.prepare("INSERT INTO workspace_settings (setting_key,value) VALUES ('outer','1')").run();
+      // A nested call joins the outer transaction instead of issuing a second BEGIN,
+      // which SQLite would reject.
+      transaction(db, () => {
+        db.prepare("INSERT INTO workspace_settings (setting_key,value) VALUES ('inner','1')").run();
+      });
+      return 'done';
+    });
+    assert.equal(outer, 'done');
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS n FROM workspace_settings').get().n,
+      2,
+      'both rows commit with the outer transaction',
+    );
+
+    const failure = new Error('boom');
+    assert.throws(
+      () =>
+        transaction(db, () => {
+          db.prepare(
+            "INSERT INTO workspace_settings (setting_key,value) VALUES ('rolled','1')",
+          ).run();
+          throw failure;
+        }),
+      (error) => error === failure,
+    );
+    assert.equal(
+      db.prepare("SELECT COUNT(*) AS n FROM workspace_settings WHERE setting_key='rolled'").get().n,
+      0,
+      'the failing transaction rolls back',
+    );
+    // The connection is reusable afterwards.
+    assert.equal(
+      transaction(db, () => 'again'),
+      'again',
+    );
+  } finally {
     db.close();
   }
 });

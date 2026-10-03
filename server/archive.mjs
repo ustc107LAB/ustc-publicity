@@ -1,12 +1,7 @@
-import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { deflateRawSync, inflateRawSync, crc32 as nativeCrc32 } from 'node:zlib';
 
 function crc32(buffer) {
-  let crc = 0xffffffff;
-  for (const byte of buffer) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
-  }
-  return (crc ^ 0xffffffff) >>> 0;
+  return nativeCrc32(buffer) >>> 0;
 }
 
 function safeEntryName(name) {
@@ -113,10 +108,20 @@ export function unzip(raw) {
       contentOffset = localOffset + 30 + localNameSize + localExtraSize;
     if (contentOffset + packedSize > input.length || size > 512 * 1024 * 1024)
       throw Error('备份条目过大或不完整');
-    const packed = input.subarray(contentOffset, contentOffset + packedSize),
-      content = method === 8 ? inflateRawSync(packed) : method === 0 ? packed : null;
     totalSize += size;
     if (totalSize > 1024 * 1024 * 1024) throw Error('备份解压后过大');
+    const packed = input.subarray(contentOffset, contentOffset + packedSize);
+    let content;
+    try {
+      content =
+        method === 8
+          ? inflateRawSync(packed, { maxOutputLength: Math.max(1, size) })
+          : method === 0
+            ? packed
+            : null;
+    } catch {
+      throw Error('备份条目过大或不完整');
+    }
     if (!content || content.length !== size || crc32(content) !== crc)
       throw Error('备份条目校验失败');
     files.set(name, content);

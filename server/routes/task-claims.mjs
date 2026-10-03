@@ -12,7 +12,7 @@ import { notify } from '../notifications.mjs';
 import { remember, replay, requestKey } from '../idempotency.mjs';
 
 export function createTaskClaimRoutes({ db, get, all, run, domain, attachmentService, uploadDir }) {
-  return async function taskClaims({ req, path, method, user, beforeWrite }) {
+  return async function taskClaims({ req, path, method, user, beforeWrite, internalInput }) {
     const claimMatch = path.match(/^\/api\/slots\/([^/]+)\/claim$/);
     if (claimMatch && method === 'POST')
       return transaction(db, () => {
@@ -45,7 +45,7 @@ export function createTaskClaimRoutes({ db, get, all, run, domain, attachmentSer
       : null;
     const input = uploaded
       ? { ...parsed.fields, hours: Number(parsed.fields.hours), attachments: parsed.files }
-      : await body(req, action === 'submit' ? MAX_JSON_UPLOAD_BYTES : 32768);
+      : internalInput || (await body(req, action === 'submit' ? MAX_JSON_UPLOAD_BYTES : 32768));
     const claimQuery =
       'SELECT c.*,s.task_id,s.name AS slot_name FROM claims c JOIN slots s ON s.id=c.slot_id WHERE c.id=?';
     // Attachment files move on disk outside the transaction; the write callback

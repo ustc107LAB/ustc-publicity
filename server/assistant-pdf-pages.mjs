@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { Worker } from 'node:worker_threads';
+import { runDocumentWorker } from './document-worker.mjs';
 
 const MAX_INSPECTED_PAGES = 40;
 const MAX_RENDERED_PAGES = 8;
@@ -84,35 +84,14 @@ export async function renderScannedPdfPages(
   }
 }
 
-export function renderScannedPdfPagesInWorker(path, imageLimit, byteLimit) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./assistant-pdf-page-worker.mjs', import.meta.url), {
-      workerData: { path, imageLimit, byteLimit },
-      execArgv: [],
-      resourceLimits: { maxOldGenerationSizeMb: 256 },
-    });
-    let settled = false;
-    const finish = (callback, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      worker.terminate().catch(() => {});
-      callback(value);
-    };
-    const timeout = setTimeout(() => finish(reject, Error('PDF 页面渲染超时')), 60000);
-    worker.once('message', (message) => {
-      if (!message?.ok) return finish(reject, Error(message?.error || 'PDF 页面无法渲染'));
-      finish(resolve, {
-        ...message,
-        images: (message.images || []).map((image) => ({
-          ...image,
-          bytes: Buffer.from(image.bytes),
-        })),
-      });
-    });
-    worker.once('error', (error) => finish(reject, error));
-    worker.once('exit', (code) => {
-      if (!settled) finish(reject, Error(`PDF 页面渲染中断 (${code})`));
-    });
-  });
+export async function renderScannedPdfPagesInWorker(path, imageLimit, byteLimit, options = {}) {
+  const message = await runDocumentWorker(
+    new URL('./assistant-pdf-page-worker.mjs', import.meta.url),
+    { path, imageLimit, byteLimit },
+    { timeoutMs: 60000, timeoutMessage: 'PDF 页面渲染超时', ...options },
+  );
+  return {
+    ...message,
+    images: (message.images || []).map((image) => ({ ...image, bytes: Buffer.from(image.bytes) })),
+  };
 }

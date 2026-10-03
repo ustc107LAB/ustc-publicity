@@ -1,6 +1,18 @@
 import { preserveExpiredSession } from './drafts.js';
 import { S } from './state.js';
-import { renderAuth } from './views/auth.js';
+
+let sessionExpiredHandler = () => {};
+export function setSessionExpiredHandler(handler) {
+  sessionExpiredHandler = handler;
+}
+// The application decides how to render an expired session; transport owns no view.
+async function dropExpiredSession() {
+  if (!S.me) return;
+  preserveExpiredSession();
+  S.me = null;
+  await sessionExpiredHandler();
+}
+
 export async function api(path, method = 'GET', data, options = {}) {
   const { signal, onUploadProgress, idempotencyKey } = options;
   const formData = typeof FormData !== 'undefined' && data instanceof FormData;
@@ -23,11 +35,7 @@ export async function api(path, method = 'GET', data, options = {}) {
     throw Error('服务返回异常，请重试');
   }
   if (!r.ok) {
-    if (r.status === 401 && S.me) {
-      preserveExpiredSession();
-      S.me = null;
-      renderAuth();
-    }
+    if (r.status === 401) await dropExpiredSession();
     throw Error(b.error || '请求失败');
   }
   return b;
@@ -43,7 +51,7 @@ function xhrApi(path, method, data, { signal, onUploadProgress, idempotencyKey }
     xhr.upload.addEventListener('progress', (event) => {
       if (event.lengthComputable) onUploadProgress?.(event.loaded, event.total);
     });
-    xhr.addEventListener('load', () => {
+    xhr.addEventListener('load', async () => {
       let payload;
       try {
         payload = JSON.parse(xhr.responseText || '{}');
@@ -52,11 +60,7 @@ function xhrApi(path, method, data, { signal, onUploadProgress, idempotencyKey }
         return;
       }
       if (xhr.status < 200 || xhr.status >= 300) {
-        if (xhr.status === 401 && S.me) {
-          preserveExpiredSession();
-          S.me = null;
-          renderAuth();
-        }
+        if (xhr.status === 401) await dropExpiredSession();
         reject(Error(payload.error || '请求失败'));
         return;
       }
@@ -88,11 +92,7 @@ export async function apiStream(path, data, onEvent, { signal } = {}) {
     } catch {
       // A reverse proxy can replace an API error with plain text or HTML.
     }
-    if (response.status === 401 && S.me) {
-      preserveExpiredSession();
-      S.me = null;
-      renderAuth();
-    }
+    if (response.status === 401) await dropExpiredSession();
     throw Error(message);
   }
   if (!response.body) throw Error('当前浏览器无法读取流式回答');
@@ -158,11 +158,7 @@ export async function download(path, fallbackFilename) {
     } catch {
       // A proxy might replace an API error with a non-JSON error page.
     }
-    if (response.status === 401 && S.me) {
-      preserveExpiredSession();
-      S.me = null;
-      renderAuth();
-    }
+    if (response.status === 401) await dropExpiredSession();
     throw Error(message);
   }
   const url = URL.createObjectURL(await response.blob()),

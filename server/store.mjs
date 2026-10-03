@@ -1,9 +1,31 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { migrateStore } from './migrations/index.mjs';
+import { materialBigrams } from './material-bigrams.mjs';
 
 export const id = () => randomUUID();
 export const now = () => new Date().toISOString();
+const writeScopes = new AsyncLocalStorage();
+const transactionDepth = new WeakMap();
+
+// Validate the live session immediately before a write, including after an await.
+// A transaction validates once: its synchronous body may intentionally change roles
+// or revoke sessions. Background callbacks stop inheriting the guard after dispatch.
+export async function withWriteGuard(db, guard, operation) {
+  const scope = { db, guard, active: true };
+  return writeScopes.run(scope, async () => {
+    try {
+      return await operation();
+    } finally {
+      scope.active = false;
+    }
+  });
+}
+function checkWriteGuard(db) {
+  const scope = writeScopes.getStore();
+  if (scope?.active && scope.db === db && !transactionDepth.get(db)) scope.guard();
+}
 // Preparing the same SQL on every call is pure overhead; keep one statement per
 // connection and SQL string. The set of distinct statements is fixed by the routes.
 const statementCaches = new WeakMap();
@@ -24,14 +46,21 @@ export function createStatements(db) {
   return {
     get: (sql, ...args) => prepare(db, sql).get(...args),
     all: (sql, ...args) => prepare(db, sql).all(...args),
-    run: (sql, ...args) => prepare(db, sql).run(...args),
+    run: (sql, ...args) => {
+      checkWriteGuard(db);
+      return prepare(db, sql).run(...args);
+    },
   };
 }
 export function openStore(path) {
   const db = new DatabaseSync(path);
   try {
+    db.function('publicity_bigrams', { deterministic: true }, materialBigrams);
     db.exec(`
     PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+    -- Keep committed work durable on power loss. Reminder writes are batched
+    -- in one transaction instead of reducing the durability of every write.
+    PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY, name TEXT NOT NULL,
       role TEXT NOT NULL CHECK(role IN ('admin','member')), created_at TEXT NOT NULL,
@@ -198,18 +227,32 @@ export function openStore(path) {
     throw error;
   }
 }
+// Nested calls use savepoints so a caught inner error cannot commit partial writes.
 export function transaction(db, fn) {
-  db.exec('BEGIN IMMEDIATE');
+  const depth = transactionDepth.get(db) || 0;
+  checkWriteGuard(db);
+  const savepoint = `publicity_nested_${depth}`;
+  db.exec(depth ? `SAVEPOINT ${savepoint}` : 'BEGIN IMMEDIATE');
+  transactionDepth.set(db, depth + 1);
   try {
     const result = fn();
-    db.exec('COMMIT');
+    if (result?.then) throw Error('Transaction callbacks must be synchronous');
+    db.exec(depth ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT');
     return result;
   } catch (e) {
-    db.exec('ROLLBACK');
+    try {
+      db.exec(depth ? `ROLLBACK TO SAVEPOINT ${savepoint}` : 'ROLLBACK');
+      if (depth) db.exec(`RELEASE SAVEPOINT ${savepoint}`);
+    } catch {
+      // A failed rollback must not hide the error that caused it.
+    }
     throw e;
+  } finally {
+    transactionDepth.set(db, depth);
   }
 }
 export function record(db, task, user, action, detail) {
+  checkWriteGuard(db);
   prepare(db, 'INSERT INTO events VALUES (?,?,?,?,?,?)').run(
     id(),
     task,

@@ -112,6 +112,13 @@ export function createSuccessionRoutes({ db, get, all, run }) {
           content: `${user.nickname || user.name}邀请你接收 ${tasks.length} 项任务${input.transferRole ? '及部长职务' : ''}。请到个人信息查看。`,
           dedupeKey: `handover-proposed:${proposalId}`,
         });
+        record(
+          db,
+          null,
+          user.id,
+          '发起换届交接',
+          `接收人：${target.nickname || target.name} · ${tasks.length} 项任务${input.transferRole ? '及部长职务' : ''}`,
+        );
         return { id: proposalId, taskCount: tasks.length };
       });
     }
@@ -140,6 +147,13 @@ export function createSuccessionRoutes({ db, get, all, run }) {
             content: '接收人未接受交接，请重新安排。',
             dedupeKey: `handover-rejected:${proposal.id}`,
           });
+        record(
+          db,
+          null,
+          user.id,
+          action === 'cancel' ? '取消换届交接' : '拒绝换届交接',
+          `交接编号：${proposal.id}`,
+        );
         return { ok: true };
       });
     }

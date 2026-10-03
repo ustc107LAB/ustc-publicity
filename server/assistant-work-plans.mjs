@@ -524,7 +524,11 @@ export function workSnapshot({ get, all, db, run }, user, proposal) {
 }
 
 export async function executeWorkProposal(taskRoutes, user, proposal, beforeWrite) {
-  const req = Readable.from([Buffer.from(JSON.stringify(proposal.request))]);
+  // Keep attachments as Buffers through the trusted route context. The small body
+  // retains the ordinary route contract for actions without attachment parsing.
+  const req = Readable.from([
+    Buffer.from(JSON.stringify({ ...proposal.request, attachments: [] })),
+  ]);
   req.headers = { 'content-type': 'application/json' };
   // This callback is supplied by server code, never by a model or HTTP request body.
   const result = await taskRoutes({
@@ -533,6 +537,7 @@ export async function executeWorkProposal(taskRoutes, user, proposal, beforeWrit
     method: proposal.method,
     user,
     beforeWrite,
+    internalInput: proposal.request,
   });
   if (result === undefined) fail(500, '任务操作接口不可用');
   return result;
