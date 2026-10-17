@@ -39,7 +39,7 @@ export async function verifyBrowserOnboarding({ app, browser, base, dir }) {
       assert.ok(await tour.evaluate((el) => el.scrollWidth <= el.clientWidth));
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       if ([390, 1440].includes(width))
-        await page.screenshot({ path: join(dir, `onboarding-${width}.png`), fullPage: true });
+        await page.screenshot({ path: join(dir, `onboarding-${width}.png`) });
     }
     await next.click();
     assert.match(await tour.locator('h2').textContent(), /任务大厅/);
@@ -82,6 +82,12 @@ export async function verifyBrowserOnboarding({ app, browser, base, dir }) {
     assert.equal(await page.locator('#dialog').evaluate((el) => el.open), false);
     await page.keyboard.press('Escape');
 
+    assert.ok(
+      await page
+        .locator('[data-action="mobile-more"]')
+        .evaluate((el) => el === document.activeElement),
+      'closing a tour launched from the hidden more menu returns focus to its visible entry',
+    );
     await page.locator('[data-action="logout"]').click();
     await page.locator('[data-account="member-a"]').click();
     await tour.waitFor();

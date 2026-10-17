@@ -95,7 +95,12 @@ export function stopOnboarding(remember = false) {
   }
   dialog.close();
   dialog.remove();
-  if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+  const focusTarget = [
+    previousFocus,
+    document.querySelector('[data-action="mobile-more"]'),
+    document.querySelector('.profile-trigger'),
+  ].find((element) => element?.isConnected && !element.disabled && element.getClientRects().length);
+  focusTarget?.focus({ preventScroll: true });
 }
 
 function renderStep() {
@@ -109,7 +114,7 @@ function renderStep() {
   dialog.scrollTop = 0;
 }
 
-export function startOnboarding({ automatic = false } = {}) {
+export function startOnboarding({ automatic = false, trigger } = {}) {
   const user = S.me;
   if (!user || (automatic && hasSeen(user.id))) return false;
   // Never cover an in-progress form or an existing tour.
@@ -124,7 +129,9 @@ export function startOnboarding({ automatic = false } = {}) {
     userId: user.id,
     steps: onboardingSteps(user, S.config),
     index: 0,
-    previousFocus: document.activeElement,
+    // The shared click handler disables the trigger while running an action.
+    // Chromium can blur it immediately, so keep the explicit launch button.
+    previousFocus: trigger || document.activeElement,
   };
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault();

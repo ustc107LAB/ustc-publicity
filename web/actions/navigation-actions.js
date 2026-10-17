@@ -60,7 +60,7 @@ function showMoreMenu() {
 
 async function performNavigationAction(action, button) {
   if (action === 'onboarding') {
-    if (closeDialog()) startOnboarding();
+    if (closeDialog()) startOnboarding({ trigger: button });
     return;
   }
   if (action === 'about') {
