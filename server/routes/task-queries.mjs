@@ -10,7 +10,9 @@ export function createTaskQueryRoutes({ domain, all, deadlineReminders }) {
     if (path === '/api/tasks/page' && method === 'GET') {
       const page = taskPage(all, user, requestUrl.searchParams);
       return {
-        items: domain.taskSummaries(user, page.ids),
+        items: domain.taskSummaries(user, page.ids, {
+          includeHistory: requestUrl.searchParams.get('filter') === '历史参与',
+        }),
         total: page.total,
         nextCursor: page.nextCursor,
       };

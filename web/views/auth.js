@@ -1,6 +1,8 @@
 import { S } from '../state.js';
 import { $, esc } from '../ui.js';
+import { stopOnboarding } from '../onboarding.js';
 function renderAuth() {
+  stopOnboarding();
   const setup = S.config.setupRequired && S.auth !== 'login',
     mode = setup ? 'setup' : S.auth;
   const accountField =

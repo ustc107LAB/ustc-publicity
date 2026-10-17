@@ -6,6 +6,7 @@ import { renderAuth } from './views/auth.js';
 import { registerEvents } from './actions.js';
 import { registerBrowserTools } from './browser-tools.js';
 import { startNotificationPolling } from './notification-polling.js';
+import { startOnboarding } from './onboarding.js';
 
 registerEvents();
 setSessionExpiredHandler(renderAuth);
@@ -25,6 +26,7 @@ async function init() {
     if (S.me) {
       await navigate();
       startNotificationPolling();
+      startOnboarding({ automatic: true });
     } else renderAuth();
   } catch (e) {
     $('#app').innerHTML =

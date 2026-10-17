@@ -3,7 +3,16 @@ export const personalLabels = {
   submitted: '待审核',
   revision: '需修改',
   approved: '已验收',
+  withdrawn: '已退出 / 已取消',
 };
+export function personalClaimLabel(claim) {
+  if (claim.status !== 'withdrawn') return personalLabels[claim.status];
+  return claim.cancelled_by_task
+    ? '任务已撤回'
+    : claim.cancelled_by_manager
+      ? '已被取消'
+      : '已退出';
+}
 export function canRecruit(task) {
   return (
     task.taskStatus === 'active' &&
@@ -17,6 +26,7 @@ export function lifecycle(task) {
   return task.taskStatus === 'withdrawn' ? '已撤回' : task.complete ? '已完成' : '进行中';
 }
 export function personalClaims(task, filter) {
+  if (filter === '历史参与') return task.historyMine || [];
   if (filter === '全部') return task.mine;
   if (filter === '未完成') return task.mine.filter((claim) => claim.status !== 'approved');
   const statuses = {
@@ -31,7 +41,7 @@ export function personalClaims(task, filter) {
 }
 export function matchesTask(task, view, filter, query = '') {
   if (view === 'all' && task.taskStatus !== 'active') return false;
-  if (view === 'mine' && !task.mine.length) return false;
+  if (view === 'mine' && !personalClaims(task, filter).length) return false;
   if (view === 'managed' && !task.canManage) return false;
   if (view === 'mine' && filter !== '全部') {
     if (!personalClaims(task, filter).length) return false;

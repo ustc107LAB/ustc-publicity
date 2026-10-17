@@ -13,12 +13,20 @@ import { renderAccount } from './views/account.js';
 import { renderDetail } from './views/detail.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderMaterials } from './views/materials.js';
+import { cancelPageLoads } from './list-paging.js';
 let routeSequence = 0,
   routeController = null;
 const lists = ['all', 'mine', 'managed', 'review'];
+function listStateKey() {
+  return S.currentHash === '#mine/history' ? 'mine/history' : S.view;
+}
 export function rememberList() {
   if (lists.includes(S.view) && S.currentHash !== '#mine/month')
-    S.listStates[S.view] = { filter: S.filter, query: S.query, scroll: globalThis.scrollY || 0 };
+    S.listStates[listStateKey()] = {
+      filter: S.filter,
+      query: S.query,
+      scroll: globalThis.scrollY || 0,
+    };
 }
 export function taskHash(id, claimId = '', submissionId = '') {
   return (
@@ -47,6 +55,8 @@ export async function navigate() {
     return;
   }
   rememberList();
+  cancelPageLoads();
+  S.routeGeneration++;
   routeController?.abort();
   const controller = new AbortController();
   routeController = controller;
@@ -76,16 +86,20 @@ export async function navigate() {
     ? view
     : 'all';
   if (S.view === 'task' && (lists.includes(previousView) || previousView === 'materials'))
-    S.listReturn =
-      S.currentHash === '#mine/month' || S.currentHash === '#materials/showcase'
-        ? S.currentHash.slice(1)
-        : previousView;
+    S.listReturn = ['#mine/month', '#mine/history', '#materials/showcase'].includes(S.currentHash)
+      ? S.currentHash.slice(1)
+      : previousView;
   const mineMonth = S.view === 'mine' && id === 'month';
   const materialShowcase = S.view === 'materials' && id === 'showcase';
   if (lists.includes(S.view)) {
-    const saved = S.nextListState?.view === S.view ? S.nextListState : S.listStates[S.view];
+    const saved =
+      S.nextListState?.view === S.view
+        ? S.nextListState
+        : S.listStates[id === 'history' && S.view === 'mine' ? 'mine/history' : S.view];
     S.filter = saved?.filter || '全部';
     S.query = saved?.query || '';
+    if (S.view === 'mine' && id === 'history') S.filter = '历史参与';
+    else if (S.view === 'mine' && id !== 'history' && S.filter === '历史参与') S.filter = '全部';
     S.nextListState = null;
   }
   if (!S.me) return;
@@ -212,7 +226,7 @@ export async function navigate() {
       } else
         window.scrollTo?.(
           0,
-          lists.includes(S.view) && !mineMonth ? S.listStates[S.view]?.scroll || 0 : 0,
+          lists.includes(S.view) && !mineMonth ? S.listStates[listStateKey()]?.scroll || 0 : 0,
         );
     };
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore);

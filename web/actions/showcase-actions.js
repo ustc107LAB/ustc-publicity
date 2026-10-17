@@ -1,11 +1,21 @@
 import { S } from '../state.js';
 import { api } from '../api.js';
+import { createPageLoader } from '../list-paging.js';
 import { esc } from '../ui.js';
 import { renderShowcaseResults } from '../views/showcase.js';
 import { formEnd, modal } from './shared.js';
 
 let filterController = null;
-let moreRequest = null;
+const showcasePages = createPageLoader({
+  items: () => S.showcaseItems,
+  cursor: () => S.showcaseCursor,
+  path: showcasePath,
+  identity: (item) => item.submissionId,
+  apply(page) {
+    S.showcaseCursor = page.nextCursor;
+  },
+  render: renderShowcaseResults,
+});
 
 export function showcasePath(cursor = '') {
   const params = new URLSearchParams({ limit: '24' });
@@ -31,7 +41,7 @@ export async function refreshShowcaseFilters(form) {
   S.showcaseTag = data.tag?.trim() || '';
   S.showcaseFavorites = data.favorites === '1';
   filterController?.abort();
-  moreRequest?.controller.abort();
+  showcasePages.cancel();
   const controller = new AbortController();
   filterController = controller;
   const status = form.querySelector('.showcase-filter-status');
@@ -119,36 +129,7 @@ export async function handleShowcaseAction(action, button) {
     return true;
   }
   if (action === 'showcase-more') {
-    if (!S.showcaseCursor) return true;
-    const path = showcasePath(S.showcaseCursor);
-    if (moreRequest?.path === path) return true;
-    moreRequest?.controller.abort();
-    const request = { path, controller: new AbortController() };
-    moreRequest = request;
-    const items = S.showcaseItems,
-      user = S.me,
-      hash = S.currentHash;
-    button.disabled = true;
-    try {
-      const page = await api(path, 'GET', undefined, { signal: request.controller.signal });
-      if (
-        moreRequest !== request ||
-        request.controller.signal.aborted ||
-        S.me !== user ||
-        S.currentHash !== hash ||
-        S.showcaseItems !== items ||
-        showcasePath(S.showcaseCursor) !== path
-      )
-        return true;
-      S.showcaseItems.push(...page.items);
-      S.showcaseCursor = page.nextCursor;
-      renderShowcaseResults();
-    } catch (error) {
-      if (error.name !== 'AbortError') throw error;
-    } finally {
-      if (moreRequest === request) moreRequest = null;
-      if (button.isConnected) button.disabled = false;
-    }
+    await showcasePages.load(button);
     return true;
   }
   if (action === 'showcase-promote') {

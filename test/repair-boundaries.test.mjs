@@ -25,6 +25,7 @@ import { testProviderConnection } from '../server/assistant-connection.mjs';
 import { exportWorkDocument } from '../server/assistant-document-export.mjs';
 import { writeNdjsonEvent } from '../server/assistant-stream.mjs';
 import { EventEmitter } from 'node:events';
+import { formDataWithFiles } from '../web/actions/shared.js';
 
 const taskInput = (title) => ({
   title,
@@ -154,8 +155,205 @@ async function fixture(t, options = {}) {
       },
     };
   }
-  return { app, dir, api, login, slow };
+  return { app, dir, base, api, login, slow };
 }
+
+test('交接后原负责人在途修改不能写入岗位依赖', async (t) => {
+  const f = await fixture(t),
+    minister = await f.login('minister'),
+    vice = await f.login('member-a');
+  const input = taskInput('并发交接');
+  input.slots.push({ name: '排版', capacity: 1, hours: 2 });
+  const task = (await f.api('/api/tasks', vice, 'POST', input)).body;
+  const slots = (await f.api('/api/tasks/' + task.id, vice)).body.slots;
+  const pending = f.slow('/api/slots/' + slots[1].id + '/dependency', vice, 'PUT', {
+    dependsOnSlotId: slots[0].id,
+  });
+  await pending.ready;
+  assert.equal(
+    (await f.api('/api/tasks/' + task.id + '/handover', minister, 'POST', { userId: 'minister' }))
+      .status,
+    200,
+  );
+  assert.equal((await pending.finish()).status, 403);
+  assert.equal(
+    f.app.db.prepare('SELECT depends_on_slot_id FROM slots WHERE id=?').get(slots[1].id)
+      .depends_on_slot_id,
+    null,
+  );
+});
+
+test('历史参与包含退出、取消、撤回及结项，删除岗位后仍保留本人记录', async (t) => {
+  const f = await fixture(t),
+    minister = await f.login('minister'),
+    staff = await f.login('member-b'),
+    other = await f.login('member-a');
+  const archivedIds = [];
+  for (const state of ['withdraw', 'cancel', 'recall', 'complete', 'active']) {
+    const task = (await f.api('/api/tasks', minister, 'POST', taskInput('历史参与 ' + state))).body;
+    const detail = (await f.api('/api/tasks/' + task.id, minister)).body;
+    const claim = (await f.api('/api/slots/' + detail.slots[0].id + '/claim', staff, 'POST', {}))
+      .body;
+    if (state === 'withdraw' || state === 'cancel') {
+      const result = await f.api(
+        '/api/claims/' + claim.id + '/' + state,
+        state === 'cancel' ? minister : staff,
+        'POST',
+        { reason: '回归测试' },
+      );
+      assert.equal(result.status, 200);
+    } else if (state === 'recall')
+      assert.equal(
+        (await f.api('/api/tasks/' + task.id + '/withdraw', minister, 'POST', {})).status,
+        200,
+      );
+    else if (state === 'complete') {
+      const submitted = (
+        await f.api('/api/claims/' + claim.id + '/submit', staff, 'POST', {
+          note: '完成',
+          hours: 2,
+        })
+      ).body;
+      assert.equal(
+        (
+          await f.api('/api/claims/' + claim.id + '/review', minister, 'POST', {
+            submissionId: submitted.submissionId,
+            decision: 'approved',
+            note: '',
+          })
+        ).status,
+        200,
+      );
+    }
+    if (state === 'withdraw') {
+      const input = {
+        ...taskInput(detail.title),
+        slots: [{ name: '新岗位', capacity: 1, hours: 1 }],
+      };
+      assert.equal((await f.api('/api/tasks/' + task.id, minister, 'PUT', input)).status, 200);
+    }
+    if (state !== 'active') archivedIds.push(task.id);
+  }
+  const path = '/api/tasks/page?' + new URLSearchParams({ view: 'mine', filter: '历史参与' });
+  const page = (await f.api(path, staff)).body;
+  assert.equal(page.total, 4);
+  assert.deepEqual(page.items.map((task) => task.id).sort(), archivedIds.sort());
+  for (const task of page.items) {
+    assert.equal(task.historyMine.length, 1);
+    assert.equal(task.historyMine[0].user_id, 'member-b');
+    assert.equal(task.historyMine[0].slot_name, '文案');
+  }
+  assert.equal((await f.api(path, other)).body.total, 0);
+  const hall = (await f.api('/api/tasks/page?view=all', staff)).body;
+  assert.equal(
+    hall.items.some((task) => task.taskStatus === 'withdrawn'),
+    false,
+  );
+});
+
+test('撤回和结项后的在途交接均不能写入', async (t) => {
+  const f = await fixture(t),
+    minister = await f.login('minister'),
+    staff = await f.login('member-b');
+  for (const state of ['withdrawn', 'complete']) {
+    const task = (await f.api('/api/tasks', minister, 'POST', taskInput('交接期间' + state))).body;
+    const pending = f.slow('/api/tasks/' + task.id + '/handover', minister, 'POST', {
+      userId: 'member-a',
+    });
+    await pending.ready;
+    if (state === 'withdrawn') {
+      assert.equal(
+        (await f.api('/api/tasks/' + task.id + '/withdraw', minister, 'POST', {})).status,
+        200,
+      );
+    } else {
+      const detail = (await f.api('/api/tasks/' + task.id, minister)).body;
+      const claim = (await f.api('/api/slots/' + detail.slots[0].id + '/claim', staff, 'POST', {}))
+        .body;
+      const submitted = (
+        await f.api('/api/claims/' + claim.id + '/submit', staff, 'POST', {
+          note: '已完成',
+          hours: 2,
+        })
+      ).body;
+      assert.equal(
+        (
+          await f.api('/api/claims/' + claim.id + '/review', minister, 'POST', {
+            submissionId: submitted.submissionId,
+            decision: 'approved',
+            note: '',
+          })
+        ).status,
+        200,
+      );
+    }
+    assert.equal((await pending.finish()).status, 409);
+    assert.equal(
+      f.app.db.prepare('SELECT created_by FROM tasks WHERE id=?').get(task.id).created_by,
+      'minister',
+    );
+  }
+});
+
+test('任务 JSON 和 multipart 编辑均能清空资料，并返回结构化版本冲突', async (t) => {
+  const f = await fixture(t),
+    minister = await f.login('minister');
+  const material = (
+    await f.api('/api/materials', minister, 'POST', {
+      title: '工作要求',
+      description: '回归资料',
+      category: 'requirement',
+      link: 'https://example.com/spec',
+    })
+  ).body;
+  for (const multipart of [false, true]) {
+    const task = (
+      await f.api('/api/tasks', minister, 'POST', {
+        ...taskInput('清空资料' + multipart),
+        materialIds: [material.id],
+      })
+    ).body;
+    const detail = (await f.api('/api/tasks/' + task.id, minister)).body;
+    const update = {
+      ...taskInput(detail.title),
+      revision: detail.revision,
+      slots: detail.slots.map((s) => ({
+        id: s.id,
+        name: s.name,
+        capacity: s.capacity,
+        hours: s.hours,
+      })),
+      materialIds: [],
+    };
+    if (multipart) {
+      const data = formDataWithFiles(
+        { ...update, slots: JSON.stringify(update.slots), materialIds: '' },
+        [
+          new File([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])], 'test.png', {
+            type: 'image/png',
+          }),
+        ],
+      );
+      assert.equal(data.has('materialIds'), true);
+      assert.equal(
+        (
+          await fetch(f.base + '/api/tasks/' + task.id, {
+            method: 'PUT',
+            headers: { Cookie: minister },
+            body: data,
+          })
+        ).status,
+        200,
+      );
+    } else
+      assert.equal((await f.api('/api/tasks/' + task.id, minister, 'PUT', update)).status, 200);
+    assert.deepEqual((await f.api('/api/tasks/' + task.id, minister)).body.materials, []);
+    const conflict = await f.api('/api/tasks/' + task.id, minister, 'PUT', update);
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, 'task_revision_conflict');
+    assert.equal(conflict.body.details.revision, detail.revision + 1);
+  }
+});
 
 for (const change of ['demote', 'disable'])
   test(`在途发布在账号 ${change} 后不能写入`, async (t) => {

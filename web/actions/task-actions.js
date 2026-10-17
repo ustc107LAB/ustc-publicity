@@ -3,6 +3,7 @@ import { saveDraft } from '../drafts.js';
 import { S } from '../state.js';
 import { $, esc, notify, attachmentList, isTaskManager } from '../ui.js';
 import { api } from '../api.js';
+import { createPageLoader } from '../list-paging.js';
 import { renderCards, renderList } from '../views/tasks.js';
 import { formDataWithFiles, formEnd, modal, uploadOptions } from './shared.js';
 
@@ -14,6 +15,17 @@ const messages = {
   'cancel-claim': '已取消该成员的认领',
   submit: '成果已提交',
 };
+
+const taskPages = createPageLoader({
+  items: () => S.tasks,
+  cursor: () => S.taskNextCursor,
+  path: taskPagePath,
+  apply(page) {
+    S.taskNextCursor = page.nextCursor;
+    S.taskTotal = page.total;
+  },
+  render: renderCards,
+});
 
 function stableRequestKey(form) {
   if (form._requestKey) return form._requestKey;
@@ -361,14 +373,11 @@ export async function handleTaskAction(action, button, event) {
   }
   if (action === 'tasks-more') {
     if (S.taskPaging && S.taskNextCursor) {
-      const key = JSON.stringify([S.view, S.filter, S.query]);
-      const page = await api(taskPagePath(S.taskNextCursor));
-      if (key !== JSON.stringify([S.view, S.filter, S.query])) return true;
-      S.tasks.push(...page.items);
-      S.taskNextCursor = page.nextCursor;
-      S.taskTotal = page.total;
-    } else S.taskVisibleCount += 24;
-    renderCards();
+      await taskPages.load(button);
+    } else {
+      S.taskVisibleCount += 24;
+      renderCards();
+    }
     return true;
   }
   if (action === 'create') {
@@ -694,7 +703,7 @@ export async function submitTaskForm(type, form, data) {
               uploadOptions(form),
             );
     } catch (error) {
-      if (type === 'edit' && error.message?.includes('任务已有新的修改')) {
+      if (type === 'edit' && error.code === 'task_revision_conflict') {
         const latest = await api('/api/tasks/' + encodeURIComponent(form.dataset.id));
         const names = {
           title: '名称',

@@ -10,6 +10,8 @@ import { recoverInterruptedWorkProposals } from '../server/assistant-work.mjs';
 import { createStatements } from '../server/store.mjs';
 import { createCanvas } from '@napi-rs/canvas';
 import { unzipSync } from 'fflate';
+import { verifyBrowserWriteBoundaries } from './browser-write-boundaries.mjs';
+import { prepareReturningUser, verifyBrowserOnboarding } from './browser-onboarding.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
@@ -117,6 +119,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       headless: true,
     });
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    await prepareReturningUser(page);
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('dialog', (dialog) => dialog.accept());
@@ -251,6 +254,21 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('[name="materialIds"]').check();
     await page.locator('#dialog [type="submit"]').click();
     await page.locator('.linked-resources').waitFor();
+    await page
+      .locator('[data-action="edit-task"]')
+      .evaluate((el) => (el.closest('details').open = true));
+    await page.locator('[data-action="edit-task"]').click();
+    await page.locator('#dialog [name="materialIds"]').uncheck();
+    await page.locator('#dialog [name="attachments"]').setInputFiles({
+      name: 'clear-materials.png',
+      mimeType: 'image/png',
+      buffer: createCanvas(1, 1).toBuffer('image/png'),
+    });
+    await page.locator('#dialog [type="submit"]').click();
+    await page.waitForFunction(
+      () => !document.querySelector('#dialog').open && document.querySelector('.task-requirements'),
+    );
+    assert.equal(await page.locator('.linked-resources').count(), 0);
     await page.locator('[data-action="nav"][data-view="team"]').first().click();
     await page.locator('#team-search').fill('林');
     assert.equal(await page.locator('.member-table tbody tr').count(), 1);
@@ -285,6 +303,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     // Real forms across two isolated role sessions.
     await page.setViewportSize({ width: 1440, height: 960 });
     const staff = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await prepareReturningUser(staff);
     staff.on('pageerror', (e) => errors.push(e.message));
     staff.on('dialog', (d) => d.accept());
     await staff.goto(base);
@@ -859,7 +878,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('#dialog [data-action="assistant-open"]').click();
     await page.locator('.assistant-work-proposal').last().getByText('已执行').waitFor();
     assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM tasks').get().n, beforeWork + 1);
-    assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM task_attachments').get().n, 1);
+    assert.equal(
+      app.db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM task_attachments ta JOIN tasks t ON t.id=ta.task_id WHERE t.title='浏览器 Work 测试任务'",
+        )
+        .get().n,
+      1,
+    );
     assert.equal(
       await page.locator('[data-action="assistant-mode"][data-mode="chat"]').isDisabled(),
       true,
@@ -951,6 +977,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.setViewportSize({ width: 1440, height: 960 });
     // Deleting the only Work conversation must keep Chat history in client memory.
     const modePage = await browser.newPage();
+    await prepareReturningUser(modePage);
     try {
       await modePage.goto(base);
       await modePage.locator('[data-account="member-b"]').click();
@@ -1072,12 +1099,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('[data-action="clear-task-filter"]').click();
     await page.locator('#cards .task-card').first().waitFor();
     assert.deepEqual(errors, []);
+    await verifyBrowserWriteBoundaries({ app, browser, base, dir });
+    await verifyBrowserOnboarding({ app, browser, base, dir });
     console.log(
       JSON.stringify(
         {
           ok: true,
           dir,
           checks: [
+            'onboarding-first-login-role-aware-completion-reload',
+            'onboarding-skip-account-switch-and-manual-replay',
+            'onboarding-mobile-keyboard-and-blocked-storage',
             'responsive-layout-320-390-768-1024-1440',
             'priority-disclosure',
             'about-dialog-module',
@@ -1086,6 +1118,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'search-does-not-close-new-task-form',
             'draft-close-restore',
             'draft-reload-restore',
+            'draft-conflict-keeps-remote-until-explicit-choice',
+            'late-task-page-after-logout-login',
+            'mobile-participation-history-and-return-filter',
+            'clear-materials-with-new-upload',
             'dynamic-slots',
             'create-edit',
             'file-remove',

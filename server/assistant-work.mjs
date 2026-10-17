@@ -1,9 +1,7 @@
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { id, now, transaction } from './store.mjs';
-import { body, isMultipart, multipart } from './http-body.mjs';
-import { MAX_ATTACHMENT_BYTES, MAX_MULTIPART_UPLOAD_BYTES } from './attachments.mjs';
+import { body } from './http-body.mjs';
+import { readAssistantInput } from './assistant-input.mjs';
+import { createWorkAttachments } from './assistant-work-attachments.mjs';
 import { MAX_STORED_MESSAGES } from './assistant-conversations.mjs';
 import { beginNdjsonStream, writeNdjsonEvent } from './assistant-stream.mjs';
 import { exportWorkDocumentInWorker } from './assistant-document-export.mjs';
@@ -148,99 +146,19 @@ export function createAssistantWorkRoutes({
       : DEFAULT_REQUEST_TIMEOUT_MS;
   const { conversationFor, conversationContext, preferencesFor } = conversations;
 
-  async function readWorkInput(req) {
-    if (!isMultipart(req)) return { input: await body(req, 16 * 1024), uploaded: [] };
-    const parsed = await multipart(req, {
+  const readWorkInput = (req) =>
+    readAssistantInput(req, {
       uploadDir,
-      maxBytes: MAX_MULTIPART_UPLOAD_BYTES,
-      maxFileBytes: MAX_ATTACHMENT_BYTES,
-      maxFields: 1,
-      maxFieldBytes: 16 * 1024,
+      attachmentService,
+      maxBytes: 16 * 1024,
+      message: '操作请求格式无效',
     });
-    try {
-      if (typeof parsed.fields.payload !== 'string') fail(400, '操作请求格式无效');
-      const input = JSON.parse(parsed.fields.payload);
-      if (!input || typeof input !== 'object' || Array.isArray(input))
-        fail(400, '操作请求格式无效');
-      return { input, uploaded: parsed.files };
-    } catch (error) {
-      await attachmentService.removeIncomingUploads(parsed.files);
-      if (error.status) throw error;
-      fail(400, '操作请求格式无效');
-    }
-  }
 
-  function savedAttachmentOptions(userId, conversationId) {
-    return all(
-      `SELECT a.id,a.original_name AS name,a.mime FROM assistant_message_attachments ma
-       JOIN assistant_messages m ON m.id=ma.message_id
-       JOIN attachments a ON a.id=ma.attachment_id
-       WHERE m.user_id=? AND m.conversation_id=?
-       ORDER BY m.rowid DESC,ma.position LIMIT 30`,
-      userId,
-      conversationId,
-    ).map((file) => ({ ref: `saved:${file.id}`, name: file.name, mime: file.mime, id: file.id }));
-  }
-
-  async function attachmentInputs(userId, conversationId, attachmentIds) {
-    if (!attachmentIds?.length) return [];
-    if (attachmentIds.length > 5 || new Set(attachmentIds).size !== attachmentIds.length)
-      fail(400, '附件选择无效');
-    const files = [];
-    for (const attachmentId of attachmentIds) {
-      if (typeof attachmentId !== 'string' || !UUID.test(attachmentId)) fail(400, '附件编号无效');
-      const file = get(
-        `SELECT a.* FROM assistant_message_attachments ma
-         JOIN assistant_messages m ON m.id=ma.message_id
-         JOIN attachments a ON a.id=ma.attachment_id
-         WHERE a.id=? AND m.user_id=? AND m.conversation_id=?`,
-        attachmentId,
-        userId,
-        conversationId,
-      );
-      if (!file) fail(409, '附件已不存在，请重新生成操作方案');
-      let bytes;
-      try {
-        bytes = await readFile(join(uploadDir, file.stored_name));
-      } catch {
-        fail(409, '附件文件已不存在，请重新上传');
-      }
-      if (
-        bytes.length !== file.size ||
-        createHash('sha256').update(bytes).digest('hex') !== file.sha256
-      )
-        fail(409, '附件文件已变化，请重新上传');
-      files.push({ name: file.original_name, type: file.mime, bytes });
-    }
-    return files;
-  }
-
-  async function documentImageInputs(document, uploaded, documentImages, userId, conversationId) {
-    return Promise.all(
-      document.images.map(async (image) => {
-        if (image.documentImageIndex !== undefined) {
-          const source = documentImages[image.documentImageIndex];
-          if (!source) fail(400, '本轮文档配图已不可用，请重新上传文档');
-          return {
-            name: image.name,
-            caption: image.caption,
-            afterSection: image.afterSection,
-            bytes: source.bytes,
-          };
-        }
-        const saved = image.id ? await attachmentInputs(userId, conversationId, [image.id]) : null;
-        const bytes = saved
-          ? saved[0].bytes
-          : await readFile(uploaded[Number(image.ref.slice(7))].tempPath);
-        return {
-          name: image.name,
-          caption: image.caption,
-          afterSection: image.afterSection,
-          bytes,
-        };
-      }),
-    );
-  }
+  const { savedAttachmentOptions, attachmentInputs, documentImageInputs } = createWorkAttachments({
+    get,
+    all,
+    uploadDir,
+  });
 
   function proposalsForConversation(userId, conversationId) {
     return new Map(

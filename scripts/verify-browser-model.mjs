@@ -1,5 +1,6 @@
 // Isolated browser-transport QA. The model endpoint is intercepted by Playwright, never contacted.
 import { createRequire } from 'node:module';
+import { prepareReturningUser } from './browser-onboarding.mjs';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +39,7 @@ try {
     headless: true,
   });
   const page = await browser.newPage();
+  await prepareReturningUser(page);
   const workspaceBodies = [];
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -158,6 +160,7 @@ try {
   // An independent context represents another device: no shared cookies or storage.
   const secondContext = await browser.newContext();
   const second = await secondContext.newPage();
+  await prepareReturningUser(second);
   await second.route('https://campus-model.example.test/**', mockProvider);
   await second.goto(base);
   await second.locator('[data-account="member-b"]').click();

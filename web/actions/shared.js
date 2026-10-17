@@ -36,7 +36,8 @@ export function formDataWithFiles(data, files) {
   if (files.length > 5) throw Error('一次最多上传 5 个附件');
   const result = new FormData();
   for (const [key, value] of Object.entries(data)) {
-    if (value === undefined || value === null || value === '') continue;
+    // Empty strings can explicitly clear a field. Only absent values are omitted.
+    if (value === undefined || value === null) continue;
     for (const item of Array.isArray(value) ? value : [value]) result.append(key, String(item));
   }
   for (const file of files) {

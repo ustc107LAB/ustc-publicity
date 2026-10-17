@@ -12,7 +12,7 @@ export function taskPage(all, user, params) {
   if (query.length > 100) fail(400, '搜索词过长');
   const allowed =
     view === 'mine'
-      ? ['全部', '未完成', '待提交', '待审核', '需修改', '已验收']
+      ? ['全部', '未完成', '待提交', '待审核', '需修改', '已验收', '历史参与']
       : ['全部', '待认领', '进行中', '待审核', '已逾期', '已完成'];
   if (!allowed.includes(filter)) fail(400, '任务筛选无效');
   const clauses = [];
@@ -38,16 +38,23 @@ export function taskPage(all, user, params) {
         需修改: ['revision'],
         已验收: ['approved'],
       }[filter] || null;
-    // Every "mine" filter is a claim status test, so the whole clause collapses
-    // into the join. This is the same result set as the previous pair of
-    // correlated EXISTS clauses, because each status set is a subset of
-    // "not withdrawn".
-    const statusSql = statuses
-      ? `AND cm.status IN (${statuses.map(() => '?').join(',')})`
-      : "AND cm.status!='withdrawn'";
-    source = `tasks t JOIN (SELECT DISTINCT sm.task_id AS task_id FROM claims cm JOIN slots sm ON sm.id=cm.slot_id WHERE sm.deleted_at IS NULL AND cm.user_id=? ${statusSql}) mt ON mt.task_id=t.id`;
+    // Progress filters operate on current claims. History also retains withdrawn
+    // claims and soft-deleted slots, then selects archived participation below.
+    const history = filter === '历史参与';
+    const statusSql = history
+      ? ''
+      : statuses
+        ? `AND cm.status IN (${statuses.map(() => '?').join(',')})`
+        : "AND cm.status!='withdrawn'";
+    source = `tasks t JOIN (SELECT DISTINCT sm.task_id AS task_id FROM claims cm JOIN slots sm ON sm.id=cm.slot_id WHERE ${history ? '' : 'sm.deleted_at IS NULL AND'} cm.user_id=? ${statusSql}) mt ON mt.task_id=t.id`;
     // The join sits in FROM, so its placeholders must come before the WHERE ones.
     values.push(user.id, ...(statuses || []));
+    if (history) {
+      clauses.push(`(t.status='withdrawn' OR ${completeSql} OR EXISTS(
+        SELECT 1 FROM claims ch JOIN slots sh ON sh.id=ch.slot_id
+        WHERE sh.task_id=t.id AND ch.user_id=? AND ch.status='withdrawn'))`);
+      values.push(user.id);
+    }
   } else if (filter === '待认领') {
     clauses.push(
       "t.status='active' AND t.deadline>? AND EXISTS(SELECT 1 FROM slots sv WHERE sv.task_id=t.id AND sv.deleted_at IS NULL AND (SELECT COUNT(*) FROM claims cv WHERE cv.slot_id=sv.id AND cv.status!='withdrawn')<sv.capacity)",

@@ -22,6 +22,8 @@ function queueRemote(key, method, content) {
     .catch(() => {})
     .then(async () => {
       if (S.me?.id !== owner) return;
+      // Queued saves must also stop after a conflict, including queued deletes.
+      if (remoteConflicts.has(key)) throw Error('draft_conflict');
       const version = remoteVersions.get(key) ?? 0;
       const response = await fetch(
         remoteUrl(draft) + (method === 'DELETE' ? `&revision=${version}` : ''),
@@ -35,11 +37,13 @@ function queueRemote(key, method, content) {
         },
       );
       if (response.status === 409) {
-        const current = await fetch(remoteUrl(draft), { credentials: 'same-origin' });
-        if (current.ok) {
-          const remote = await current.json();
-          remoteVersions.set(key, remote.revision || 0);
-          remoteConflicts.set(key, remote);
+        // Freeze writes even if reading the conflicting version fails.
+        remoteConflicts.set(key, { unavailable: true });
+        try {
+          const current = await fetch(remoteUrl(draft), { credentials: 'same-origin' });
+          if (current.ok) remoteConflicts.set(key, await current.json());
+        } catch {
+          // The conflicting version is still unresolved; keep writes frozen.
         }
         throw Error('draft_conflict');
       }
@@ -59,6 +63,16 @@ function queueRemote(key, method, content) {
   );
   return pending;
 }
+function showConflict(form) {
+  const status = form?._draftReady && form.querySelector('.draft-status');
+  if (!status) return;
+  const markup = remoteConflicts.get(form._remoteDraftKey)?.unavailable
+    ? '账号草稿发生冲突，暂时无法读取。填写已保存在本机；请重新打开表单后选择版本。'
+    : '账号草稿已在其他设备修改。本机填写仍保留。 <button type="button" data-draft-choice="local">用本机版本覆盖</button> <button type="button" data-draft-choice="remote">使用账号版本</button>';
+  // A field's blur/change fires between mousedown and click on a choice button.
+  // Replacing identical buttons here would remove the click target mid-gesture.
+  if (status.innerHTML !== markup) status.innerHTML = markup;
+}
 function scheduleRemote(key, content, immediate = false, form) {
   clearTimeout(remoteTimers.get(key));
   remoteSnapshots.set(key, content);
@@ -76,8 +90,7 @@ function scheduleRemote(key, content, immediate = false, form) {
         const status = form?._draftReady && form.querySelector('.draft-status');
         if (!status) return;
         if (error.message === 'draft_conflict') {
-          status.innerHTML =
-            '账号草稿已在其他设备修改。本机填写仍保留。 <button type="button" data-draft-choice="local">用本机版本覆盖</button> <button type="button" data-draft-choice="remote">使用账号版本</button>';
+          showConflict(form);
         } else status.textContent = '草稿已保存在本机，账号同步失败；请检查网络。';
       });
   };
@@ -141,6 +154,10 @@ export function saveDraft(form, immediate = false) {
   if (form._dirty || form._remoteLoaded)
     scheduleRemote(form._remoteDraftKey, form._dirty ? snapshot : null, immediate, form);
   const status = form.querySelector('.draft-status');
+  if (remoteConflicts.has(form._remoteDraftKey)) {
+    showConflict(form);
+    return;
+  }
   if (status)
     status.textContent = form._dirty
       ? '草稿已保存在本机，正在同步到账号；附件需在重新打开后选择。'
@@ -212,6 +229,11 @@ export function attachDraft(form) {
       return response.json();
     })
     .then((remote) => {
+      if (remoteConflicts.has(form._remoteDraftKey)) {
+        remoteConflicts.set(form._remoteDraftKey, remote);
+        showConflict(form);
+        return;
+      }
       remoteVersions.set(form._remoteDraftKey, remote.revision || 0);
       form._remoteLoaded = true;
       if (!form._draftReady || S.me?.id !== userId || form._draftTouched) return;
@@ -298,7 +320,13 @@ export function registerDraftEvents() {
     const form = choice.closest?.('form');
     const key = form?._remoteDraftKey;
     const remote = remoteConflicts.get(key);
-    if (!form?._draftReady || !remote) return;
+    if (!form?._draftReady || !remote || remote.unavailable) return;
+    clearTimeout(remoteTimers.get(key));
+    remoteTimers.delete(key);
+    remoteSnapshots.delete(key);
+    remoteVersions.set(key, remote.revision || 0);
+    remoteConflicts.delete(key);
+    form._draftTouched = true;
     const status = form.querySelector('.draft-status');
     if (choice.dataset.draftChoice === 'remote') {
       if (!remote.content) {

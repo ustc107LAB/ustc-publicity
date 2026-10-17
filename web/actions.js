@@ -42,6 +42,7 @@ import {
   submitAssistantForm,
 } from './actions/assistant-actions.js';
 import { startNotificationPolling, stopNotificationPolling } from './notification-polling.js';
+import { startOnboarding } from './onboarding.js';
 let taskSearchTimer = null;
 let showcaseFilterTimer = null;
 
@@ -114,6 +115,7 @@ async function finishLogin(user) {
   }
   S.resume = null;
   startNotificationPolling();
+  startOnboarding({ automatic: true });
 }
 
 async function click(action, button, event) {

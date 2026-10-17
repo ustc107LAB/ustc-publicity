@@ -163,7 +163,12 @@ export function createTaskManagementRoutes({
           requireTaskOwnerOrMinister(currentTask, user);
           domain.requireMutable(currentTask);
           if (input.revision !== null && input.revision !== currentTask.revision)
-            fail(409, '任务已有新的修改。你的填写内容仍在窗口中，请核对后刷新任务再编辑');
+            fail(
+              409,
+              '任务已有新的修改。你的填写内容仍在窗口中，请核对后刷新任务再编辑',
+              'task_revision_conflict',
+              { revision: currentTask.revision },
+            );
           if (input.sourceTaskId || input.reuseAttachments.length)
             fail(400, '编辑任务时不能复制其他任务的附件');
           const existing = domain.slotsFor(task.id),

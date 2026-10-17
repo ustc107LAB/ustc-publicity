@@ -173,7 +173,7 @@ export function createTaskDomain({ db, get, all, run }) {
       events,
     };
   };
-  const taskSummaries = (user, ids = null) => {
+  const taskSummaries = (user, ids = null, { includeHistory = false } = {}) => {
     if (ids && !ids.length) return [];
     const selected = ids ? ` WHERE id IN (${ids.map(() => '?').join(',')})` : '';
     const tasks = all(
@@ -188,11 +188,12 @@ export function createTaskDomain({ db, get, all, run }) {
       ...(ids || []),
     );
     const claims = all(
-      `SELECT c.*,(SELECT x.hours FROM submissions x WHERE x.claim_id=c.id ORDER BY x.version DESC LIMIT 1) AS actual_hours FROM claims c JOIN slots s ON s.id=c.slot_id WHERE s.deleted_at IS NULL${ids ? ` AND s.task_id IN (${ids.map(() => '?').join(',')})` : ''} ORDER BY c.rowid`,
+      `SELECT c.*,s.task_id,s.name AS slot_name,(SELECT x.hours FROM submissions x WHERE x.claim_id=c.id ORDER BY x.version DESC LIMIT 1) AS actual_hours FROM claims c JOIN slots s ON s.id=c.slot_id WHERE ${includeHistory ? '1=1' : 's.deleted_at IS NULL'}${ids ? ` AND s.task_id IN (${ids.map(() => '?').join(',')})` : ''} ORDER BY c.rowid`,
       ...(ids || []),
     );
     const slotsByTask = new Map(),
-      claimsBySlot = new Map();
+      claimsBySlot = new Map(),
+      claimsByTask = new Map();
     for (const slot of slots) {
       if (!slotsByTask.has(slot.task_id)) slotsByTask.set(slot.task_id, []);
       slotsByTask.get(slot.task_id).push(slot);
@@ -200,6 +201,8 @@ export function createTaskDomain({ db, get, all, run }) {
     for (const claim of claims) {
       if (!claimsBySlot.has(claim.slot_id)) claimsBySlot.set(claim.slot_id, []);
       claimsBySlot.get(claim.slot_id).push(claim);
+      if (!claimsByTask.has(claim.task_id)) claimsByTask.set(claim.task_id, []);
+      claimsByTask.get(claim.task_id).push(claim);
     }
     return tasks.map((task) => {
       const taskSlots = slotsByTask.get(task.id) || [],
@@ -225,6 +228,11 @@ export function createTaskDomain({ db, get, all, run }) {
           pending: taskClaims.some((claim) => claim.status === 'submitted'),
         }),
         mine,
+        historyMine: (claimsByTask.get(task.id) || []).filter(
+          (claim) =>
+            claim.user_id === user.id &&
+            (claim.status === 'withdrawn' || task.status === 'withdrawn' || complete),
+        ),
         mineHours: mine.reduce((total, claim) => total + (claim.actual_hours || 0), 0),
         pending: taskManageableByUser
           ? taskClaims.filter((claim) => claim.status === 'submitted').length

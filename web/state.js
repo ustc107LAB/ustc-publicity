@@ -42,6 +42,7 @@ export const S = {
   nextListState: null,
   listReturn: 'all',
   currentHash: '',
+  routeGeneration: 0,
   notificationFilter: { unread: false, type: '' },
   notificationCursor: null,
   notificationReadCount: 0,

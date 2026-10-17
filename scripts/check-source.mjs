@@ -360,7 +360,17 @@ for (const entry of accepted) {
     `server/http-server.mjs:${entry.line}: acceptsMultipart() allows ${entry.method} ${entry.path}, but no server module declares that route any more (stale entry)`,
   );
   assert.ok(
-    found.some(([, source]) => /\bmultipart\s*\(/.test(source)),
+    found.some(
+      ([, source]) =>
+        /\bmultipart\s*\(/.test(source) ||
+        (/\breadAssistantInput\s*\(/.test(source) &&
+          /import\s*\{\s*readAssistantInput\s*\}\s*from\s*['"](?:\.\.\/|\.\/)assistant-input\.mjs['"]/.test(
+            source,
+          ) &&
+          /\bmultipart\s*\(/.test(
+            stripComments(readFileSync(join(serverRoot, 'assistant-input.mjs'), 'utf8')),
+          )),
+    ),
     `server/http-server.mjs:${entry.line}: acceptsMultipart() allows ${entry.method} ${entry.path}, but ${found
       .map(([name]) => name)
       .join(', ')} never parses a multipart body (stale entry)`,

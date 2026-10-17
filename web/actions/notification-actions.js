@@ -1,5 +1,6 @@
 import { S } from '../state.js';
 import { api } from '../api.js';
+import { createPageLoader } from '../list-paging.js';
 import { navigate, notificationPath, taskHash } from '../router.js';
 import { renderNotifications } from '../views/notifications.js';
 import { refreshNotificationSummary } from '../notification-polling.js';
@@ -15,6 +16,18 @@ const notificationActions = new Set([
   'notification-open',
 ]);
 
+const notificationPages = createPageLoader({
+  items: () => S.notifications,
+  cursor: () => S.notificationCursor,
+  path: notificationPath,
+  apply(page) {
+    S.notificationCursor = page.nextCursor;
+    S.notificationUnread = page.unread;
+    S.notificationReadCount = page.readCount;
+  },
+  render: renderNotifications,
+});
+
 export async function handleNotificationAction(action, button) {
   if (!notificationActions.has(action)) return false;
   await performNotificationAction(action, button);
@@ -23,13 +36,7 @@ export async function handleNotificationAction(action, button) {
 
 async function performNotificationAction(action, button) {
   if (action === 'notifications-more') {
-    const data = await api(notificationPath(S.notificationCursor));
-    const seen = new Set(S.notifications.map((item) => item.id));
-    S.notifications.push(...data.items.filter((item) => !seen.has(item.id)));
-    S.notificationCursor = data.nextCursor;
-    S.notificationUnread = data.unread;
-    S.notificationReadCount = data.readCount;
-    renderNotifications();
+    await notificationPages.load(button);
     return;
   }
   if (action === 'notification-filter') {

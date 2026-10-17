@@ -6,9 +6,12 @@ import { showAbout } from '../views/about.js';
 import { showSemesterPicker, downloadSemesterReport } from '../views/semester-report.js';
 import { currentMonthStart, shiftMonth, downloadMonthWorkbook } from '../views/month.js';
 import { modal } from './shared.js';
+import { startOnboarding } from '../onboarding.js';
+import { closeDialog } from '../drafts.js';
 
 const navigationActions = new Set([
   'about',
+  'onboarding',
   'nav',
   'reload',
   'semester-report',
@@ -51,10 +54,15 @@ function showMoreMenu() {
   );
   if (S.config.assistantEnabled)
     buttons.splice(buttons.length - 1, 0, '<button data-action="assistant-open">问问小宣</button>');
+  buttons.push('<button data-action="onboarding">新手引导</button>');
   modal('更多功能', `<div class="more-menu">${buttons.join('')}</div>`);
 }
 
 async function performNavigationAction(action, button) {
+  if (action === 'onboarding') {
+    if (closeDialog()) startOnboarding();
+    return;
+  }
   if (action === 'about') {
     showAbout();
     return;

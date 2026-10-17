@@ -18,13 +18,16 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
       const task = domain.taskExists(transferMatch[1]);
       domain.requireMutable(task);
       const input = await body(req, 2048);
-      const target = get(
-        "SELECT id,name,nickname FROM users WHERE id=? AND status='approved' AND access_role IN ('minister','vice_minister')",
-        input.userId,
-      );
-      if (!target) fail(400, '新负责人必须是已审核的部长或副部长');
-      if (target.id === task.created_by) fail(400, '新负责人不能与当前负责人相同');
       return transaction(db, () => {
+        // Body parsing yields to other requests; authorize against the rows we write.
+        const task = domain.taskExists(transferMatch[1]);
+        domain.requireMutable(task);
+        const target = get(
+          "SELECT id,name,nickname FROM users WHERE id=? AND status='approved' AND access_role IN ('minister','vice_minister')",
+          input.userId,
+        );
+        if (!target) fail(400, '新负责人必须是已审核的部长或副部长');
+        if (target.id === task.created_by) fail(400, '新负责人不能与当前负责人相同');
         run(
           `UPDATE tasks SET original_creator_id=COALESCE(original_creator_id,created_by),
            original_creator_name=CASE WHEN original_creator_name='' THEN
@@ -70,30 +73,38 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
       requireTaskOwnerOrMinister(task, user);
       domain.requireMutable(task);
       const input = await body(req, 2048);
-      const sourceId = input.dependsOnSlotId || null;
-      if (sourceId) {
-        const source = get(
-          'SELECT id,task_id FROM slots WHERE id=? AND deleted_at IS NULL',
-          sourceId,
-        );
-        if (!source || source.task_id !== target.task_id || source.id === target.id)
-          fail(400, '前置岗位必须是同一任务中的其他岗位');
-        // Walk the dependency chain. The visited set stops the walk if the stored
-        // rows already contain a cycle that does not include the target — a bare
-        // `while (cursor)` would spin forever and hang the event loop.
-        const visited = new Set();
-        let cursor = source.id;
-        while (cursor) {
-          if (cursor === target.id) fail(400, '岗位交接不能形成循环');
-          if (visited.has(cursor)) fail(409, '岗位交接数据存在循环，请联系部长检查');
-          visited.add(cursor);
-          cursor = get(
-            'SELECT depends_on_slot_id FROM slots WHERE id=?',
-            cursor,
-          )?.depends_on_slot_id;
-        }
-      }
       return transaction(db, () => {
+        const target = get(
+          'SELECT * FROM slots WHERE id=? AND deleted_at IS NULL',
+          dependencyMatch[1],
+        );
+        if (!target) fail(404, '岗位不存在');
+        const task = domain.taskExists(target.task_id);
+        requireTaskOwnerOrMinister(task, user);
+        domain.requireMutable(task);
+        const sourceId = input.dependsOnSlotId || null;
+        if (sourceId) {
+          const source = get(
+            'SELECT id,task_id FROM slots WHERE id=? AND deleted_at IS NULL',
+            sourceId,
+          );
+          if (!source || source.task_id !== target.task_id || source.id === target.id)
+            fail(400, '前置岗位必须是同一任务中的其他岗位');
+          // Walk the dependency chain. The visited set stops the walk if the stored
+          // rows already contain a cycle that does not include the target — a bare
+          // `while (cursor)` would spin forever and hang the event loop.
+          const visited = new Set();
+          let cursor = source.id;
+          while (cursor) {
+            if (cursor === target.id) fail(400, '岗位交接不能形成循环');
+            if (visited.has(cursor)) fail(409, '岗位交接数据存在循环，请联系部长检查');
+            visited.add(cursor);
+            cursor = get(
+              'SELECT depends_on_slot_id FROM slots WHERE id=?',
+              cursor,
+            )?.depends_on_slot_id;
+          }
+        }
         run('UPDATE slots SET depends_on_slot_id=? WHERE id=?', sourceId, target.id);
         record(
           db,

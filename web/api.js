@@ -2,18 +2,28 @@ import { preserveExpiredSession } from './drafts.js';
 import { S } from './state.js';
 
 let sessionExpiredHandler = () => {};
+export class ApiError extends Error {
+  constructor(message, status, payload = {}) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = payload.code;
+    this.details = payload.details;
+  }
+}
 export function setSessionExpiredHandler(handler) {
   sessionExpiredHandler = handler;
 }
 // The application decides how to render an expired session; transport owns no view.
-async function dropExpiredSession() {
-  if (!S.me) return;
+async function dropExpiredSession(owner) {
+  if (!S.me || S.me !== owner) return;
   preserveExpiredSession();
   S.me = null;
   await sessionExpiredHandler();
 }
 
 export async function api(path, method = 'GET', data, options = {}) {
+  const owner = S.me;
   const { signal, onUploadProgress, idempotencyKey } = options;
   const formData = typeof FormData !== 'undefined' && data instanceof FormData;
   if (formData && typeof XMLHttpRequest !== 'undefined' && onUploadProgress)
@@ -32,16 +42,17 @@ export async function api(path, method = 'GET', data, options = {}) {
   try {
     b = await r.json();
   } catch {
-    throw Error('服务返回异常，请重试');
+    throw new ApiError('服务返回异常，请重试', r.status);
   }
   if (!r.ok) {
-    if (r.status === 401) await dropExpiredSession();
-    throw Error(b.error || '请求失败');
+    if (r.status === 401) await dropExpiredSession(owner);
+    throw new ApiError(b.error || '请求失败', r.status, b);
   }
   return b;
 }
 
 function xhrApi(path, method, data, { signal, onUploadProgress, idempotencyKey }) {
+  const owner = S.me;
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(method, path);
@@ -56,12 +67,12 @@ function xhrApi(path, method, data, { signal, onUploadProgress, idempotencyKey }
       try {
         payload = JSON.parse(xhr.responseText || '{}');
       } catch {
-        reject(Error('服务返回异常，请重试'));
+        reject(new ApiError('服务返回异常，请重试', xhr.status));
         return;
       }
       if (xhr.status < 200 || xhr.status >= 300) {
-        if (xhr.status === 401) await dropExpiredSession();
-        reject(Error(payload.error || '请求失败'));
+        if (xhr.status === 401) await dropExpiredSession(owner);
+        reject(new ApiError(payload.error || '请求失败', xhr.status, payload));
         return;
       }
       resolve(payload);
@@ -77,6 +88,7 @@ function xhrApi(path, method, data, { signal, onUploadProgress, idempotencyKey }
 }
 
 export async function apiStream(path, data, onEvent, { signal } = {}) {
+  const owner = S.me;
   const formData = typeof FormData !== 'undefined' && data instanceof FormData;
   const response = await fetch(path, {
     method: 'POST',
@@ -86,14 +98,14 @@ export async function apiStream(path, data, onEvent, { signal } = {}) {
     signal,
   });
   if (!response.ok) {
-    let message = '请求失败';
+    let payload = {};
     try {
-      message = (await response.json()).error || message;
+      payload = await response.json();
     } catch {
       // A reverse proxy can replace an API error with plain text or HTML.
     }
-    if (response.status === 401) await dropExpiredSession();
-    throw Error(message);
+    if (response.status === 401) await dropExpiredSession(owner);
+    throw new ApiError(payload.error || '请求失败', response.status, payload);
   }
   if (!response.body) throw Error('当前浏览器无法读取流式回答');
 
@@ -110,7 +122,8 @@ export async function apiStream(path, data, onEvent, { signal } = {}) {
     } catch {
       throw Error('回答传输异常，请再次尝试');
     }
-    if (event.type === 'error') throw Error(event.error || '小宣暂时无法回答');
+    if (event.type === 'error')
+      throw new ApiError(event.error || '小宣暂时无法回答', event.status, event);
     onEvent?.(event);
     if (event.type === 'done') result = event;
   }
@@ -150,16 +163,17 @@ function filenameFrom(contentDisposition, fallback) {
 }
 
 export async function download(path, fallbackFilename) {
+  const owner = S.me;
   const response = await fetch(path, { credentials: 'same-origin' });
   if (!response.ok) {
-    let message = '下载失败，请重试';
+    let payload = {};
     try {
-      message = (await response.json()).error || message;
+      payload = await response.json();
     } catch {
       // A proxy might replace an API error with a non-JSON error page.
     }
-    if (response.status === 401) await dropExpiredSession();
-    throw Error(message);
+    if (response.status === 401) await dropExpiredSession(owner);
+    throw new ApiError(payload.error || '下载失败，请重试', response.status, payload);
   }
   const url = URL.createObjectURL(await response.blob()),
     link = document.createElement('a');

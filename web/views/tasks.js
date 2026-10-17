@@ -4,7 +4,7 @@ import {
   canRecruit,
   lifecycle,
   matchesTask,
-  personalLabels,
+  personalClaimLabel,
   personalClaims,
 } from '../task-model.js';
 import { mineTabs } from './month.js';
@@ -15,16 +15,30 @@ function deadlineHint(task) {
   const hours = Math.ceil((Date.parse(task.deadline) - Date.now()) / 3600000);
   return hours <= 24 ? `剩余 ${Math.max(1, hours)} 小时` : `${fmt(task.deadline)} 截止`;
 }
+function personalSummary(task, claims, history) {
+  const progress = [...new Set(claims.map(personalClaimLabel))].join(' / ');
+  const detail = history
+    ? claims
+        .map(
+          (claim) =>
+            `${esc(claim.slot_name || '岗位')} · ${personalClaimLabel(claim)} · ${fmt(claim.updated_at || claim.created_at)}`,
+        )
+        .join('<br>')
+    : `已填报工作时长：<strong>${task.mineHours || 0} 小时</strong>`;
+  return `<div class="mine-summary"><span>我的进度：${progress}</span><span>${detail}</span></div>`;
+}
 function taskCard(t) {
-  const available = canRecruit(t),
-    mine = S.view === 'mine';
+  const mine = S.view === 'mine',
+    history = mine && S.filter === '历史参与',
+    available = !history && canRecruit(t);
   const eligible = personalClaims(t, S.filter);
   const next =
     eligible.find((c) => c.status === 'revision') ||
     eligible.find((c) => c.status === 'active') ||
     eligible[0];
-  const action =
-    mine && next
+  const action = history
+    ? '查看任务详情'
+    : mine && next
       ? next.status === 'revision'
         ? '修改并重交'
         : next.status === 'active'
@@ -33,7 +47,7 @@ function taskCard(t) {
       : available
         ? '查看并认领'
         : '查看任务详情';
-  return `<article class="card task-card${available ? ' task-card-available' : ''}"><div class="task-card-top">${badge(lifecycle(t))}<span class="card-deadline ${t.overdue ? 'late-text' : ''}">${deadlineHint(t)}</span></div><div class="task-card-copy"><h3>${esc(t.title)}</h3><p class="card-description">${esc(t.description)}</p></div>${available ? `<div class="availability-callout"><span>可立即认领</span><strong>还剩 ${t.capacity - t.filled} 个名额</strong></div>` : !t.complete ? `<p class="small">${t.overdue ? '已截止认领' : '岗位已满'}</p>` : ''}<div class="tags task-tags">${t.slots.map((slot) => `<span class="tag">${esc(slot.name)} <b>${slot.filled}/${slot.capacity}</b></span>`).join('')}${t.reviewPending ? `<span class="badge review">${t.reviewPending} 份待审核</span>` : ''}</div>${mine ? `<div class="mine-summary"><span>我的进度：${[...new Set(t.mine.map((c) => personalLabels[c.status]))].join(' / ')}</span><span>已填报工作时长：<strong>${t.mineHours || 0} 小时</strong></span></div>` : ''}<footer class="task-bottom"><span class="small">已认领 ${t.filled} / ${t.capacity} 人次</span><button class="${mine || available ? 'primary' : ''}" data-action="task" data-id="${t.id}" ${mine && next?.id ? `data-claim="${next.id}"` : ''}>${action}</button></footer></article>`;
+  return `<article class="card task-card${available ? ' task-card-available' : ''}"><div class="task-card-top">${badge(lifecycle(t))}<span class="card-deadline ${t.overdue ? 'late-text' : ''}">${history ? '参与记录已归档' : deadlineHint(t)}</span></div><div class="task-card-copy"><h3>${esc(t.title)}</h3><p class="card-description">${esc(t.description)}</p></div>${available ? `<div class="availability-callout"><span>可立即认领</span><strong>还剩 ${t.capacity - t.filled} 个名额</strong></div>` : !history && !t.complete ? `<p class="small">${t.overdue ? '已截止认领' : '岗位已满'}</p>` : ''}<div class="tags task-tags">${t.slots.map((slot) => `<span class="tag">${esc(slot.name)} <b>${slot.filled}/${slot.capacity}</b></span>`).join('')}${t.reviewPending ? `<span class="badge review">${t.reviewPending} 份待审核</span>` : ''}</div>${mine ? personalSummary(t, eligible, history) : ''}<footer class="task-bottom"><span class="small">${history ? `参与记录 ${eligible.length} 条` : `已认领 ${t.filled} / ${t.capacity} 人次`}</span><button class="${mine || available ? 'primary' : ''}" data-action="task" data-id="${t.id}" ${mine && next?.id && next.status !== 'withdrawn' ? `data-claim="${next.id}"` : ''}>${action}</button></footer></article>`;
 }
 export function renderCards() {
   const key = JSON.stringify([S.view, S.filter, S.query.trim().toLowerCase()]);
@@ -61,6 +75,7 @@ export function renderCards() {
 }
 export function renderList() {
   const mine = S.view === 'mine',
+    history = mine && S.filter === '历史参与',
     manager = isTaskManager(S.me),
     dashboard = S.taskPaging ? S.taskDashboard : null;
   const inHand =
@@ -136,7 +151,9 @@ export function renderList() {
     ],
   ];
   const filters = mine
-    ? ['全部', '未完成', '待提交', '待审核', '需修改', '已验收']
+    ? history
+      ? ['历史参与']
+      : ['全部', '未完成', '待提交', '待审核', '需修改', '已验收']
     : ['全部', '待认领', '进行中', '待审核', '已逾期', '已完成'];
   if (!filters.includes(S.filter)) S.filter = '全部';
   const focusButtons = focus.map(
@@ -154,7 +171,10 @@ export function renderList() {
   const focusBoard = focusButtons.length
     ? `<section class="focus-board" aria-label="优先处理"><div><h2>优先处理</h2><p class="small">${manager ? '反馈成果，安排协作' : '先处理修改和临近截止的工作'}</p></div><div class="focus-items">${focusButtons.slice(0, 2).join('')}${focusButtons.length > 2 ? `<details class="focus-more"><summary>还有 ${focusButtons.length - 2} 项待办</summary>${focusButtons.slice(2).join('')}</details>` : ''}</div></section>`
     : '<section class="focus-board focus-empty"><h2>暂时没有待办</h2><p class="small">可以浏览任务，找到适合你的下一份工作。</p></section>';
+  const metricBoard = history
+    ? ''
+    : `<div class="metrics">${metrics.map(([n, title, view, filter, caption]) => `<button class="metric" data-action="metric" data-view="${view}" data-filter="${filter}"><span class="muted">${title}</span><strong class="value">${n}</strong><span class="caption">${caption}</span></button>`).join('')}</div>`;
   $('#main').innerHTML =
-    `<div class="page-heading row wrap"><div><h1>${mine ? '我的工作' : S.view === 'managed' ? '我负责的任务' : '任务大厅'} ${S.config.demo ? '<span class="demo-indicator" title="可切换部长、副部长和干事身份">体验版</span>' : ''}</h1><p class="muted">${mine ? '按你的岗位进度查看和处理工作。' : '找到适合你的工作，清楚掌握每一步。'}</p></div>${manager ? '<div class="actions"><button data-action="nav" data-view="managed">我负责的任务</button><button class="primary" data-action="create">＋ 发布任务</button></div>' : ''}</div>${mine ? mineTabs('list') : ''}${focusBoard}<div class="metrics">${metrics.map(([n, title, view, filter, caption]) => `<button class="metric" data-action="metric" data-view="${view}" data-filter="${filter}"><span class="muted">${title}</span><strong class="value">${n}</strong><span class="caption">${caption}</span></button>`).join('')}</div><div class="toolbar"><div class="filters" aria-label="${mine ? '我的岗位状态' : '任务筛选'}">${filters.map((f) => `<button class="filter ${f === S.filter ? 'active' : ''}" data-action="filter" data-filter="${f}">${f}</button>`).join('')}</div><input id="search" class="search" aria-label="搜索任务" placeholder="搜索任务、说明或岗位…" value="${esc(S.query)}"></div><div class="row section-title"><h2>任务列表</h2><span class="small" id="result-count"></span></div><div id="cards" class="task-grid"></div>`;
+    `<div class="page-heading row wrap"><div><h1>${mine ? '我的工作' : S.view === 'managed' ? '我负责的任务' : '任务大厅'} ${S.config.demo ? '<span class="demo-indicator" title="可切换部长、副部长和干事身份">体验版</span>' : ''}</h1><p class="muted">${mine ? '按你的岗位进度查看和处理工作。' : '找到适合你的工作，清楚掌握每一步。'}</p></div>${manager ? '<div class="actions"><button data-action="nav" data-view="managed">我负责的任务</button><button class="primary" data-action="create">＋ 发布任务</button></div>' : ''}</div>${mine ? mineTabs(history ? 'history' : 'list') : ''}${history ? '<p class="muted">保留已结项、已撤回任务，以及已退出或被取消的岗位记录。</p>' : focusBoard}${metricBoard}<div class="toolbar"><div class="filters" aria-label="${mine ? '我的岗位状态' : '任务筛选'}">${filters.map((f) => `<button class="filter ${f === S.filter ? 'active' : ''}" data-action="filter" data-filter="${f}">${f}</button>`).join('')}</div><input id="search" class="search" aria-label="搜索任务" placeholder="搜索任务、说明或岗位…" value="${esc(S.query)}"></div><div class="row section-title"><h2>任务列表</h2><span class="small" id="result-count"></span></div><div id="cards" class="task-grid"></div>`;
   renderCards();
 }

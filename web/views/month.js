@@ -17,7 +17,7 @@ export function shiftMonth(start, months) {
 }
 
 export function mineTabs(active) {
-  return `<nav class="view-tabs" aria-label="我的工作视图"><a href="#mine" ${active === 'list' ? 'aria-current="page"' : ''}>任务列表</a><a href="#mine/month" ${active === 'month' ? 'aria-current="page"' : ''}>月视图</a></nav>`;
+  return `<nav class="view-tabs" aria-label="我的工作视图"><a href="#mine" ${active === 'list' ? 'aria-current="page"' : ''}>任务列表</a><a href="#mine/month" ${active === 'month' ? 'aria-current="page"' : ''}>月视图</a><a href="#mine/history" ${active === 'history' ? 'aria-current="page"' : ''}>历史参与</a></nav>`;
 }
 
 export async function downloadMonthWorkbook() {

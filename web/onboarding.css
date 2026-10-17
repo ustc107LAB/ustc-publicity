@@ -1,0 +1,139 @@
+.onboarding {
+  width: min(660px, calc(100vw - 28px));
+  max-height: min(90dvh, 800px);
+  padding: 0;
+  overflow-x: hidden;
+}
+.onboarding-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 20px 28px;
+}
+.onboarding-label {
+  font-weight: 700;
+  color: #163b65;
+}
+.onboarding-count {
+  color: #687b91;
+  font-size: 13px;
+}
+.onboarding-skip {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: #566a81;
+  padding: 8px 0 8px 12px;
+}
+.onboarding-visual {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  padding: 28px;
+  background: linear-gradient(125deg, #102d50, #205d76);
+  color: white;
+}
+.onboarding-number {
+  font-size: 72px;
+  font-weight: 750;
+  line-height: 1;
+  color: #b2e3e5;
+}
+.onboarding-flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.onboarding-flow span {
+  border: 1px solid #ffffff40;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.onboarding-body {
+  padding: 26px 28px 12px;
+}
+.onboarding-location {
+  font-size: 12px;
+  color: #27707b;
+  font-weight: 650;
+  margin: 0 0 10px;
+}
+.onboarding h2 {
+  font-size: 25px;
+  line-height: 1.45;
+  margin: 0 0 14px;
+}
+.onboarding h2:focus {
+  outline: none;
+}
+#onboarding-description {
+  font-size: 15px;
+  line-height: 1.9;
+  margin: 0;
+}
+.onboarding-tip {
+  background: #f0f5f8;
+  color: #496177;
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-size: 13px;
+  line-height: 1.8;
+  margin: 20px 0 0;
+}
+.onboarding-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding: 18px 28px 26px;
+}
+.onboarding-dots,
+.onboarding-controls {
+  display: flex;
+  gap: 8px;
+}
+.onboarding-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 6px;
+  background: #d9e2eb;
+}
+.onboarding-dots .active {
+  width: 22px;
+  background: #205d76;
+}
+.onboarding-entry {
+  width: 100%;
+  margin-top: 18px;
+}
+@media (max-width: 480px) {
+  .onboarding-top {
+    padding: 12px 18px;
+    gap: 8px;
+  }
+  .onboarding-visual {
+    padding: 20px 18px;
+    gap: 18px;
+  }
+  .onboarding-number {
+    font-size: 48px;
+  }
+  .onboarding-flow {
+    gap: 6px;
+  }
+  .onboarding-flow span {
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+  .onboarding-body {
+    padding: 20px 18px 8px;
+  }
+  .onboarding h2 {
+    font-size: 22px;
+  }
+  .onboarding-footer {
+    padding: 16px 18px 20px;
+  }
+}

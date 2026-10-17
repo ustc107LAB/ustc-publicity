@@ -274,7 +274,13 @@ export function createHttpServer(
         return res.destroy();
       }
       res.statusCode = e.status || 500;
-      res.end(JSON.stringify({ error: e.status ? e.message : '服务暂不可用，请重试' }));
+      res.end(
+        JSON.stringify({
+          error: e.status ? e.message : '服务暂不可用，请重试',
+          ...(e.status && e.code ? { code: e.code } : {}),
+          ...(e.status && e.details !== undefined ? { details: e.details } : {}),
+        }),
+      );
       if (!e.status)
         console.error(
           JSON.stringify({

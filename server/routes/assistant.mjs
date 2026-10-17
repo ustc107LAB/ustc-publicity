@@ -25,12 +25,7 @@ import {
   prepareChatAttachments,
   providerPayloadWithImages,
 } from '../assistant-chat-attachments.mjs';
-import {
-  MAX_ATTACHMENT_BYTES,
-  MAX_MULTIPART_UPLOAD_BYTES,
-  createAttachmentService,
-  validateUploadedAttachments,
-} from '../attachments.mjs';
+import { createAttachmentService, validateUploadedAttachments } from '../attachments.mjs';
 import {
   assertPublicProvider,
   fetchProvider,
@@ -50,7 +45,8 @@ import {
 } from '../assistant-conversations.mjs';
 import { createAssistantGuardrails } from '../assistant-guardrails.mjs';
 import { beginNdjsonStream, writeNdjsonEvent } from '../assistant-stream.mjs';
-import { body, isMultipart, multipart } from '../http-body.mjs';
+import { body } from '../http-body.mjs';
+import { readAssistantInput } from '../assistant-input.mjs';
 import { id, now, transaction } from '../store.mjs';
 import { fail, str } from '../validation.mjs';
 
@@ -212,27 +208,13 @@ export function createAssistantRoutes({
     return base;
   }
 
-  async function readChatInput(req) {
-    if (!isMultipart(req)) return { input: await body(req, 64 * 1024), uploaded: [] };
-    const parsed = await multipart(req, {
+  const readChatInput = (req) =>
+    readAssistantInput(req, {
       uploadDir,
-      maxBytes: MAX_MULTIPART_UPLOAD_BYTES,
-      maxFileBytes: MAX_ATTACHMENT_BYTES,
-      maxFields: 1,
-      maxFieldBytes: 64 * 1024,
+      attachmentService,
+      maxBytes: 64 * 1024,
+      message: '对话请求格式无效',
     });
-    try {
-      if (typeof parsed.fields.payload !== 'string') fail(400, '对话请求格式无效');
-      const input = JSON.parse(parsed.fields.payload);
-      if (!input || typeof input !== 'object' || Array.isArray(input))
-        fail(400, '对话请求格式无效');
-      return { input, uploaded: parsed.files };
-    } catch (error) {
-      await attachmentService.removeIncomingUploads(parsed.files);
-      if (error.status) throw error;
-      fail(400, '对话请求格式无效');
-    }
-  }
 
   function chatFilesForConversation(conversationId) {
     return all(

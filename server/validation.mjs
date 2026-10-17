@@ -1,5 +1,5 @@
-export const fail = (status, message) => {
-  throw Object.assign(new Error(message), { status });
+export const fail = (status, message, code, details) => {
+  throw Object.assign(new Error(message), { status, code, details });
 };
 export function str(value, label, max = 2000, optional = false) {
   if (optional && (value === undefined || value === '')) return '';
