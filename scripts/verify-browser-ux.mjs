@@ -1107,6 +1107,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
           ok: true,
           dir,
           checks: [
+            'onboarding-real-target-clicks-and-safe-practice',
+            'onboarding-live-search-more-menu-and-empty-state',
             'onboarding-first-login-role-aware-completion-reload',
             'onboarding-skip-account-switch-and-manual-replay',
             'onboarding-mobile-keyboard-and-blocked-storage',

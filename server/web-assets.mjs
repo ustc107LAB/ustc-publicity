@@ -5,6 +5,8 @@ export const assets = Object.freeze({
   '/collaboration.css': 'collaboration.css',
   '/onboarding.css': 'onboarding.css',
   '/onboarding.js': 'onboarding.js',
+  '/onboarding-steps.js': 'onboarding-steps.js',
+  '/onboarding-position.js': 'onboarding-position.js',
   '/assistant-workspace.css': 'assistant-workspace.css',
   '/favicon.svg': 'favicon.svg',
   '/xiaoxuan-avatar.svg': 'xiaoxuan-avatar.svg',
