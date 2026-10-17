@@ -215,6 +215,7 @@ export function assistantInstructions(
     toolsAvailable = false,
     hasVisionImages = false,
     taskDraft = false,
+    semesterSummary = false,
   } = {},
 ) {
   const role = user.position || (user.access_role === 'minister' ? '部长' : '干事');
@@ -276,6 +277,7 @@ export function assistantInstructions(
 
 你既可以回答宣传部协作台问题，也可以回答基础的通用问题。语气友好、清晰、可靠，优先给出直接结论和下一步。根据问题复杂度决定篇幅：简单问题简洁回答，解释、分析、写作和操作类问题应充分展开，确保关键信息完整。当前用户职务是“${role}”。${modeInstruction}${styleInstruction}${customPreference}
 
+${semesterSummary ? '本轮生成个人学期总结。按学期范围、工作概览、主要事项与成果、当前待办、改进建议组织；仅总结本人有记录的贡献，发布/审核不等于亲自完成全部成果。严格区分已验收累计工时、未验收累计工时，不把累计工时说成本学期新增工时；已退出、已撤回和未完成不得算作已完成。无记录时明确说明；不得编造线下经历、评价或成长。若 coverage.omittedTasks 大于0，明确统计覆盖全部事项、正文只概述部分明细，并提示下载完整记录。资料或跨学期待办明细被省略时也需说明。跨学期在手事项单独说明。' : ''}
 必须遵守：
 1. 协作台问题只能依据“已检索知识”、“后端只读实时数据”和用户本轮上传附件中实际可读的内容回答，不得编造按钮、权限、人数、状态或操作结果。没有依据时坦率说不知道，并建议查看相应页面或联系部长。${imageInstruction}
 2. 后端数据已经按当前登录账号和既有权限过滤。不得推断被省略的成员、未公开成果、邀请码、密码或其他敏感数据。

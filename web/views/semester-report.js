@@ -1,5 +1,6 @@
 import { esc, fmt } from '../ui.js';
 import { modal } from '../actions/shared.js';
+import { currentSemester } from '../semester.js';
 
 export function semesterLabel(value) {
   const match = String(value || '').match(/^(20\d{2})-(spring|autumn)$/);
@@ -19,7 +20,7 @@ export function showSemesterPicker() {
       .filter((part) => ['year', 'month'].includes(part.type))
       .map((part) => [part.type, Number(part.value)]),
   );
-  const current = `${parts.month <= 2 ? parts.year - 1 : parts.year}-${parts.month >= 3 && parts.month <= 8 ? 'spring' : 'autumn'}`;
+  const current = currentSemester().semester;
   const selected = Number(current.slice(0, 4)) >= 2026 ? current : '2026-spring';
   const options = [];
   for (let year = Math.max(parts.year, 2026); year >= 2026; year--)

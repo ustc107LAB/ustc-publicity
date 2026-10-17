@@ -720,7 +720,7 @@ test('学期报告按北京时间截止日期统计并保留任务明细', async
       .filter((part) => ['year', 'month'].includes(part.type))
       .map((part) => [part.type, Number(part.value)]),
   );
-  const semester = `${parts.month <= 2 ? parts.year - 1 : parts.year}-${parts.month >= 3 && parts.month <= 8 ? 'spring' : 'autumn'}`;
+  const semester = `${parts.month === 1 ? parts.year - 1 : parts.year}-${parts.month >= 2 && parts.month <= 7 ? 'spring' : 'autumn'}`;
   const created = await f.request('/api/tasks', minister, 'POST', {
     title: '学期报告测试',
     description: '报告明细',

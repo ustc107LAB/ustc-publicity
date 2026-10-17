@@ -1,4 +1,5 @@
 import { body } from '../http-body.mjs';
+import { semesterRange } from '../../web/semester.js';
 import { id, now, record, transaction } from '../store.mjs';
 import { canManageTask, requireTaskOwnerOrMinister } from '../permissions.mjs';
 import { fail, link, str } from '../validation.mjs';
@@ -55,9 +56,7 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
         values.push(query, query, query, query);
       }
       if (semester) {
-        const [year, term] = semester.split('-');
-        const start = `${year}-${term === 'spring' ? '03' : '09'}-01`;
-        const end = term === 'spring' ? `${year}-09-01` : `${Number(year) + 1}-03-01`;
+        const { from: start, to: end } = semesterRange(semester);
         clauses.push('r.created_at>=? AND r.created_at<?');
         values.push(
           new Date(`${start}T00:00:00+08:00`).toISOString(),

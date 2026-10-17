@@ -548,11 +548,11 @@ test('成果库按北京时间的春秋学期边界筛选', async (t) => {
     submissionId: submission.data.submissionId,
   });
   for (const [date, semester, expected] of [
-    ['2026-02-28T15:59:59.999Z', '2026-spring', false],
-    ['2026-02-28T16:00:00.000Z', '2026-spring', true],
-    ['2026-08-31T15:59:59.999Z', '2026-spring', true],
-    ['2026-08-31T16:00:00.000Z', '2026-spring', false],
-    ['2026-08-31T16:00:00.000Z', '2026-autumn', true],
+    ['2026-01-31T15:59:59.999Z', '2026-spring', false],
+    ['2026-01-31T16:00:00.000Z', '2026-spring', true],
+    ['2026-07-31T15:59:59.999Z', '2026-spring', true],
+    ['2026-07-31T16:00:00.000Z', '2026-spring', false],
+    ['2026-07-31T16:00:00.000Z', '2026-autumn', true],
   ]) {
     f.app.db
       .prepare('UPDATE reviews SET created_at=? WHERE submission_id=?')

@@ -1,5 +1,7 @@
 import { fail } from '../validation.mjs';
 import { xlsxWorkbook } from '../xlsx.mjs';
+import { semesterRange } from '../../web/semester.js';
+import { mySemesterReport, semesterReportText } from '../assistant-semester.mjs';
 const labelsForExport = (value, cancelledByTask = false, cancelledByManager = false) =>
   cancelledByTask
     ? '任务撤回'
@@ -43,16 +45,21 @@ function exportFilename(from, to) {
 
 export function createReportRoutes({ all, requireMinister }) {
   return async function reports({ path, method, requestUrl, user }) {
+    if (path === '/api/reports/my-semester' && method === 'GET') {
+      const semester = requestUrl.searchParams.get('semester') || undefined;
+      if (semester && !/^20\d{2}-(spring|autumn)$/.test(semester)) fail(400, '学期格式无效');
+      const report = mySemesterReport({ all }, user, { semester });
+      return {
+        __binary: Buffer.from(semesterReportText(report)),
+        mime: 'text/plain; charset=utf-8',
+        filename: `my-work-${report.semester}.txt`,
+      };
+    }
     if (path === '/api/reports/semester' && method === 'GET') {
       requireMinister(user);
       const semester = requestUrl.searchParams.get('semester') || '';
       if (!/^20\d{2}-(spring|autumn)$/.test(semester)) fail(400, '学期格式无效');
-      const [yearText, term] = semester.split('-');
-      const year = Number(yearText);
-      const from = `${year}-${term === 'spring' ? '03' : '09'}-01`;
-      const to = term === 'spring' ? `${year}-09-01` : `${year + 1}-03-01`;
-      const startAt = new Date(`${from}T00:00:00+08:00`).toISOString();
-      const endAt = new Date(`${to}T00:00:00+08:00`).toISOString();
+      const { from, to, start: startAt, end: endAt } = semesterRange(semester);
       const tasks = all(
         `SELECT t.id,t.title,t.deadline,t.status,t.original_creator_name,
          COALESCE(NULLIF(u.nickname,''),u.name) AS ownerName,

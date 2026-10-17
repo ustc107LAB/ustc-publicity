@@ -4,6 +4,7 @@ export const assistantState = {
   messages: [],
   settings: null,
   pending: false,
+  semesterStarting: false,
   lastError: '',
   lastFailedQuestion: '',
   selectedAssistantFiles: [],

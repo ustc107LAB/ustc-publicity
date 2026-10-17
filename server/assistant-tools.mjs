@@ -1,10 +1,20 @@
 import { canManageTask, isMinister, isTaskManager } from './permissions.mjs';
 import { memberSubmissionHistory, myTaskHistory } from './assistant-history.mjs';
 import { taskState } from './tasks/domain.mjs';
+import { mySemesterReport, semesterModelContext } from './assistant-semester.mjs';
 
 const TOOL_TASK_ID = /^[a-f0-9-]{36}$/i;
 
 export const ASSISTANT_TOOL_DEFINITIONS = Object.freeze([
+  {
+    type: 'function',
+    function: {
+      name: 'query_my_semester',
+      description:
+        '查询当前账号本学期的全部贡献统计和事项；学期按北京时间2月至7月、8月至次年1月划分。',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
   {
     type: 'function',
     function: {
@@ -102,6 +112,11 @@ export function isWorkflowInstruction(question) {
 }
 
 export function detectAssistantIntents(question, context = {}) {
+  if (
+    /(?:本|这)(?:个)?学期/.test(question) &&
+    /总结|盘点|回顾|(?:我|本人|自己).{0,8}(?:做|参与|工作|任务|工时|成果)/.test(question)
+  )
+    return ['my_semester'];
   const intents = [];
   for (const [intent, pattern] of Object.entries(intentPatterns)) {
     // Instructions about submitting/reviewing are knowledge questions, not history lookups.
@@ -302,6 +317,19 @@ export function collectAssistantContext(database, user, question, pageContext = 
   const data = {};
   const sources = [];
   const actions = [];
+  if (intents.includes('my_semester')) {
+    const result = executeAssistantToolCall(
+      database,
+      user,
+      'query_my_semester',
+      {},
+      pageContext,
+      question,
+    );
+    data[result.key] = result.data;
+    sources.push(result.source);
+    actions.push(result.action);
+  }
 
   if (intents.includes('my_work')) {
     data.myWork = myWork(database, user);
@@ -392,6 +420,21 @@ export function executeAssistantToolCall(
 ) {
   const generatedAt = new Date().toISOString();
   switch (name) {
+    case 'query_my_semester': {
+      const report = mySemesterReport(database, user);
+      return {
+        key: 'mySemester',
+        intent: 'my_semester',
+        data: semesterModelContext(report),
+        source: source(
+          'LIVE-MY-SEMESTER',
+          `${report.label}完整工作记录（下载）`,
+          '/api/reports/my-semester?semester=' + report.semester,
+          generatedAt,
+        ),
+        action: action('OPEN-MY-SEMESTER', '查看我的历史参与', '#mine/history'),
+      };
+    }
     case 'query_my_work':
       return {
         key: 'myWork',

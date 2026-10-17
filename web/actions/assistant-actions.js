@@ -35,7 +35,11 @@ function refreshSelectedFiles() {
 }
 
 export function addAssistantFiles(files) {
-  if (assistantState.pending || assistantState.settings?.source === 'none')
+  if (
+    assistantState.pending ||
+    assistantState.semesterStarting ||
+    assistantState.settings?.source === 'none'
+  )
     throw Error('当前无法添加小宣附件');
   const incoming = [...(files || [])];
   if (!incoming.length) return;
@@ -162,6 +166,7 @@ export function resetAssistant() {
   assistantState.messages = [];
   assistantState.settings = null;
   assistantState.pending = false;
+  assistantState.semesterStarting = false;
   assistantState.lastError = '';
   assistantState.lastFailedQuestion = '';
   assistantState.selectedAssistantFiles = [];
@@ -183,6 +188,68 @@ export async function handleAssistantAction(action, button) {
   const epoch = assistantState.assistantEpoch;
   const userId = S.me?.id;
   const isCurrent = () => epoch === assistantState.assistantEpoch && userId === S.me?.id;
+  if (
+    assistantState.semesterStarting &&
+    [
+      'assistant-mode',
+      'assistant-new-conversation',
+      'assistant-select-conversation',
+      'assistant-delete-conversation',
+      'assistant-retry',
+      'assistant-follow-up',
+    ].includes(action)
+  )
+    return true;
+  if (action === 'assistant-semester-summary') {
+    if (assistantState.pending || assistantState.semesterStarting) return true;
+    if (
+      assistantState.settings?.source === 'none' ||
+      assistantState.settings?.preferences?.shareLiveData === false
+    ) {
+      assistantState.lastError = '请先完成模型设置，并允许读取当前账号的实时任务数据';
+      renderAssistantWorkspace();
+      return true;
+    }
+    if (assistantState.selectedAssistantFiles.length) {
+      assistantState.lastError = '请先发送或移除已选附件，再生成学期总结；当前填写会保留';
+      renderAssistantWorkspace();
+      return true;
+    }
+    const previousId = assistantState.activeConversation?.id;
+    preserveAssistantQuestion($('#assistant-question')?.value || '');
+    assistantState.semesterStarting = true;
+    renderAssistantWorkspace();
+    try {
+      const result = await api('/api/assistant/conversations', 'POST', {
+        title: '本学期工作总结',
+        mode: 'chat',
+      });
+      if (
+        !isCurrent() ||
+        assistantState.activeConversation?.id !== previousId ||
+        location.hash !== '#assistant'
+      )
+        return true;
+      assistantState.activeConversation = result.conversation;
+      assistantState.conversations = [
+        { ...result.conversation, messageCount: 0 },
+        ...assistantState.conversations,
+      ];
+      assistantState.messages = [];
+      assistantState.renderedConversationId = null;
+      assistantState.entryContext = { view: 'assistant' };
+      assistantState.semesterStarting = false;
+      await submitQuestion({
+        question: '请总结我本学期在协作台内的全部工作，包括参与事项、主要成果、累计工时和待办。',
+      });
+    } finally {
+      if (isCurrent()) {
+        assistantState.semesterStarting = false;
+        renderAssistantWorkspace();
+      }
+    }
+    return true;
+  }
   if (action === 'assistant-mode') {
     if (
       assistantState.pending ||
@@ -476,7 +543,7 @@ async function submitQuestion(data) {
         ? '请将这些文件作为任务或成果附件；如果缺少目标或必要信息，请先询问我。'
         : '请概述我上传的附件。'
       : '');
-  if (assistantState.pending) return;
+  if (assistantState.pending || assistantState.semesterStarting) return;
   if (assistantState.settings?.source === 'none') {
     preserveAssistantQuestion(question);
     assistantState.lastError = '请先完成模型设置，再发送问题';

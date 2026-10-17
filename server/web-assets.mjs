@@ -12,6 +12,7 @@ export const assets = Object.freeze({
   '/xiaoxuan-avatar.svg': 'xiaoxuan-avatar.svg',
   '/app.js': 'app.js',
   '/state.js': 'state.js',
+  '/semester.js': 'semester.js',
   '/assistant-state.js': 'assistant-state.js',
   '/views/assistant-workspace.js': 'views/assistant-workspace.js',
   '/task-model.js': 'task-model.js',

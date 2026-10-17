@@ -215,6 +215,42 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.assistant-semester-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 28px;
+  background: #eef6fa;
+  border-bottom: 1px solid #dfe6ef;
+}
+.assistant-semester-entry > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.assistant-semester-entry strong {
+  font-size: 13px;
+  color: #285573;
+}
+.assistant-semester-entry span {
+  font-size: 11px;
+  color: #61798e;
+  overflow-wrap: anywhere;
+}
+.assistant-semester-entry button {
+  flex-shrink: 0;
+  font-size: 12px;
+}
+@media (max-width: 480px) {
+  .assistant-semester-entry {
+    padding: 10px 12px;
+    align-items: flex-start;
+  }
+  .assistant-semester-entry button {
+    padding: 10px 9px;
+  }
+}
 .assistant-chat-header-actions {
   display: flex;
   align-items: center;

@@ -12,6 +12,7 @@ import { createCanvas } from '@napi-rs/canvas';
 import { unzipSync } from 'fflate';
 import { verifyBrowserWriteBoundaries } from './browser-write-boundaries.mjs';
 import { prepareReturningUser, verifyBrowserOnboarding } from './browser-onboarding.mjs';
+import { verifyBrowserSemesterSummary } from './browser-semester-summary.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
@@ -1101,12 +1102,15 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.deepEqual(errors, []);
     await verifyBrowserWriteBoundaries({ app, browser, base, dir });
     await verifyBrowserOnboarding({ app, browser, base, dir });
+    await verifyBrowserSemesterSummary({ browser, base, dir });
     console.log(
       JSON.stringify(
         {
           ok: true,
           dir,
           checks: [
+            'assistant-one-click-semester-summary-and-record-download',
+            'assistant-semester-summary-preserves-draft-files-and-data-preferences',
             'onboarding-real-target-clicks-and-safe-practice',
             'onboarding-live-search-more-menu-and-empty-state',
             'onboarding-first-login-role-aware-completion-reload',

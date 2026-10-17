@@ -233,6 +233,14 @@ try {
     2,
   );
   assert.match(await page.locator('.assistant-message-assistant').last().textContent(), /复核提醒/);
+  const beforeSemester = providerRequests;
+  await page.locator('[data-action="assistant-semester-summary"]').click();
+  await page
+    .locator('.assistant-message-assistant .assistant-source[href^="/api/reports/my-semester?"]')
+    .waitFor();
+  await page.locator('[data-action="assistant-semester-summary"]:not(:disabled)').waitFor();
+  assert.equal(providerRequests - beforeSemester, 1);
+  assert.equal(serverRequests, 0);
   await page.locator('[data-action="assistant-settings"]').first().click();
   await page.locator('[data-action="assistant-remove-settings"]').click();
   await page.locator('#dialog [type="submit"]').click();
@@ -246,6 +254,7 @@ try {
         providerRequests,
         serverRequests,
         checks: [
+          'browser-one-click-personal-semester-summary',
           'browser-origin-provider-call',
           'key-only-in-explicit-settings-save',
           'encrypted-account-key-storage',
