@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createBrowserRelay } from '../server/assistant-browser-relay.mjs';
 import { createApp } from '../server/app.mjs';
-import { hydrateBrowserImages } from '../web/browser-model.js';
+import { hydrateBrowserImages, relayBrowserModel } from '../web/browser-model.js';
 
 test("browser fills only this request's image references before calling the model", async () => {
   const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
@@ -145,6 +145,144 @@ test('browser relay gives a specific message when the selected image is unavaila
   });
   relay.receive('a', event.requestId, { sequence: 0, failed: true, reason: 'image' });
   await assert.rejects(response, /重新添加附件/);
+});
+
+test('browser relay acknowledges a repeated delivery without duplicating the fragment', async () => {
+  const relay = createBrowserRelay();
+  let event;
+  const result = relay.request({
+    userId: 'a',
+    payload: {},
+    signal: new AbortController().signal,
+    emit: (value) => {
+      event = value;
+    },
+  });
+  relay.receive('a', event.requestId, {
+    sequence: 0,
+    status: 200,
+    contentType: 'text/event-stream',
+  });
+  const response = await result;
+  const reader = response.body.getReader();
+  const first = { sequence: 1, chunk: 'first' };
+  relay.receive('a', event.requestId, first);
+  assert.deepEqual(relay.receive('a', event.requestId, first), { ok: true });
+  assert.throws(() => relay.receive('a', event.requestId, { sequence: 1, chunk: 'changed' }), {
+    status: 409,
+  });
+  relay.receive('a', event.requestId, { sequence: 2, chunk: 'second', done: true });
+  const decoder = new TextDecoder();
+  assert.equal(decoder.decode((await reader.read()).value), 'first');
+  assert.equal(decoder.decode((await reader.read()).value), 'second');
+  assert.equal((await reader.read()).done, true);
+});
+
+test('browser model relay retries a transient platform failure with the same sequence', async () => {
+  const calls = [];
+  let failedOnce = false;
+  const sse = 'data: {"choices":[{"delta":{"content":"你好"}}]}\n\ndata: [DONE]\n\n';
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    const target = String(url);
+    if (target.startsWith('https://campus-model.example.test/'))
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    if (target.startsWith('/api/assistant/browser-response/')) {
+      const body = JSON.parse(options.body);
+      calls.push(body);
+      if (!failedOnce && body.sequence === 1) {
+        failedOnce = true;
+        return Response.json({ error: '平台模型响应邮箱暂不可用' }, { status: 503 });
+      }
+      return Response.json({ ok: true });
+    }
+    throw Error('unexpected fetch ' + target);
+  };
+  try {
+    await relayBrowserModel(
+      { requestId: '11111111-1111-4111-8111-111111111111', payload: { messages: [] } },
+      { baseUrl: 'https://campus-model.example.test/v1', apiKey: 'k', model: 'm' },
+      new AbortController().signal,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(
+    calls.map((call) => call.sequence),
+    [0, 1, 1, 2],
+  );
+  assert.deepEqual(calls[1], calls[2]);
+  assert.equal(calls[1].chunk, sse);
+  assert.equal(calls[2].chunk, sse);
+  assert.equal(calls.at(-1).done, true);
+});
+
+test('browser relay accepts many small queued fragments without misclassifying backpressure as oversized', async () => {
+  const relay = createBrowserRelay();
+  let event;
+  const controller = new AbortController();
+  const result = relay.request({
+    userId: 'a',
+    payload: {},
+    signal: controller.signal,
+    emit: (value) => {
+      event = value;
+    },
+  });
+  relay.receive('a', event.requestId, {
+    sequence: 0,
+    status: 200,
+    contentType: 'text/event-stream',
+  });
+  const response = await result;
+  const expected = [];
+  for (let index = 0; index < 300; index++) {
+    const chunk = '片段' + index;
+    expected.push(chunk);
+    assert.deepEqual(relay.receive('a', event.requestId, { sequence: index + 1, chunk }), {
+      ok: true,
+    });
+  }
+  assert.deepEqual(
+    relay.receive('a', event.requestId, { sequence: 301, chunk: 'end', done: true }),
+    {
+      ok: true,
+    },
+  );
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value, { stream: true });
+  }
+  assert.equal(text, expected.join('') + 'end');
+});
+
+test('browser relay still rejects responses above the 2 MiB fragment cap', async () => {
+  const relay = createBrowserRelay();
+  let event;
+  const result = relay.request({
+    userId: 'a',
+    payload: {},
+    signal: new AbortController().signal,
+    emit: (value) => {
+      event = value;
+    },
+  });
+  relay.receive('a', event.requestId, { sequence: 0, status: 200, contentType: 'text/plain' });
+  const response = await result;
+  const reader = response.body.getReader();
+  const chunk = 'a'.repeat(16384);
+  for (let index = 0; index < 128; index++)
+    assert.deepEqual(relay.receive('a', event.requestId, { sequence: index + 1, chunk }), {
+      ok: true,
+    });
+  assert.throws(() => relay.receive('a', event.requestId, { sequence: 129, chunk }), {
+    status: 413,
+  });
+  await assert.rejects(reader.read(), (error) => error.status === 413);
 });
 
 test('browser chat works without any server model credentials or outbound provider fetch', async (t) => {

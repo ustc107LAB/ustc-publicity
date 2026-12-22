@@ -1,4 +1,5 @@
 // Reverse-proxy address resolution.
+import { verifiedClientAddress } from '../functions/client-address.mjs';
 //
 // X-Forwarded-For was previously believed verbatim whenever TRUST_PROXY=true, which
 // let anyone mint a fresh "ip:" throttle bucket per request simply by changing the
@@ -67,6 +68,7 @@ export function createClientAddressResolver({
     Boolean(address) && allowed.some((rule) => matchesRule(rule, address));
 
   function resolve(req) {
+    if (req[verifiedClientAddress]) return req[verifiedClientAddress];
     const peer = normalize(req.socket?.remoteAddress);
     if (!trustProxy || !isTrusted(peer)) return peer || '';
     const chain = String(req.headers['x-forwarded-for'] || '')

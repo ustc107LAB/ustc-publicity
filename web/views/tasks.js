@@ -10,9 +10,11 @@ import {
 import { mineTabs } from './month.js';
 
 function deadlineHint(task) {
+  if (task.taskStatus === 'withdrawn' || task.status === '已撤回') return '已撤回';
   if (task.complete) return '已结项';
   if (task.overdue) return '已逾期';
   const hours = Math.ceil((Date.parse(task.deadline) - Date.now()) / 3600000);
+  if (!Number.isFinite(hours) || hours <= 0) return '已逾期';
   return hours <= 24 ? `剩余 ${Math.max(1, hours)} 小时` : `${fmt(task.deadline)} 截止`;
 }
 function personalSummary(task, claims, history) {
@@ -47,7 +49,7 @@ function taskCard(t) {
       : available
         ? '查看并认领'
         : '查看任务详情';
-  return `<article class="card task-card${available ? ' task-card-available' : ''}"><div class="task-card-top">${badge(lifecycle(t))}<span class="card-deadline ${t.overdue ? 'late-text' : ''}">${history ? '参与记录已归档' : deadlineHint(t)}</span></div><div class="task-card-copy"><h3>${esc(t.title)}</h3><p class="card-description">${esc(t.description)}</p></div>${available ? `<div class="availability-callout"><span>可立即认领</span><strong>还剩 ${t.capacity - t.filled} 个名额</strong></div>` : !history && !t.complete ? `<p class="small">${t.overdue ? '已截止认领' : '岗位已满'}</p>` : ''}<div class="tags task-tags">${t.slots.map((slot) => `<span class="tag">${esc(slot.name)} <b>${slot.filled}/${slot.capacity}</b></span>`).join('')}${t.reviewPending ? `<span class="badge review">${t.reviewPending} 份待审核</span>` : ''}</div>${mine ? personalSummary(t, eligible, history) : ''}<footer class="task-bottom"><span class="small">${history ? `参与记录 ${eligible.length} 条` : `已认领 ${t.filled} / ${t.capacity} 人次`}</span><button class="${mine || available ? 'primary' : ''}" data-action="task" data-id="${t.id}" ${mine && next?.id && next.status !== 'withdrawn' ? `data-claim="${next.id}"` : ''}>${action}</button></footer></article>`;
+  return `<article class="card task-card${available ? ' task-card-available' : ''}"><div class="task-card-top">${badge(lifecycle(t))}<span class="card-deadline ${t.overdue ? 'late-text' : ''}">${history ? '参与记录已归档' : deadlineHint(t)}</span></div><div class="task-card-copy"><h3>${esc(t.title)}</h3><p class="card-description">${esc(t.description)}</p></div>${available ? `<div class="availability-callout"><span>可立即认领</span><strong>还剩 ${t.capacity - t.filled} 个名额</strong></div>` : !history && !t.complete ? `<p class="small">${t.taskStatus === 'withdrawn' || t.status === '已撤回' ? '任务已撤回' : t.overdue ? '已截止认领' : '岗位已满'}</p>` : ''}<div class="tags task-tags">${t.slots.map((slot) => `<span class="tag">${esc(slot.name)} <b>${slot.filled}/${slot.capacity}</b></span>`).join('')}${t.reviewPending ? `<span class="badge review">${t.reviewPending} 份待审核</span>` : ''}</div>${mine ? personalSummary(t, eligible, history) : ''}<footer class="task-bottom"><span class="small">${history ? `参与记录 ${eligible.length} 条` : `已认领 ${t.filled} / ${t.capacity} 人次`}</span><button class="${mine || available ? 'primary' : ''}" data-action="task" data-id="${t.id}" ${mine && next?.id && next.status !== 'withdrawn' ? `data-claim="${next.id}"` : ''}>${action}</button></footer></article>`;
 }
 export function renderCards() {
   const key = JSON.stringify([S.view, S.filter, S.query.trim().toLowerCase()]);

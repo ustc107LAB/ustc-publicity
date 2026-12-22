@@ -1528,3 +1528,48 @@ test('部长运行状态可见不限长度共享占用，普通成员无权读�
     unlimitedStartedAt: null,
   });
 });
+
+test('小宣对话与 Work 计划都拒绝在请求体中携带 API Key', async (t) => {
+  let calls = 0;
+  const f = await fixture({
+    llmApiKey: 'test-key',
+    llmFetch: async () => {
+      calls++;
+      return contentResponse('正常回答');
+    },
+  });
+  t.after(async () => {
+    f.app.close();
+    await new Promise((resolve) => f.app.server.close(resolve));
+    f.app.db.close();
+  });
+  const chatKey = await f.call(
+    '/api/assistant/chat',
+    { question: '你好', apiKey: 'should-not-be-accepted' },
+    f.cookie,
+  );
+  assert.equal(chatKey.status, 400);
+  assert.match(chatKey.body.error, /API Key/);
+  const browserKey = await f.call(
+    '/api/assistant/chat',
+    { question: '你好', transport: 'browser', stream: true, apiKey: 'should-not-be-accepted' },
+    f.cookie,
+  );
+  assert.equal(browserKey.status, 400);
+  const work = await f.call('/api/assistant/conversations', { mode: 'work' }, f.cookie);
+  const planKey = await f.call(
+    '/api/assistant/work/plan',
+    {
+      question: '请发布任务',
+      conversationId: work.body.conversation.id,
+      apiKey: 'should-not-be-accepted',
+    },
+    f.cookie,
+  );
+  assert.equal(planKey.status, 400);
+  assert.match(planKey.body.error, /API Key/);
+  assert.equal(calls, 0);
+  const normal = await f.call('/api/assistant/chat', { question: '正常提问' }, f.cookie);
+  assert.equal(normal.status, 200);
+  assert.equal(calls, 1);
+});

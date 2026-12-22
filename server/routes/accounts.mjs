@@ -44,6 +44,7 @@ export function createAccountRoutes({
   secureCookies,
   trustProxy = false,
   trustedProxyAddresses = [],
+  throttleByIp = true,
   uploadDir,
 }) {
   const clientAddress = createClientAddressResolver({
@@ -178,11 +179,14 @@ export function createAccountRoutes({
   // brute force, the address bucket stops spraying. Behind a reverse proxy the
   // address is taken from X-Forwarded-For only when the TCP peer is a configured
   // proxy — see server/client-address.mjs — so a caller cannot mint a new bucket by
-  // inventing a header value.
+  // inventing a header value. Native Sites passes throttleByIp=false because all
+  // visitors share the platform gateway peer address; native account buckets live
+  // in isolate memory so failed logins never dirty and commit a workspace snapshot.
   function throttle(req, account) {
     if (account !== undefined && account !== null && account !== '')
       hitLimit('account:' + String(account).toLowerCase().slice(0, 64));
-    hitLimit('ip:' + clientAddress.resolve(req));
+    const address = clientAddress.resolve(req);
+    if (throttleByIp && address) hitLimit('ip:' + address);
   }
 
   async function login(b, res) {

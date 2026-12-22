@@ -10,7 +10,7 @@ export function createAssistantGuardrails({
   dailyTokenLimit,
 }) {
   const limits = new Map();
-  const inflight = new Map();
+  const inflight = new Map(); // userId -> [{ conversationId }]
   let sharedReservedTokens = 0;
   let unlimitedSharedInFlight = false;
   let unlimitedStartedAt = null;
@@ -24,21 +24,31 @@ export function createAssistantGuardrails({
     limits.set(userId, bucket);
   }
 
-  function acquireInflight(userId) {
-    const count = inflight.get(userId) || 0;
-    if (count >= MAX_INFLIGHT_PER_USER)
+  function acquireInflight(userId, conversationId = '') {
+    const entries = inflight.get(userId) || [];
+    if (
+      entries.filter((entry) => entry.conversationId === conversationId).length >=
+      MAX_INFLIGHT_PER_USER
+    )
       fail(429, '小宣还在回答你的上一个问题，请等回答结束后再提问');
-    inflight.set(userId, count + 1);
+    inflight.set(userId, [...entries, { conversationId }]);
   }
 
-  function releaseInflight(userId) {
-    const count = (inflight.get(userId) || 1) - 1;
-    if (count <= 0) inflight.delete(userId);
-    else inflight.set(userId, count);
+  function releaseInflight(userId, conversationId = null) {
+    const entries = inflight.get(userId) || [];
+    const index = conversationId
+      ? entries.findIndex((entry) => entry.conversationId === conversationId)
+      : entries.length - 1;
+    if (index >= 0) entries.splice(index, 1);
+    if (entries.length) inflight.set(userId, entries);
+    else inflight.delete(userId);
   }
 
-  function hasInflight(userId) {
-    return (inflight.get(userId) || 0) > 0;
+  function hasInflight(userId, conversationId = null) {
+    const entries = inflight.get(userId) || [];
+    return conversationId
+      ? entries.some((entry) => entry.conversationId === conversationId)
+      : entries.length > 0;
   }
 
   function reserveSharedBudget(messages, completionLimit, mayUseTools) {

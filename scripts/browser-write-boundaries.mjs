@@ -5,7 +5,7 @@ import { transaction } from '../server/store.mjs';
 import { prepareReturningUser } from './browser-onboarding.mjs';
 
 // Real HTTP responses are held at the browser boundary to reproduce late pages.
-export async function verifyBrowserWriteBoundaries({ app, browser, base, dir }) {
+export async function verifyBrowserWriteBoundaries({ app, browser, base, apiBase = base, dir }) {
   const stamp = new Date().toISOString(),
     deadline = new Date(Date.now() + 86400000).toISOString();
   const historyTaskId = randomUUID();
@@ -62,6 +62,8 @@ export async function verifyBrowserWriteBoundaries({ app, browser, base, dir }) 
   const gate = Promise.withResolvers(),
     captured = Promise.withResolvers(),
     fulfilled = Promise.withResolvers();
+  const openingReadGate = Promise.withResolvers(),
+    openingReadCaptured = Promise.withResolvers();
   try {
     await page.goto(base);
     await page.locator('[data-account="member-a"]').click();
@@ -134,12 +136,13 @@ export async function verifyBrowserWriteBoundaries({ app, browser, base, dir }) 
     await page.waitForFunction(
       () => document.querySelector('form[data-form="create"]')?._remoteLoaded,
     );
-    const url = base + '/api/drafts?key=create:new';
+    const url = apiBase + '/api/drafts?key=create:new';
     const original = await (await page.request.get(url)).json();
     const remoteContent = { fields: { title: ['另一设备的版本'] }, slots: [], files: [] };
     assert.equal(
       (
         await page.request.put(url, {
+          headers: { origin: base },
           data: { content: remoteContent, expectedRevision: original.revision },
         })
       ).status(),
@@ -164,6 +167,7 @@ export async function verifyBrowserWriteBoundaries({ app, browser, base, dir }) 
     assert.equal(
       (
         await page.request.put(url, {
+          headers: { origin: base },
           data: {
             content: { fields: { title: ['选择账号版本'] }, slots: [], files: [] },
             expectedRevision: savedLocal.revision,
@@ -176,6 +180,61 @@ export async function verifyBrowserWriteBoundaries({ app, browser, base, dir }) 
     await page.locator('[data-draft-choice="remote"]').waitFor();
     await page.locator('[data-draft-choice="remote"]').click();
     assert.equal(await page.locator('#dialog [name="title"]').inputValue(), '选择账号版本');
+    // Completing a real task form must clear the account draft as well as local storage.
+    await page.locator('#dialog [name="description"]').fill('验证提交后的账号草稿清理');
+    await page
+      .locator('#dialog [name="deadline"]')
+      .fill(new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 16));
+    await page.locator('#dialog [name="slotName"]').fill('文案');
+    await page.locator('#dialog [type="submit"]').click();
+    await page.waitForFunction(() => location.hash.startsWith('#task/'));
+    await page.waitForFunction(async (draftUrl) => {
+      const response = await fetch(draftUrl);
+      return response.ok && (await response.json()).content === null;
+    }, url);
+    // Hold the form's opening GET until its first real autosave has completed.
+    // That older response must not reset the revision used by the next autosave.
+    let openingReadHeld = false;
+    await page.route('**/api/drafts?**', async (route) => {
+      const request = route.request();
+      if (request.method() !== 'GET' || openingReadHeld) return route.continue();
+      openingReadHeld = true;
+      const response = await route.fetch();
+      openingReadCaptured.resolve(await response.json());
+      await openingReadGate.promise;
+      await route.fulfill({ response });
+    });
+    await page.evaluate(() => (location.hash = '#all'));
+    await page.locator('[data-action="create"]').click();
+    assert.equal((await openingReadCaptured.promise).revision, 0);
+    const firstSaved = page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/drafts') &&
+        response.request().method() === 'PUT' &&
+        response.request().postDataJSON()?.content?.fields?.title?.[0] === '晚到读取第一版',
+    );
+    await page.locator('#dialog [name="title"]').fill('晚到读取第一版');
+    const firstSave = await firstSaved;
+    assert.equal(firstSave.status(), 200);
+    const firstRevision = (await firstSave.json()).revision;
+    openingReadGate.resolve();
+    await page.waitForFunction(() => document.querySelector('#dialog form')?._remoteLoaded);
+    const secondSaved = page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/drafts') &&
+        response.request().method() === 'PUT' &&
+        response.request().postDataJSON()?.content?.fields?.title?.[0] === '晚到读取第二版',
+    );
+    await page.locator('#dialog [name="title"]').fill('晚到读取第二版');
+    const secondSave = await secondSaved;
+    assert.equal(secondSave.status(), 200);
+    assert.equal((await secondSave.json()).revision, firstRevision + 1);
+    assert.equal(
+      (await (await page.request.get(url)).json()).content.fields.title[0],
+      '晚到读取第二版',
+    );
+    assert.equal(await page.locator('[data-draft-choice]').count(), 0);
+    await page.unroute('**/api/drafts?**');
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error(
@@ -194,6 +253,7 @@ export async function verifyBrowserWriteBoundaries({ app, browser, base, dir }) 
     throw error;
   } finally {
     gate.resolve();
+    openingReadGate.resolve();
     await page.close();
   }
 }

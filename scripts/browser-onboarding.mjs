@@ -129,8 +129,10 @@ export async function verifyBrowserOnboarding({ app, browser, base, dir }) {
     );
     await page.keyboard.press('Escape');
     await restored(page, '#all');
-    assert.ok(
-      await page.locator('.onboarding-entry').evaluate((el) => el === document.activeElement),
+    // Restoring the route and returning keyboard focus are separate async steps.
+    // The native platform fixture can finish its render before restore()'s frame.
+    await page.waitForFunction(
+      () => document.querySelector('.onboarding-entry') === document.activeElement,
     );
     await page.locator('#search').fill('保留原来的筛选');
     await page.locator('#cards .empty').waitFor();

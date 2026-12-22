@@ -1,4 +1,4 @@
-import { now, transaction } from './store.mjs';
+import { transaction } from './store.mjs';
 import { notify } from './notifications.mjs';
 
 // GET /api/tasks asks for a compensating scan so reminders do not depend on the
@@ -7,6 +7,9 @@ import { notify } from './notifications.mjs';
 // fraction of the cost, and the 15 minute timer still owns the normal case.
 const DEFAULT_REQUEST_SCAN_INTERVAL_MS = 60 * 1000;
 const MAX_TRACKED_SCOPES = 512;
+// Quiet hours only defer reminders. Once they end, a bounded lookback catches
+// deadlines that passed while reminders were paused without waking ancient tasks.
+const OVERDUE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 
 function isQuiet(preference, beijingTime) {
   const start = preference.quiet_start;
@@ -44,6 +47,7 @@ export function createDeadlineReminderService({
   run,
   intervalMs = 15 * 60 * 1000,
   requestScanIntervalMs = DEFAULT_REQUEST_SCAN_INTERVAL_MS,
+  startupScan = true,
 }) {
   const lastScanAt = new Map();
 
@@ -72,8 +76,10 @@ export function createDeadlineReminderService({
   // Pure in-memory candidate selection: read the rows, decide what is due, and
   // defer the digest body (and every write) until the dedupe check has run.
   function collect(userId) {
-    const beijingNow = new Date(Date.now() + 8 * 3600000).toISOString();
+    const nowMs = Date.now();
+    const beijingNow = new Date(nowMs + 8 * 3600000).toISOString();
     const beijingTime = beijingNow.slice(11, 16);
+    const overdueSince = new Date(nowMs - OVERDUE_LOOKBACK_MS).toISOString();
     const tasks = all(
       `SELECT DISTINCT c.user_id,t.id,t.title,t.deadline,COALESCE(p.deadline_mode,'all') AS reminder_mode,
        COALESCE(p.quiet_start,'') AS quiet_start,COALESCE(p.quiet_end,'') AS quiet_end
@@ -85,7 +91,7 @@ export function createDeadlineReminderService({
         AND COALESCE(p.deadline_mode,'all')!='off'`,
       userId,
       userId,
-      now(),
+      overdueSince,
     );
     const stages = all(
       `SELECT c.user_id,t.id,t.title,s.id AS slot_id,s.name AS slot_name,s.stage_deadline AS deadline,COALESCE(p.deadline_mode,'all') AS reminder_mode,
@@ -98,7 +104,7 @@ export function createDeadlineReminderService({
         AND u.status='approved' AND COALESCE(p.deadline_mode,'all')!='off'`,
       userId,
       userId,
-      now(),
+      overdueSince,
     );
     const digestUsers = all(
       `SELECT u.id,p.quiet_start,p.quiet_end FROM users u JOIN notification_preferences p ON p.user_id=u.id
@@ -112,8 +118,11 @@ export function createDeadlineReminderService({
       if (isQuiet(task, beijingTime)) continue;
       const threshold = thresholdFor(task.deadline, task.reminder_mode);
       if (!threshold) continue;
-      const remainingHours = (Date.parse(task.deadline) - Date.now()) / 3600000;
-      const content = `《${task.title}》将在约 ${Math.max(1, Math.ceil(remainingHours))} 小时后截止，请及时提交成果。`;
+      const remainingHours = (Date.parse(task.deadline) - nowMs) / 3600000;
+      const content =
+        remainingHours > 0
+          ? `《${task.title}》将在约 ${Math.max(1, Math.ceil(remainingHours))} 小时后截止，请及时提交成果。`
+          : `《${task.title}》已截止，请尽快提交成果。`;
       candidates.push({
         counted: true,
         userId: task.user_id,
@@ -132,8 +141,11 @@ export function createDeadlineReminderService({
       if (isQuiet(stage, beijingTime)) continue;
       const threshold = thresholdFor(stage.deadline, stage.reminder_mode);
       if (!threshold) continue;
-      const remainingHours = (Date.parse(stage.deadline) - Date.now()) / 3600000;
-      const content = `《${stage.title}》的「${stage.slot_name}」阶段目标将在约 ${Math.max(1, Math.ceil(remainingHours))} 小时后到期。`;
+      const remainingHours = (Date.parse(stage.deadline) - nowMs) / 3600000;
+      const content =
+        remainingHours > 0
+          ? `《${stage.title}》的「${stage.slot_name}」阶段目标将在约 ${Math.max(1, Math.ceil(remainingHours))} 小时后到期。`
+          : `《${stage.title}》的「${stage.slot_name}」阶段目标已到期，请尽快提交成果。`;
       candidates.push({
         counted: true,
         userId: stage.user_id,
@@ -215,7 +227,10 @@ export function createDeadlineReminderService({
     return enqueue(userId);
   }
 
-  enqueue();
+  // The native runtime composes a fresh app for every request, and read-only
+  // requests discard these writes. Callers skip the startup scan there and keep
+  // the per-user compensating scan on the task list instead.
+  if (startupScan) enqueue();
   const timer = setInterval(
     () => {
       try {

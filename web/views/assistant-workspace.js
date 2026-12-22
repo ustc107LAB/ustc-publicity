@@ -1,4 +1,5 @@
 import { S } from '../state.js';
+import { apiUrl } from '../api-url.js';
 import { avatar, esc, fmt, isTaskManager } from '../ui.js';
 import { assistantState, questionDrafts, operationMode } from '../assistant-state.js';
 import { currentSemester } from '../semester.js';
@@ -21,8 +22,9 @@ function safeSourceHref(value) {
   const hash = safeHash(value);
   if (hash) return hash;
   const path = String(value || '');
-  if (/^\/api\/reports\/my-semester\?semester=20\d{2}-(spring|autumn)$/.test(path)) return path;
-  return /^\/api\/attachments\/[a-f0-9-]{36}\?preview=1$/i.test(path) ? path : '';
+  if (/^\/api\/reports\/my-semester\?semester=20\d{2}-(spring|autumn)$/.test(path))
+    return apiUrl(path);
+  return /^\/api\/attachments\/[a-f0-9-]{36}\?preview=1$/i.test(path) ? apiUrl(path) : '';
 }
 
 function suggestions() {
@@ -63,7 +65,7 @@ function messageMarkup(message) {
     ? `<div class="assistant-message-files">${attachments
         .map((file) =>
           file.id
-            ? `<a href="/api/attachments/${encodeURIComponent(file.id)}" target="_blank" rel="noopener">📎 ${esc(file.original_name)}</a>`
+            ? `<a href="${apiUrl('/api/attachments/' + encodeURIComponent(file.id))}" target="_blank" rel="noopener">📎 ${esc(file.original_name)}</a>`
             : `<span>📎 ${esc(file.original_name)}</span>`,
         )
         .join('')}</div>`

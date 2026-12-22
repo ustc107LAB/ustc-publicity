@@ -14,6 +14,8 @@ const webAssets = new Set(Object.values(assets));
 const codeFiles = [];
 const webSources = new Map();
 const relativeImports = [];
+const require = createRequire(import.meta.url);
+const { SourceTextModule } = require('node:vm');
 
 function filesUnder(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -76,7 +78,7 @@ function lineOf(source, index) {
   return source.slice(0, index).split('\n').length;
 }
 
-for (const folder of ['server', 'web', 'scripts', 'test'])
+for (const folder of ['server', 'web', 'scripts', 'test', 'functions'])
   for (const file of filesUnder(join(root, folder)))
     if (/\.(?:mjs|js)$/.test(file)) codeFiles.push(file);
 
@@ -87,17 +89,21 @@ for (const file of filesUnder(webRoot))
 
 for (const file of codeFiles) {
   const source = readFileSync(file, 'utf8');
+  // Build generators contain source-code strings. Parse actual static imports
+  // instead of mistaking a quoted replacement snippet for this file's imports.
+  const actualStatic = SourceTextModule
+    ? new Set(new SourceTextModule(source).dependencySpecifiers)
+    : null;
   for (const match of source.matchAll(
     /\b(?:from\s*|(?<dynamic>import\s*\(\s*)|import\s*)(['"])(\.{1,2}\/[^'"]+)\2/g,
   ))
-    relativeImports.push({ file, specifier: match[3], dynamic: Boolean(match.groups.dynamic) });
+    if (match.groups.dynamic || !actualStatic || actualStatic.has(match[3]))
+      relativeImports.push({ file, specifier: match[3], dynamic: Boolean(match.groups.dynamic) });
 }
 const staticImports = relativeImports.filter((entry) => !entry.dynamic);
 
 // 1. Syntax: one in-process ESM parse per file. `vm.SourceTextModule` parses a module without
 // executing it, which is why the whole tree costs one Node process instead of 141 `--check` runs.
-const require = createRequire(import.meta.url);
-const { SourceTextModule } = require('node:vm');
 let syntaxFallbacks = 0;
 
 function parseModule(source) {

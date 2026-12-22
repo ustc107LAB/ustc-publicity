@@ -2,13 +2,18 @@ import { deflateRawSync } from 'node:zlib';
 
 // Minimal OpenXML writer. All cells use inline strings to keep user text literal.
 function xmlEscape(value) {
-  return String(value ?? '')
-    .replace(
-      /[<>&"']/g,
-      (character) =>
-        ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[character],
-    )
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+  return (
+    String(value ?? '')
+      // XML 1.0 allows only tab, LF, CR and #x20-#xD7FF/#xE000-#xFFFD/#x10000-#x10FFFF.
+      // Strip other C0 controls, U+FFFE/U+FFFF and unpaired surrogates before escaping.
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '')
+      .replace(/\p{Cs}/gu, '')
+      .replace(
+        /[<>&"']/g,
+        (character) =>
+          ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[character],
+      )
+  );
 }
 function crc32(buffer) {
   let crc = 0xffffffff;

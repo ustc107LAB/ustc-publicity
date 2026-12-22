@@ -6,4 +6,16 @@ project.private.config.json
 首次使用-本机私密.txt
 
 node_modules/
+node_modules(1)/
+wasm-probe/
 .test-restore-*/
+.audit/
+.audit-*.log
+dist/
+release/
+backup/
+backup-data.json
+*.qoder.site
+verification/native-sqlite-asset.mjs
+verification/native-browser.json
+verification/native-deno.json

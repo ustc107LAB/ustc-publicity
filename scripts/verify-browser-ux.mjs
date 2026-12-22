@@ -6,9 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { createApp } from '../server/app.mjs';
+import { createSiteTestWorkspace } from './site-test-workspace.mjs';
+import { createNativeTestWorkspace } from './native-test-workspace.mjs';
 import { recoverInterruptedWorkProposals } from '../server/assistant-work.mjs';
 import { createStatements } from '../server/store.mjs';
-import { createCanvas } from '@napi-rs/canvas';
+import { createCanvas, PDFDocument } from '@napi-rs/canvas';
 import { unzipSync } from 'fflate';
 import { verifyBrowserWriteBoundaries } from './browser-write-boundaries.mjs';
 import { prepareReturningUser, verifyBrowserOnboarding } from './browser-onboarding.mjs';
@@ -17,7 +19,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 (async () => {
   const dir = mkdtempSync(join(tmpdir(), 'publicity-browser-ux-'));
-  const app = createApp({
+  const appOptions = {
     demo: true,
     database: ':memory:',
     uploadDir: join(dir, 'uploads'),
@@ -108,9 +110,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         { headers: { 'Content-Type': 'text/event-stream' } },
       );
     },
-  });
-  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${app.server.address().port}`;
+  };
+  const siteWorkspace =
+    process.env.SITE_TEST_NATIVE === 'true'
+      ? await createNativeTestWorkspace(appOptions)
+      : process.env.SITE_TEST_PROXY === 'true'
+        ? await createSiteTestWorkspace(appOptions)
+        : null;
+  const app = siteWorkspace?.app || createApp(appOptions);
+  if (!siteWorkspace) await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const base = siteWorkspace?.base || `http://127.0.0.1:${app.server.address().port}`;
+  const apiBase = base + (siteWorkspace ? '/functions/v1/app' : '');
   let browser;
   try {
     browser = await chromium.launch({
@@ -122,6 +132,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
     await prepareReturningUser(page);
     const errors = [];
+    const directApiRequests = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.startsWith('/api/'))
+        directApiRequests.push(request.url());
+    });
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('dialog', (dialog) => dialog.accept());
     await page.goto(base);
@@ -349,11 +364,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     posterContext.fillStyle = '#ffffff';
     posterContext.font = 'bold 64px sans-serif';
     posterContext.fillText('Campus', 80, 240);
-    await staff
-      .locator('#dialog [name="attachments"]')
-      .setInputFiles([
-        { name: 'campus.png', mimeType: 'image/png', buffer: poster.toBuffer('image/png') },
-      ]);
+    const proofPdf = new PDFDocument();
+    proofPdf.beginPage(320, 450).fillRect(40, 40, 200, 100);
+    proofPdf.endPage();
+    const proofPdfBytes = proofPdf.close();
+    await staff.locator('#dialog [name="attachments"]').setInputFiles([
+      { name: 'campus.png', mimeType: 'image/png', buffer: poster.toBuffer('image/png') },
+      { name: 'campus-proof.pdf', mimeType: 'application/pdf', buffer: proofPdfBytes },
+    ]);
     await staff.locator('#dialog [type="submit"]').click();
     await staff.waitForFunction(() => !document.querySelector('#dialog').open);
     await page.reload();
@@ -438,6 +456,50 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       .filter({ hasText: '请核对原文中的时间' })
       .getByText('已确认')
       .waitFor();
+    await page.locator('[data-action="annotation-new"]').click();
+    const imageId = await page
+      .locator('#dialog [name="anchorAttachmentId"] option')
+      .filter({ hasText: 'campus.png' })
+      .getAttribute('value');
+    await page.locator('#dialog [name="anchorAttachmentId"]').selectOption(imageId);
+    await page.locator('#dialog [data-action="annotation-preview"]').click();
+    await page.waitForFunction(
+      () => document.querySelector('.annotation-preview img')?.naturalWidth === 900,
+    );
+    await page.locator('.annotation-preview img').click({ position: { x: 100, y: 50 } });
+    await page.locator('#dialog [name="content"]').fill('核验图片定位预览');
+    await page.locator('#dialog [type="submit"]').click();
+    const imageComment = page.locator('.task-comment').filter({ hasText: '核验图片定位预览' });
+    await imageComment.locator('[data-action="annotation-view"]').click();
+    await page.waitForFunction(
+      () => document.querySelector('.annotation-image-view img')?.naturalWidth === 900,
+    );
+    assert.ok(await page.locator('.annotation-marker').isVisible());
+    await page.locator('#dialog header [data-action="close"]').click();
+    await page.locator('[data-action="annotation-new"]').click();
+    const pdfId = await page
+      .locator('#dialog [name="anchorAttachmentId"] option')
+      .filter({ hasText: 'campus-proof.pdf' })
+      .getAttribute('value');
+    await page.locator('#dialog [name="anchorAttachmentId"]').selectOption(pdfId);
+    await page.locator('#dialog [data-action="annotation-preview"]').click();
+    const pdfHref = await page.locator('.annotation-preview a').getAttribute('href');
+    assert.equal(
+      pdfHref,
+      `${siteWorkspace ? '/functions/v1/app' : ''}/api/attachments/${pdfId}?preview=1`,
+    );
+    const pdfResponse = await page.request.get(base + pdfHref);
+    assert.equal(pdfResponse.status(), 200);
+    assert.deepEqual(await pdfResponse.body(), proofPdfBytes);
+    await page.locator('#dialog [name="anchorPage"]').fill('1');
+    await page.locator('#dialog [name="anchorX"]').fill('25');
+    await page.locator('#dialog [name="anchorY"]').fill('50');
+    await page.locator('#dialog [name="content"]').fill('核验 PDF 定位预览');
+    await page.locator('#dialog [type="submit"]').click();
+    const pdfComment = page.locator('.task-comment').filter({ hasText: '核验 PDF 定位预览' });
+    await pdfComment.locator('[data-action="annotation-view"]').click();
+    assert.equal(await page.locator('#dialog a').getAttribute('href'), pdfHref + '#page=1');
+    await page.locator('#dialog header [data-action="close"]').click();
     // The annotation marker is positioned through CSSOM because the page CSP is
     // `style-src 'self'` without 'unsafe-inline': a style attribute written in markup is
     // parsed but dropped, which used to leave the marker in the top-left corner. Both
@@ -721,6 +783,27 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     const readingId = await page
       .locator('.assistant-history-item.active .assistant-history-open')
       .getAttribute('data-id');
+    const sourceHref = `/api/attachments/${imageId}?preview=1`;
+    app.db
+      .prepare(
+        "UPDATE assistant_messages SET sources_json=? WHERE conversation_id=? AND role='assistant'",
+      )
+      .run(
+        JSON.stringify([{ kind: 'material', title: '活动资料引用', href: sourceHref }]),
+        readingId,
+      );
+    await page
+      .locator(`[data-action="assistant-select-conversation"][data-id="${readingId}"]`)
+      .click();
+    const sourceLink = page
+      .locator('.assistant-source.is-material')
+      .filter({ hasText: '活动资料引用' });
+    await sourceLink.waitFor();
+    const citationHref = await sourceLink.getAttribute('href');
+    assert.equal(citationHref, `${siteWorkspace ? '/functions/v1/app' : ''}${sourceHref}`);
+    const citationResponse = await page.request.get(base + citationHref);
+    assert.equal(citationResponse.status(), 200);
+    assert.deepEqual(await citationResponse.body(), poster.toBuffer('image/png'));
     const unsent = '这段问题草稿尚未发送，重绘后必须保留。';
     await page.locator('#assistant-question').fill(unsent);
     await page.locator('[data-action="assistant-feedback-up"]').last().click();
@@ -743,7 +826,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('[data-action="assistant-back"]').click();
     await page.locator('.showcase-grid').waitFor();
     await page.waitForFunction(async () => {
-      const history = await fetch('/api/assistant/history').then((response) => response.json());
+      const { apiUrl } = await import('/api-url.js');
+      const history = await fetch(apiUrl('/api/assistant/history')).then((response) =>
+        response.json(),
+      );
       return (
         history.messages?.some(
           (message) => message.role === 'user' && message.content === '导航离开后的回答',
@@ -984,22 +1070,27 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       await modePage.locator('[data-account="member-b"]').click();
       await modePage.locator('#cards').waitFor();
       const previousConversations = await (
-        await modePage.request.get(base + '/api/assistant/conversations')
+        await modePage.request.get(apiBase + '/api/assistant/conversations')
       ).json();
       for (const conversation of previousConversations.conversations)
         assert.equal(
           (
-            await modePage.request.delete(base + '/api/assistant/conversations/' + conversation.id)
+            await modePage.request.delete(
+              apiBase + '/api/assistant/conversations/' + conversation.id,
+              { headers: { origin: base } },
+            )
           ).status(),
           200,
         );
       const chat = await (
-        await modePage.request.post(base + '/api/assistant/conversations', {
+        await modePage.request.post(apiBase + '/api/assistant/conversations', {
+          headers: { origin: base },
           data: { title: '必须保留的 Chat 历史', mode: 'chat' },
         })
       ).json();
       const work = await (
-        await modePage.request.post(base + '/api/assistant/conversations', {
+        await modePage.request.post(apiBase + '/api/assistant/conversations', {
+          headers: { origin: base },
           data: { title: '待删除的唯一 Work 历史', mode: 'work' },
         })
       ).json();
@@ -1076,7 +1167,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         .waitFor();
       const assistantRequests = [];
       modePage.on('request', (request) => {
-        if (new URL(request.url()).pathname.startsWith('/api/assistant/'))
+        if (new URL(request.url()).pathname.includes('/api/assistant/'))
           assistantRequests.push(request.url());
       });
       await modePage.evaluate(async () => {
@@ -1100,9 +1191,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('[data-action="clear-task-filter"]').click();
     await page.locator('#cards .task-card').first().waitFor();
     assert.deepEqual(errors, []);
-    await verifyBrowserWriteBoundaries({ app, browser, base, dir });
+    await verifyBrowserWriteBoundaries({ app, browser, base, apiBase, dir });
     await verifyBrowserOnboarding({ app, browser, base, dir });
     await verifyBrowserSemesterSummary({ browser, base, dir });
+    if (siteWorkspace)
+      assert.deepEqual(directApiRequests, [], 'Qoder 页面不应绕过 Function 请求 API');
     console.log(
       JSON.stringify(
         {
@@ -1125,6 +1218,8 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'draft-close-restore',
             'draft-reload-restore',
             'draft-conflict-keeps-remote-until-explicit-choice',
+            'successful-form-clears-account-draft',
+            'late-opening-draft-read-preserves-autosave-revision',
             'late-task-page-after-logout-login',
             'mobile-participation-history-and-return-filter',
             'clear-materials-with-new-upload',
@@ -1144,6 +1239,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
             'semester-report-preview',
             'handover-preview-operations-and-restore-drill-record',
             'selected-text-annotation-and-resolution',
+            'image-annotation-preview-pick-and-view',
+            'pdf-annotation-preview-and-page-link',
+            'assistant-material-citation-preview',
+            'all-browser-api-requests-use-configured-ingress',
             'quiet-hours-preferences-and-calendar-download',
             'showcase-activity-tags-favorites-and-thumbnail',
             'assistant-empty-layout-and-reading-scroll-copy',
@@ -1167,6 +1266,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     );
   } finally {
     await browser?.close();
+    await siteWorkspace?.closeProxy();
     app.close();
     await new Promise((resolve) => app.server.close(resolve));
     app.db.close();

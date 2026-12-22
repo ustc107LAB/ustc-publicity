@@ -45,10 +45,50 @@ import { startNotificationPolling, stopNotificationPolling } from './notificatio
 import { startOnboarding } from './onboarding.js';
 let taskSearchTimer = null;
 let showcaseFilterTimer = null;
+let searchComposing = false;
 
 function scheduleShowcaseFilter(form) {
   clearTimeout(showcaseFilterTimer);
   showcaseFilterTimer = setTimeout(() => refreshShowcaseFilters(form), 300);
+}
+
+function scheduleTaskSearch(target) {
+  S.query = target.value;
+  if (S.taskPaging) {
+    clearTimeout(taskSearchTimer);
+    const position = target.selectionStart ?? target.value.length;
+    const view = S.view;
+    const hash = location.hash;
+    const query = S.query;
+    taskSearchTimer = setTimeout(async () => {
+      if (
+        searchComposing ||
+        S.view !== view ||
+        location.hash !== hash ||
+        S.query !== query ||
+        document.querySelector('#dialog')?.open
+      )
+        return;
+      await navigate();
+      const input = document.getElementById('search');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(
+          Math.min(position, input.value.length),
+          Math.min(position, input.value.length),
+        );
+      }
+    }, 350);
+  } else updateTaskCards();
+}
+
+function renderTeamSearch(target) {
+  S.teamQuery = target.value;
+  const start = target.selectionStart ?? target.value.length;
+  renderTeam();
+  const input = document.getElementById('team-search');
+  input.focus();
+  input.setSelectionRange(start, start);
 }
 
 async function finishLogin(user) {
@@ -62,6 +102,7 @@ async function finishLogin(user) {
   S.me = user;
   resetAssistant();
   S.config.setupRequired = false;
+  S.auth = 'login';
   if (!recover) {
     S.filter = '全部';
     S.query = '';
@@ -167,6 +208,7 @@ async function click(action, button, event) {
     S.notificationUnread = 0;
     resetAssistant();
     stopNotificationPolling();
+    S.auth = 'login';
     location.hash = '';
     renderAuth();
     return;
@@ -347,7 +389,12 @@ export function registerEvents() {
     if (!button || button.disabled) return;
     const action = button.dataset.action;
     if (button.closest?.('form')?._controller && !['cancel-upload'].includes(action)) return;
-    button.disabled = true;
+    // Readonly controls such as the invite code use data-action for
+    // click-to-select; disabling them prevents focus()/select() from working.
+    const togglesDisabled =
+      action !== 'select-invite' &&
+      !['INPUT', 'TEXTAREA', 'SELECT'].includes(String(button.tagName || '').toUpperCase());
+    if (togglesDisabled) button.disabled = true;
     try {
       await click(action, button, event);
       if (['add-slot', 'remove-slot'].includes(action))
@@ -355,16 +402,17 @@ export function registerEvents() {
     } catch (error) {
       notify(error.message || '操作失败，请重试');
     } finally {
-      button.disabled = false;
+      if (togglesDisabled) button.disabled = false;
     }
   });
   document.addEventListener('input', (event) => {
     const target = event.target;
+    const composing = searchComposing || event.isComposing || event.keyCode === 229;
     if (target.id === 'assistant-question') preserveAssistantQuestion(target.value);
     const showcaseForm = target.closest?.('form[data-form="showcase-search"]');
     if (showcaseForm && ['query', 'tag'].includes(target.name)) {
       clearTimeout(showcaseFilterTimer);
-      if (!event.isComposing) scheduleShowcaseFilter(showcaseForm);
+      if (!composing) scheduleShowcaseFilter(showcaseForm);
     }
     if (target.name === 'publishedAt' && target.type === 'text') {
       const picker = target
@@ -380,31 +428,8 @@ export function registerEvents() {
     }
     if (target.id === 'search') {
       S.query = target.value;
-      if (S.taskPaging) {
-        clearTimeout(taskSearchTimer);
-        const position = target.selectionStart;
-        const view = S.view;
-        const hash = location.hash;
-        const query = S.query;
-        taskSearchTimer = setTimeout(async () => {
-          if (
-            S.view !== view ||
-            location.hash !== hash ||
-            S.query !== query ||
-            document.querySelector('#dialog')?.open
-          )
-            return;
-          await navigate();
-          const input = document.getElementById('search');
-          if (input) {
-            input.focus();
-            input.setSelectionRange(
-              Math.min(position, input.value.length),
-              Math.min(position, input.value.length),
-            );
-          }
-        }, 350);
-      } else updateTaskCards();
+      if (composing) clearTimeout(taskSearchTimer);
+      else scheduleTaskSearch(target);
     }
     if (target.id === 'material-search') {
       S.materialQuery = target.value;
@@ -412,16 +437,19 @@ export function registerEvents() {
     }
     if (target.id === 'team-search') {
       S.teamQuery = target.value;
-      const start = target.selectionStart;
-      renderTeam();
-      const input = document.getElementById('team-search');
-      input.focus();
-      input.setSelectionRange(start, start);
+      if (!composing) renderTeamSearch(target);
     }
   });
+  document.addEventListener('compositionstart', () => {
+    searchComposing = true;
+  });
   document.addEventListener('compositionend', (event) => {
-    const form = event.target.closest?.('form[data-form="showcase-search"]');
-    if (form && ['query', 'tag'].includes(event.target.name)) scheduleShowcaseFilter(form);
+    searchComposing = false;
+    const target = event.target;
+    const form = target.closest?.('form[data-form="showcase-search"]');
+    if (form && ['query', 'tag'].includes(target.name)) scheduleShowcaseFilter(form);
+    if (target.id === 'search') scheduleTaskSearch(target);
+    else if (target.id === 'team-search') renderTeamSearch(target);
   });
   document.addEventListener('change', async (event) => {
     const target = event.target;

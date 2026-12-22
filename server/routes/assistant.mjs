@@ -357,8 +357,8 @@ export function createAssistantRoutes({
       const browserProvider = input.transport === 'browser';
       if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
         fail(400, '请求方式无效');
+      if (input.apiKey !== undefined) fail(400, '对话请求不能包含 API Key，请在模型设置中保存');
       if (browserProvider && !streaming) fail(400, '本机直连需要流式连接');
-      if (browserProvider && input.apiKey !== undefined) fail(400, '对话请求不能包含 API Key');
       const browserConfig = browserFor(user.id);
       if (browserProvider) {
         if (!browserConfig?.enabled || input.browserRevision !== browserConfig.revision)
@@ -384,7 +384,7 @@ export function createAssistantRoutes({
       if (provider.personal && !browserProvider)
         await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
       rateLimit(user.id);
-      acquireInflight(user.id);
+      acquireInflight(user.id, conversation.id);
       let sharedReservation = 0;
       let cleanupRequest = () => {};
       try {
@@ -906,7 +906,7 @@ export function createAssistantRoutes({
       } finally {
         cleanupRequest();
         releaseSharedBudget(sharedReservation);
-        releaseInflight(user.id);
+        releaseInflight(user.id, conversation.id);
       }
     } finally {
       await attachmentService.removeIncomingUploads(uploaded);

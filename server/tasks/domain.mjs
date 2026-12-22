@@ -57,7 +57,7 @@ export function createTaskDomain({ db, get, all, run }) {
       );
     // One query per collection for the whole task instead of one per claim/submission.
     const claims = all(
-      'SELECT c.*,u.name,u.nickname,u.student_id FROM claims c JOIN slots s ON s.id=c.slot_id JOIN users u ON u.id=c.user_id WHERE s.task_id=? AND s.deleted_at IS NULL ORDER BY c.created_at',
+      'SELECT c.*,u.name,u.nickname FROM claims c JOIN slots s ON s.id=c.slot_id JOIN users u ON u.id=c.user_id WHERE s.task_id=? AND s.deleted_at IS NULL ORDER BY c.created_at',
       taskId,
     );
     const submissions = all(

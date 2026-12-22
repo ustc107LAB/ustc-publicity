@@ -87,15 +87,21 @@ function renderAssistantWorkspace() {
     $('#assistant-question')?.focus({ preventScroll: true });
 }
 
+let conversationSelection = 0;
 async function loadConversation(selectedId) {
   const epoch = assistantState.assistantEpoch;
-  const result = await api(
-    '/api/assistant/conversations/' +
-      encodeURIComponent(selectedId || assistantState.activeConversation?.id),
-  );
-  if (epoch !== assistantState.assistantEpoch) return;
+  const targetId = selectedId || assistantState.activeConversation?.id;
+  const previousActiveId = assistantState.activeConversation?.id;
+  const selection = ++conversationSelection;
+  const result = await api('/api/assistant/conversations/' + encodeURIComponent(targetId));
+  if (epoch !== assistantState.assistantEpoch || selection !== conversationSelection) return false;
+  const activeId = assistantState.activeConversation?.id;
+  // A newer selection or a newly created conversation may have replaced the
+  // active conversation while this request was in flight; keep the newer state.
+  if (activeId !== previousActiveId && activeId !== targetId) return false;
   assistantState.activeConversation = result.conversation;
   assistantState.messages = Array.isArray(result.messages) ? result.messages : [];
+  return true;
 }
 
 async function ensureConversation(preferredMode) {
@@ -407,8 +413,9 @@ export async function handleAssistantAction(action, button) {
   }
   if (action === 'assistant-select-conversation') {
     assistantState.selectedAssistantFiles = [];
-    await loadConversation(button.dataset.id);
-    if (!isCurrent()) return true;
+    const targetId = button.dataset.id;
+    const applied = await loadConversation(targetId);
+    if (!isCurrent() || !applied || assistantState.activeConversation?.id !== targetId) return true;
     assistantState.entryContext = { view: 'assistant' };
     assistantState.lastError = '';
     assistantState.lastFailedQuestion = '';
@@ -579,6 +586,7 @@ async function submitQuestion(data) {
   assistantState.streamingStatus = files.length ? '正在上传并读取附件…' : '正在连接模型…';
   assistantState.announcement = assistantState.streamingStatus;
   const request = new AbortController();
+  let completed = false;
   assistantState.currentRequest = request;
   const isCurrentRequest = () =>
     assistantState.currentRequest === request &&
@@ -638,6 +646,7 @@ async function submitQuestion(data) {
       },
       { signal: request.signal },
     );
+    completed = true;
     if (!isCurrentRequest()) return;
     userMessage.id = result.userMessageId;
     userMessage.attachments = result.attachments || [];
@@ -684,7 +693,9 @@ async function submitQuestion(data) {
         : error.message || '小宣暂时无法回答，请稍后重试';
     assistantState.announcement = assistantState.lastError;
   } finally {
-    request.abort();
+    // A completed stream is already closed. Aborting it can terminate the
+    // Function before its in-flight guard is released.
+    if (!completed) request.abort();
     if (isCurrentRequest()) {
       assistantState.currentRequest = null;
       assistantState.pending = false;

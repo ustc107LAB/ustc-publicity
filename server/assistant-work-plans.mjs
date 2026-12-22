@@ -14,6 +14,32 @@ const LABELS = {
 };
 const EDIT_FIELDS = new Set(['title', 'description', 'deadline', 'reference', 'checklist']);
 const SLOT_FIELDS = new Set(['name', 'capacity', 'hours', 'stageDeadline']);
+const CONTEXT_VIEWS = new Set([
+  'all',
+  'mine',
+  'managed',
+  'materials',
+  'showcase',
+  'week',
+  'notifications',
+  'review',
+  'team',
+  'account',
+  'task',
+  'assistant',
+]);
+
+// Work plans use the same page context contract as chat; reject malformed
+// shapes before they can be bound into SQLite queries as named parameters.
+export function workContextFrom(value) {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail(400, '页面上下文格式无效');
+  const view = value.view === undefined ? undefined : str(value.view, '页面', 32);
+  if (view && !CONTEXT_VIEWS.has(view)) fail(400, '页面上下文无效');
+  const taskId = value.taskId === undefined ? undefined : str(value.taskId, '任务编号', 64);
+  if (taskId && !UUID.test(taskId)) fail(400, '任务编号格式无效');
+  return { ...(view ? { view } : {}), ...(taskId ? { taskId } : {}) };
+}
 
 function uuid(value, label) {
   if (typeof value !== 'string' || !UUID.test(value)) fail(400, `${label}无效`);
@@ -72,13 +98,14 @@ function slotInput(value) {
 }
 
 export function workPlanningContext({ get, all }, user, pageContext = {}) {
+  const currentPage = workContextFrom(pageContext);
   const tasks = all(
     "SELECT id,title,description,deadline,reference,revision,created_by,checklist_json FROM tasks WHERE status='active' ORDER BY created_at DESC LIMIT 80",
   );
-  if (pageContext.taskId && !tasks.some((task) => task.id === pageContext.taskId)) {
+  if (currentPage.taskId && !tasks.some((task) => task.id === currentPage.taskId)) {
     const focused = get(
       "SELECT id,title,description,deadline,reference,revision,created_by,checklist_json FROM tasks WHERE id=? AND status='active'",
-      pageContext.taskId,
+      currentPage.taskId,
     );
     if (focused) tasks.unshift(focused);
   }
@@ -116,7 +143,7 @@ export function workPlanningContext({ get, all }, user, pageContext = {}) {
       )
     : [];
   return JSON.stringify({
-    currentTaskId: pageContext.taskId || null,
+    currentTaskId: currentPage.taskId || null,
     canPublish: ['minister', 'vice_minister'].includes(user.access_role),
     managedTasks: managed.map((task) => ({
       id: task.id,

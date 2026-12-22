@@ -28,6 +28,7 @@ $oldAction = $null
 $stopRequested = $false
 $newActionApplied = $false
 $backupPath = $null
+$healthProbePath = $null
 
 function Read-EnvValue {
   param([string]$Content, [string]$Name)
@@ -61,8 +62,12 @@ function Wait-ForHealth {
   do {
     try {
       $task = Get-ScheduledTask -TaskName $taskName
-      $response = Invoke-WebRequest -UseBasicParsing -Uri $uri -TimeoutSec 3
-      if ($task.State -eq 'Running' -and $response.StatusCode -eq 200) { return $true }
+      if ($task.State -eq 'Running') {
+        $runningRoot = @($task.Actions)[0].WorkingDirectory
+        $runningEnv = Join-Path $runningRoot '.env'
+        & $nodePath $healthProbePath $uri $runningEnv *> $null
+        if ($LASTEXITCODE -eq 0) { return $true }
+      }
     } catch { }
     Start-Sleep -Seconds 2
   } while ((Get-Date) -lt $deadline)
@@ -208,6 +213,8 @@ try {
     Select-Object -First 1
   if (-not $packageFile) { throw 'Extracted source has no package.json/package-lock.json pair.' }
   $appRoot = $packageFile.DirectoryName
+  $healthProbePath = Join-Path $appRoot 'scripts\check-workspace-health.mjs'
+  if (-not (Test-Path -LiteralPath $healthProbePath -PathType Leaf)) { throw 'Extracted source has no workspace health checker.' }
   $packageJson = Get-Content -LiteralPath $packageFile.FullName -Raw | ConvertFrom-Json
   if ($packageJson.engines.node -notmatch '24') { throw 'The extracted package does not declare the expected Node 24 runtime.' }
 

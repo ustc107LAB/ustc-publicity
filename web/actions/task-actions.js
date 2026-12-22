@@ -3,6 +3,7 @@ import { saveDraft } from '../drafts.js';
 import { S } from '../state.js';
 import { $, esc, notify, attachmentList, isTaskManager } from '../ui.js';
 import { api } from '../api.js';
+import { apiUrl } from '../api-url.js';
 import { createPageLoader } from '../list-paging.js';
 import { renderCards, renderList } from '../views/tasks.js';
 import { formDataWithFiles, formEnd, modal, uploadOptions } from './shared.js';
@@ -125,9 +126,10 @@ export function showReview(item) {
     true,
   );
 }
-export async function continueReview() {
+export async function continueReview(taskId) {
+  const scopedTask = taskId || (S.view === 'task' ? S.detail?.id : S.reviewTask);
   S.reviews = await api('/api/reviews');
-  const next = S.reviews.find((item) => !S.reviewTask || item.taskId === S.reviewTask);
+  const next = S.reviews.find((item) => !scopedTask || item.taskId === scopedTask);
   if (next) showReview(next);
   else notify('待审核成果已全部处理');
 }
@@ -202,7 +204,7 @@ export async function handleTaskAction(action, button, event) {
     const option = form.elements.anchorAttachmentId.selectedOptions[0];
     if (!option.value) throw Error('请先选择图片或 PDF 附件');
     form.elements.submissionId.value = option.dataset.submission;
-    const file = `/api/attachments/${encodeURIComponent(option.value)}?preview=1`;
+    const file = apiUrl(`/api/attachments/${encodeURIComponent(option.value)}?preview=1`);
     if (option.dataset.mime === 'application/pdf') {
       form.elements.anchorType.value = 'pdf';
       form.querySelector('.annotation-preview').innerHTML =
@@ -237,7 +239,9 @@ export async function handleTaskAction(action, button, event) {
   if (action === 'annotation-view') {
     const comment = S.detail.comments.find((item) => item.id === button.dataset.id);
     if (!comment?.anchorAttachmentId) throw Error('原附件已不可用');
-    const file = `/api/attachments/${encodeURIComponent(comment.anchorAttachmentId)}?preview=1`;
+    const file = apiUrl(
+      `/api/attachments/${encodeURIComponent(comment.anchorAttachmentId)}?preview=1`,
+    );
     modal(
       '意见位置',
       comment.anchorType === 'image'
@@ -329,6 +333,7 @@ export async function handleTaskAction(action, button, event) {
     return true;
   }
   if (action === 'task') {
+    if (S.view === 'review') S.reviewTask = null;
     location.hash = taskHash(button.dataset.id, button.dataset.claim, button.dataset.submission);
     return true;
   }
@@ -493,8 +498,12 @@ export async function handleTaskAction(action, button, event) {
     const claim = claimById(button.dataset.id),
       version = claim.submissions[0];
     const slot = S.detail.slots.find((slot) => slot.claims.some((item) => item.id === claim.id));
+    // Reviewing from a task detail scopes "continue reviewing" to that task
+    // instead of inheriting a stale reviewTask from an earlier review queue.
+    S.reviewTask = S.detail.id;
     showReview({
       ...version,
+      taskId: S.detail.id,
       changeSummary: version.change_summary,
       claimId: claim.id,
       submissionId: version.id,
@@ -611,6 +620,29 @@ export async function draftTaskFromShowcase(item) {
   saveDraft(form);
 }
 
+const MULTIPART_FIELD_LIMIT = 20; // server/http-body.mjs maxFields
+
+async function fileBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 16384)
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 16384));
+  return btoa(binary);
+}
+
+async function jsonTaskPayload(data, files) {
+  return {
+    ...data,
+    attachments: await Promise.all(
+      files.map(async (file) => ({
+        name: file.name,
+        type: file.type || '',
+        data: await fileBase64(file),
+      })),
+    ),
+  };
+}
+
 export async function submitTaskForm(type, form, data) {
   if (type === 'task-handover') {
     await api('/api/tasks/' + encodeURIComponent(form.dataset.id) + '/handover', 'POST', data);
@@ -647,8 +679,18 @@ export async function submitTaskForm(type, form, data) {
       .split(/\r?\n/)
       .map((item) => item.trim())
       .filter(Boolean);
-    delete data.checklistText;
-    delete data.taskTemplate;
+    // Slot inputs are serialized from .slot-form into `slots`; they must not
+    // leak into the top-level payload and consume the multipart field budget.
+    for (const field of [
+      'checklistText',
+      'taskTemplate',
+      'slotId',
+      'slotName',
+      'capacity',
+      'hours',
+      'stageDeadline',
+    ])
+      delete data[field];
     data.materialIds = [...form.querySelectorAll('[name="materialIds"]:checked')].map(
       (input) => input.value,
     );
@@ -661,12 +703,13 @@ export async function submitTaskForm(type, form, data) {
       reused = [...form.querySelectorAll('[name="reuseAttachments"]:checked')].map(
         (input) => input.value,
       ),
-      fileInput = form.querySelector('input[type="file"]');
+      fileInput = form.querySelector('input[type="file"]'),
+      files = [...(fileInput?.files || [])];
     const retainedCount =
       type === 'edit'
         ? Math.max(0, (S.detail?.attachments?.length || 0) - removed.length)
         : reused.length;
-    if (retainedCount + (fileInput?.files?.length || 0) > 5)
+    if (retainedCount + files.length > 5)
       throw Error('每个任务最多保留 5 个附件，请先减少现有或新选文件');
     if (removed.length) data.removeAttachments = removed;
     if (reused.length) data.reuseAttachments = reused;
@@ -682,11 +725,22 @@ export async function submitTaskForm(type, form, data) {
           : {}),
       };
     });
-    if (fileInput?.files?.length) {
-      data.slots = JSON.stringify(data.slots);
-      data.checklist = JSON.stringify(data.checklist);
-      if (!data.materialIds.length) data.materialIds = '';
-      data = formDataWithFiles(data, [...fileInput.files]);
+    if (files.length) {
+      const multipartData = {
+        ...data,
+        slots: JSON.stringify(data.slots),
+        checklist: JSON.stringify(data.checklist),
+      };
+      // An explicit empty value clears linked materials on edit; omitting the
+      // field would leave existing associations untouched.
+      if (!multipartData.materialIds.length) multipartData.materialIds = '';
+      const body = formDataWithFiles(multipartData, files);
+      const fieldCount = [...body.entries()].filter(
+        ([, value]) => typeof value === 'string',
+      ).length;
+      // The server caps non-file multipart parts at 20; when arrays would exceed
+      // it, fall back to the JSON endpoint's base64 attachment format.
+      data = fieldCount <= MULTIPART_FIELD_LIMIT ? body : await jsonTaskPayload(data, files);
     }
     let result;
     try {

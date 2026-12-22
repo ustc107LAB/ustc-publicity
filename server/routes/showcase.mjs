@@ -164,6 +164,9 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       );
       if (!source.link && !attachments.length) fail(400, '成果须有链接或附件才能转为工作资料');
       const result = transaction(db, () => {
+        const actor = get('SELECT * FROM users WHERE id=?', user.id);
+        if (!actor || actor.status !== 'approved') fail(403, '账号已停用，请重新登录');
+        requireMinister(actor);
         const old = get('SELECT id FROM work_materials WHERE source_submission_id=?', source.id);
         if (old) return { id: old.id, existing: true };
         const materialId = id();
@@ -174,7 +177,7 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
           title,
           description,
           source.link,
-          user.id,
+          actor.id,
           now(),
           now(),
           audience,
@@ -188,7 +191,7 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
             position,
           ),
         );
-        record(db, source.task_id, user.id, '整理优秀成果', `${source.title} → ${title}`);
+        record(db, source.task_id, actor.id, '整理优秀成果', `${source.title} → ${title}`);
         return { id: materialId, existing: false };
       });
       // A retry must also repair an indexing failure after the material was saved.
@@ -205,7 +208,6 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       match[1],
     );
     if (!item || item.decision !== 'approved') fail(404, '已验收成果不存在');
-    requireTaskOwnerOrMinister({ created_by: item.created_by }, user);
     const input = await body(req, 8192);
     const channel = str(input.channel, '发布渠道', 80, true);
     const url = link(input.url);
@@ -259,13 +261,23 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       publishedAt = new Date(date).toISOString();
     }
     return transaction(db, () => {
+      const currentItem = get(
+        `SELECT x.id,t.id AS taskId,t.title,t.created_by,r.decision
+         FROM submissions x JOIN claims c ON c.id=x.claim_id JOIN slots s ON s.id=c.slot_id
+         JOIN tasks t ON t.id=s.task_id LEFT JOIN reviews r ON r.submission_id=x.id WHERE x.id=?`,
+        item.id,
+      );
+      if (!currentItem || currentItem.decision !== 'approved') fail(404, '已验收成果不存在');
+      const actor = get('SELECT * FROM users WHERE id=?', user.id);
+      if (!actor || actor.status !== 'approved') fail(403, '账号已停用，请重新登录');
+      requireTaskOwnerOrMinister({ created_by: currentItem.created_by }, actor);
       run(
         `INSERT INTO published_works (submission_id,channel,url,published_at,note,featured,updated_at,category,activity_type,tags_json,source_credit,use_scope)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(submission_id) DO UPDATE SET
         channel=excluded.channel,url=excluded.url,published_at=excluded.published_at,
         note=excluded.note,featured=excluded.featured,updated_at=excluded.updated_at,
         category=excluded.category,activity_type=excluded.activity_type,tags_json=excluded.tags_json,source_credit=excluded.source_credit,use_scope=excluded.use_scope`,
-        item.id,
+        currentItem.id,
         channel,
         url,
         publishedAt,
@@ -280,10 +292,10 @@ export function createShowcaseRoutes({ db, get, all, run, materialIndexJobs }) {
       );
       record(
         db,
-        item.taskId,
-        user.id,
+        currentItem.taskId,
+        actor.id,
         '更新成果发布记录',
-        `${item.title}${channel ? ` · ${channel}` : ''}${featured ? ' · 优秀示例' : ''}`,
+        `${currentItem.title}${channel ? ` · ${channel}` : ''}${featured ? ' · 优秀示例' : ''}`,
       );
       return { ok: true };
     });

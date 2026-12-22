@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from 'node:zlib';
 import { fail } from './validation.mjs';
 import { assets } from './web-assets.mjs';
+import { createSiteProxyGuard } from './site-proxy.mjs';
 
 // Response compression. Nothing in the server compressed its own output, so a first page
 // load shipped the full 351.7 KB of assets (100.7 KB brotli) and every JSON response was
@@ -114,15 +115,11 @@ async function loadAsset(file) {
   return entry;
 }
 
-export function createHttpServer(
+export function createRequestHandler(
   dispatch,
-  {
-    observability,
-    requestTimeoutMs = 10 * 60 * 1000,
-    connectOrigins = [],
-    publicOrigins = [],
-  } = {},
+  { observability, connectOrigins = [], publicOrigins = [], siteProxy } = {},
 ) {
+  const verifySiteProxy = siteProxy ? createSiteProxyGuard(siteProxy) : null;
   // Accepted Origin values for same-origin writes. The Host header is the default source,
   // but a reverse proxy that rewrites Host makes every non-GET request fail the check, so
   // a deployment can name its public origins explicitly.
@@ -147,7 +144,7 @@ export function createHttpServer(
       );
     configuredOrigins.push(parsed.origin);
   }
-  const server = createServer(async (req, res) => {
+  return async (req, res) => {
     const requestId = observability?.begin(req, res);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -159,6 +156,8 @@ export function createHttpServer(
     );
     // The web client uses same-origin cookies; no CORS grant is issued.
     try {
+      if (verifySiteProxy && !assets[new URL(req.url, 'http://localhost').pathname])
+        await verifySiteProxy(req);
       if (!['GET', 'HEAD'].includes(req.method)) {
         if (
           req.headers.origin &&
@@ -291,8 +290,12 @@ export function createHttpServer(
           }),
         );
     }
-  });
-  server.requestTimeout = Math.max(120000, Number(requestTimeoutMs) || 10 * 60 * 1000);
+  };
+}
+
+export function createHttpServer(dispatch, options = {}) {
+  const server = createServer(createRequestHandler(dispatch, options));
+  server.requestTimeout = Math.max(120000, Number(options.requestTimeoutMs) || 10 * 60 * 1000);
   server.headersTimeout = 30000;
 
   return server;

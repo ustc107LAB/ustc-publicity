@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { createApp } from '../server/app.mjs';
+import { createSiteTestWorkspace } from './site-test-workspace.mjs';
+import { createNativeTestWorkspace } from './native-test-workspace.mjs';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const dir = mkdtempSync(join(tmpdir(), 'publicity-browser-model-'));
@@ -17,7 +19,7 @@ let pausedRoute;
 let toolRequests = 0;
 const providerPaused = Promise.withResolvers();
 const browserKey = 'browser-only-fixture-key-not-a-real-credential';
-const app = createApp({
+const appOptions = {
   demo: true,
   database: ':memory:',
   assistantCredentialKey: 'browser-test-encryption-key-32-chars',
@@ -27,11 +29,18 @@ const app = createApp({
     serverRequests++;
     throw Error('Server must not request the provider');
   },
-});
+};
 let browser;
+const siteWorkspace =
+  process.env.SITE_TEST_NATIVE === 'true'
+    ? await createNativeTestWorkspace(appOptions)
+    : process.env.SITE_TEST_PROXY === 'true'
+      ? await createSiteTestWorkspace(appOptions)
+      : null;
+const app = siteWorkspace?.app || createApp(appOptions);
 try {
-  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${app.server.address().port}`;
+  if (!siteWorkspace) await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  const base = siteWorkspace?.base || `http://127.0.0.1:${app.server.address().port}`;
   browser = await chromium.launch({
     ...(process.env.UX_BROWSER_CHANNEL === 'chromium'
       ? {}
@@ -46,7 +55,7 @@ try {
   page.on('request', (request) => {
     if (request.url().startsWith(base))
       workspaceBodies.push({
-        path: new URL(request.url()).pathname,
+        path: new URL(request.url()).pathname.replace(/^\/functions\/v1\/app/, ''),
         method: request.method(),
         body: request.postData() || '',
       });
@@ -100,13 +109,20 @@ try {
           ],
         }
       : { choices: [{ message: { content: answer } }] };
+    const streamed = payload.stream
+      ? Array.from({ length: Math.ceil(answer.length / 2) }, (_, index) =>
+          answer.slice(index * 2, index * 2 + 2),
+        )
+          .map(
+            (delta) => `data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`,
+          )
+          .join('') + 'data: [DONE]\n\n'
+      : null;
     await route.fulfill({
       status: 200,
       contentType: payload.stream ? 'text/event-stream' : 'application/json',
       headers: { 'Access-Control-Allow-Origin': '*' },
-      body: payload.stream
-        ? `data: ${JSON.stringify({ choices: [{ delta: { content: answer } }] })}\n\ndata: [DONE]\n\n`
-        : JSON.stringify(response),
+      body: streamed ?? JSON.stringify(response),
     });
   };
   await page.route('https://campus-model.example.test/**', mockProvider);
@@ -131,6 +147,13 @@ try {
   );
   assert.equal(serverRequests, 0);
   assert.ok(providerRequests >= 2);
+  const relayPosts = workspaceBodies.filter(
+    ({ path, method }) => method === 'POST' && path.startsWith('/api/assistant/browser-response/'),
+  ).length;
+  assert.ok(
+    relayPosts >= 2 && relayPosts <= 8,
+    `streamed chunks should be batched into few relay requests (${relayPosts})`,
+  );
   assert.equal(app.db.prepare('SELECT COUNT(*) AS n FROM assistant_provider_settings').get().n, 0);
   assert.ok(
     workspaceBodies.every(
@@ -235,8 +258,9 @@ try {
   assert.match(await page.locator('.assistant-message-assistant').last().textContent(), /复核提醒/);
   const beforeSemester = providerRequests;
   await page.locator('[data-action="assistant-semester-summary"]').click();
+  // The deployment package prefixes same-origin API paths, so match the suffix.
   await page
-    .locator('.assistant-message-assistant .assistant-source[href^="/api/reports/my-semester?"]')
+    .locator('.assistant-message-assistant .assistant-source[href*="/api/reports/my-semester?"]')
     .waitFor();
   await page.locator('[data-action="assistant-semester-summary"]:not(:disabled)').waitFor();
   assert.equal(providerRequests - beforeSemester, 1);
@@ -276,6 +300,7 @@ try {
   );
 } finally {
   await browser?.close();
+  await siteWorkspace?.closeProxy();
   app.close();
   await new Promise((resolve) => app.server.close(resolve));
   app.db.close();

@@ -17,39 +17,50 @@ export function createTaskCommentRoutes({ db, get, run, domain }) {
         statusMatch[1],
       );
       if (!comment || comment.anchor_type === 'general') fail(404, '定位意见不存在');
-      const task = domain.taskExists(comment.task_id);
-      const manager = canManageTask(user, task);
-      if (!manager && comment.submission_author !== user.id) fail(403, '无权处理这条意见');
       const input = await body(req, 512);
-      const status =
-        input.status ||
-        (input.resolved === true
-          ? manager
-            ? 'confirmed'
-            : 'revised'
-          : input.resolved === false
-            ? 'pending'
-            : '');
-      if (!['pending', 'revised', 'confirmed'].includes(status)) fail(400, '意见状态无效');
-      if (status === 'revised' && comment.submission_author !== user.id)
-        fail(403, '仅成果作者可标记已修改');
-      if (status !== 'revised' && !manager) fail(403, '仅任务负责人可确认或重新打开意见');
       return transaction(db, () => {
+        const currentComment = get(
+          `SELECT tc.*,c.user_id AS submission_author FROM task_comments tc
+          LEFT JOIN submissions x ON x.id=tc.submission_id
+          LEFT JOIN claims c ON c.id=x.claim_id WHERE tc.id=?`,
+          comment.id,
+        );
+        if (!currentComment || currentComment.anchor_type === 'general')
+          fail(404, '定位意见不存在');
+        const task = domain.taskExists(currentComment.task_id);
+        const actor = get('SELECT * FROM users WHERE id=?', user.id);
+        if (!actor || actor.status !== 'approved') fail(403, '账号已停用，请重新登录');
+        const manager = canManageTask(actor, task);
+        if (!manager && currentComment.submission_author !== actor.id)
+          fail(403, '无权处理这条意见');
+        const status =
+          input.status ||
+          (input.resolved === true
+            ? manager
+              ? 'confirmed'
+              : 'revised'
+            : input.resolved === false
+              ? 'pending'
+              : '');
+        if (!['pending', 'revised', 'confirmed'].includes(status)) fail(400, '意见状态无效');
+        if (status === 'revised' && currentComment.submission_author !== actor.id)
+          fail(403, '仅成果作者可标记已修改');
+        if (status !== 'revised' && !manager) fail(403, '仅任务负责人可确认或重新打开意见');
         run(
           'UPDATE task_comments SET resolution_status=?,resolved_at=?,resolved_by=? WHERE id=?',
           status,
           status === 'confirmed' ? now() : null,
-          status === 'confirmed' ? user.id : null,
-          comment.id,
+          status === 'confirmed' ? actor.id : null,
+          currentComment.id,
         );
         record(
           db,
           task.id,
-          user.id,
+          actor.id,
           { pending: '重新打开定位意见', revised: '标记定位意见已修改', confirmed: '确认定位意见' }[
             status
           ],
-          comment.content.slice(0, 100),
+          currentComment.content.slice(0, 100),
         );
         return { ok: true, status };
       });
@@ -117,46 +128,50 @@ export function createTaskCommentRoutes({ db, get, run, domain }) {
       )
         fail(400, '请指定图片或页面上的百分比位置');
     }
-    if (
-      submission &&
-      !canManageTask(user, task) &&
-      submission.author_id !== user.id &&
-      submission.decision !== 'approved'
-    )
-      fail(403, '无权讨论这份成果');
     const recipientId = input.recipientId || null;
-    if (recipientId) {
-      if (typeof recipientId !== 'string' || recipientId.length > 100) fail(400, '提醒对象无效');
-      const involved =
-        recipientId === task.created_by ||
-        Boolean(
-          get(
-            'SELECT 1 FROM claims c JOIN slots s ON s.id=c.slot_id WHERE s.task_id=? AND c.user_id=? LIMIT 1',
-            task.id,
-            recipientId,
-          ),
-        );
-      const recipient = get('SELECT id,status,access_role FROM users WHERE id=?', recipientId);
-      if (!involved || !recipient || recipient.status !== 'approved')
-        fail(400, '提醒对象不在此任务中');
+    if (recipientId && (typeof recipientId !== 'string' || recipientId.length > 100))
+      fail(400, '提醒对象无效');
+    return transaction(db, () => {
+      const actor = get('SELECT * FROM users WHERE id=?', user.id);
+      if (!actor || actor.status !== 'approved') fail(403, '账号已停用，请重新登录');
+      const currentTask = domain.taskExists(task.id);
       if (
         submission &&
-        !canManageTask({ id: recipientId, access_role: recipient.access_role }, task) &&
-        submission.author_id !== recipientId &&
+        !canManageTask(actor, currentTask) &&
+        submission.author_id !== actor.id &&
         submission.decision !== 'approved'
       )
-        fail(400, '提醒对象无权查看这份成果');
-    }
-    return transaction(db, () => {
+        fail(403, '无权讨论这份成果');
+      if (recipientId) {
+        const involved =
+          recipientId === currentTask.created_by ||
+          Boolean(
+            get(
+              'SELECT 1 FROM claims c JOIN slots s ON s.id=c.slot_id WHERE s.task_id=? AND c.user_id=? LIMIT 1',
+              currentTask.id,
+              recipientId,
+            ),
+          );
+        const recipient = get('SELECT id,status,access_role FROM users WHERE id=?', recipientId);
+        if (!involved || !recipient || recipient.status !== 'approved')
+          fail(400, '提醒对象不在此任务中');
+        if (
+          submission &&
+          !canManageTask({ id: recipientId, access_role: recipient.access_role }, currentTask) &&
+          submission.author_id !== recipientId &&
+          submission.decision !== 'approved'
+        )
+          fail(400, '提醒对象无权查看这份成果');
+      }
       const commentId = id();
       run(
         `INSERT INTO task_comments (id,task_id,submission_id,user_id,content,created_at,
          anchor_type,anchor_text,anchor_attachment_id,anchor_page,anchor_x,anchor_y)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
         commentId,
-        task.id,
+        currentTask.id,
         submissionId,
-        user.id,
+        actor.id,
         content,
         now(),
         anchorType,
@@ -166,14 +181,14 @@ export function createTaskCommentRoutes({ db, get, run, domain }) {
         anchorX,
         anchorY,
       );
-      if (recipientId && recipientId !== user.id)
+      if (recipientId && recipientId !== actor.id)
         notify(run, {
           userId: recipientId,
-          taskId: task.id,
+          taskId: currentTask.id,
           submissionId,
           type: 'task-comment',
           title: '有新的任务留言',
-          content: `《${task.title}》：${user.nickname || user.name} 提醒你查看留言。`,
+          content: `《${currentTask.title}》：${actor.nickname || actor.name} 提醒你查看留言。`,
           dedupeKey: `task-comment:${commentId}:${recipientId}`,
         });
       return { id: commentId };

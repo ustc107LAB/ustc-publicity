@@ -3,8 +3,12 @@ import { $, esc } from '../ui.js';
 import { stopOnboarding } from '../onboarding.js';
 function renderAuth() {
   stopOnboarding();
-  const setup = S.config.setupRequired && S.auth !== 'login',
-    mode = setup ? 'setup' : S.auth;
+  const requested = S.auth || 'login',
+    setup = Boolean(S.config.setupRequired) && requested !== 'login',
+    mode = setup ? 'setup' : requested === 'setup' ? 'login' : requested;
+  // First-time setup is over once an admin exists; a stale 'setup' selection
+  // must fall back to login instead of resurrecting the setup form.
+  if (!setup && S.auth === 'setup') S.auth = 'login';
   const accountField =
     mode === 'login'
       ? '<label>学号或旧账号<input name="username" autocomplete="username" required placeholder="例如 PB25331945"></label>'

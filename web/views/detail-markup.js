@@ -1,5 +1,14 @@
 import { personalLabels } from '../task-model.js';
-import { attachmentList, badge, esc, fmt, isMinister, labels, roleLabel } from '../ui.js';
+import {
+  attachmentList,
+  badge,
+  esc,
+  fmt,
+  isMinister,
+  isTaskManager,
+  labels,
+  roleLabel,
+} from '../ui.js';
 
 function renderHeading(task, context) {
   const {
@@ -199,7 +208,7 @@ function renderComment(comment, task, me) {
         ? `<p class="small">${comment.anchorType === 'pdf' ? `PDF 第 ${comment.anchorPage} 页` : '图片'} · 横向 ${comment.anchorX}% · 纵向 ${comment.anchorY}% ${comment.anchorAttachmentId ? `<button data-action="annotation-view" data-id="${esc(comment.id)}">查看位置</button>` : ''}</p>`
         : '';
   const status = comment.resolutionStatus || (comment.resolvedAt ? 'confirmed' : 'pending');
-  const manager = isMinister(me) || task.created_by === me.id;
+  const manager = isMinister(me) || (isTaskManager(me) && task.created_by === me.id);
   const author = comment.submissionAuthorId === me.id;
   const controls = [
     author && status === 'pending'

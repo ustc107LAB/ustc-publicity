@@ -1,3 +1,5 @@
+import { apiUrl, resourceUrl } from './api-url.js';
+
 export const $ = (s) => document.querySelector(s);
 export const esc = (s) =>
   String(s ?? '').replace(
@@ -22,7 +24,7 @@ export const isTaskManager = (user) =>
 export function avatar(user, className = 'avatar') {
   const name = String(user?.nickname || user?.name || '成员');
   return user?.avatarUrl
-    ? `<span class="${className} has-image"><img src="${esc(user.avatarUrl)}" alt="${esc(name)}的头像"></span>`
+    ? `<span class="${className} has-image"><img src="${esc(resourceUrl(user.avatarUrl))}" alt="${esc(name)}的头像"></span>`
     : `<span class="${className}" aria-label="${esc(name)}的默认头像">${esc(name.slice(0, 1))}</span>`;
 }
 // Keep in sync with previewableMimes in server/routes/downloads.mjs.
@@ -31,7 +33,7 @@ const canPreview = (mime) =>
 export function attachmentList(attachments = []) {
   return `<div class="attachments">${attachments
     .map((attachment) => {
-      const file = `/api/attachments/${attachment.id}`,
+      const file = apiUrl(`/api/attachments/${attachment.id}`),
         name = esc(attachment.original_name),
         preview = canPreview(attachment.mime),
         type =

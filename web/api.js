@@ -1,5 +1,7 @@
 import { preserveExpiredSession } from './drafts.js';
 import { S } from './state.js';
+import { apiUrl } from './api-url.js';
+import { nativeSites, stageNativeForm, readNativeDownload } from './native-transfers.js';
 
 let sessionExpiredHandler = () => {};
 export class ApiError extends Error {
@@ -26,14 +28,21 @@ export async function api(path, method = 'GET', data, options = {}) {
   const owner = S.me;
   const { signal, onUploadProgress, idempotencyKey } = options;
   const formData = typeof FormData !== 'undefined' && data instanceof FormData;
-  if (formData && typeof XMLHttpRequest !== 'undefined' && onUploadProgress)
+  const prepared = await stageNativeForm(data, {
+    signal,
+    onUploadProgress,
+    send: (path, input) => api(path, 'POST', input, { signal }),
+  });
+  data = prepared.data;
+  if (formData && !prepared.staged && typeof XMLHttpRequest !== 'undefined' && onUploadProgress)
     return xhrApi(path, method, data, options);
-  const r = await fetch(path, {
+  const r = await fetch(apiUrl(path), {
     method,
     credentials: 'same-origin',
     headers: {
       ...(formData ? {} : { 'Content-Type': 'application/json' }),
       ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+      ...prepared.headers,
     },
     body: data === undefined ? undefined : formData ? data : JSON.stringify(data),
     signal,
@@ -55,7 +64,7 @@ function xhrApi(path, method, data, { signal, onUploadProgress, idempotencyKey }
   const owner = S.me;
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open(method, path);
+    xhr.open(method, apiUrl(path));
     if (idempotencyKey) xhr.setRequestHeader('Idempotency-Key', idempotencyKey);
     xhr.withCredentials = true;
     xhr.responseType = 'text';
@@ -90,10 +99,15 @@ function xhrApi(path, method, data, { signal, onUploadProgress, idempotencyKey }
 export async function apiStream(path, data, onEvent, { signal } = {}) {
   const owner = S.me;
   const formData = typeof FormData !== 'undefined' && data instanceof FormData;
-  const response = await fetch(path, {
+  const prepared = await stageNativeForm(data, {
+    signal,
+    send: (path, input) => api(path, 'POST', input, { signal }),
+  });
+  data = prepared.data;
+  const response = await fetch(apiUrl(path), {
     method: 'POST',
     credentials: 'same-origin',
-    headers: formData ? {} : { 'Content-Type': 'application/json' },
+    headers: { ...(formData ? {} : { 'Content-Type': 'application/json' }), ...prepared.headers },
     body: formData ? data : JSON.stringify(data),
     signal,
   });
@@ -164,7 +178,10 @@ function filenameFrom(contentDisposition, fallback) {
 
 export async function download(path, fallbackFilename) {
   const owner = S.me;
-  const response = await fetch(path, { credentials: 'same-origin' });
+  const response = await fetch(apiUrl(path), {
+    credentials: 'same-origin',
+    headers: nativeSites() ? { 'X-Publicity-Download': 'chunks' } : {},
+  });
   if (!response.ok) {
     let payload = {};
     try {
@@ -175,10 +192,15 @@ export async function download(path, fallbackFilename) {
     if (response.status === 401) await dropExpiredSession(owner);
     throw new ApiError(payload.error || '下载失败，请重试', response.status, payload);
   }
-  const url = URL.createObjectURL(await response.blob()),
+  const native =
+    nativeSites() && response.headers.get('content-type')?.includes('application/json')
+      ? await readNativeDownload(response)
+      : null;
+  const url = URL.createObjectURL(native ? native.blob : await response.blob()),
     link = document.createElement('a');
   link.href = url;
-  link.download = filenameFrom(response.headers.get('content-disposition'), fallbackFilename);
+  link.download =
+    native?.filename || filenameFrom(response.headers.get('content-disposition'), fallbackFilename);
   link.style.display = 'none';
   document.body.append(link);
   link.click();

@@ -1,5 +1,6 @@
 param(
   [switch]$Demo,
+  [switch]$SitePreview,
   [switch]$NoBrowser,
   [switch]$ValidateOnly,
   [string]$ProjectPath = (Join-Path $PSScriptRoot '..')
@@ -25,6 +26,13 @@ try {
       if ($LASTEXITCODE -ne 0) { throw 'Dependencies could not be loaded. Check the Node.js installation.' }
     }
     if ($ValidateOnly) { Write-Host 'Launcher validation passed; no service or browser was started.'; exit 0 }
+    if ($SitePreview) {
+      if ($Demo) { throw 'Choose either Demo or SitePreview.' }
+      Write-Host 'Starting the isolated Qoder preview. Open the address printed below.'
+      & $nodeCommand.Source 'scripts/preview-site.mjs'
+      if ($LASTEXITCODE -ne 0) { throw "Preview stopped with exit code $LASTEXITCODE." }
+      exit 0
+    }
     $portKey = if ($Demo) { 'WEB_DEMO_PORT' } else { 'WEB_PORT' }
     $portText = [Environment]::GetEnvironmentVariable($portKey)
     $environmentFile = Join-Path $ProjectPath '.env'

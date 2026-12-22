@@ -216,7 +216,50 @@ async function indexFile(database, uploadDir, file, force = false) {
   }
 }
 
+// A removed attachment can stay in `attachments` when submissions or tasks still
+// reference it, so delete any index rows whose material link is gone. Passing a
+// material scopes the cleanup to that material; null cleans the whole store.
+function pruneStaleMaterialIndex(database, materialId) {
+  const scope = materialId || null;
+  const stale = database.all(
+    `SELECT 1 FROM assistant_material_chunks c
+     WHERE (? IS NULL OR c.material_id=?)
+       AND NOT EXISTS (
+         SELECT 1 FROM work_material_attachments wma
+         WHERE wma.work_material_id=c.material_id AND wma.attachment_id=c.attachment_id
+       )
+     UNION ALL
+     SELECT 1 FROM assistant_material_files f
+     WHERE (? IS NULL OR f.material_id=?)
+       AND NOT EXISTS (
+         SELECT 1 FROM work_material_attachments wma
+         WHERE wma.work_material_id=f.material_id AND wma.attachment_id=f.attachment_id
+       )
+     LIMIT 1`,
+    scope,
+    scope,
+    scope,
+    scope,
+  );
+  if (!stale.length) return;
+  transaction(database.db, () => {
+    for (const table of ['assistant_material_chunks', 'assistant_material_files'])
+      database.run(
+        `DELETE FROM ${table}
+         WHERE (? IS NULL OR material_id=?)
+           AND NOT EXISTS (
+             SELECT 1 FROM work_material_attachments wma
+             WHERE wma.work_material_id=${table}.material_id
+               AND wma.attachment_id=${table}.attachment_id
+           )`,
+        scope,
+        scope,
+      );
+  });
+}
+
 export async function ensureMaterialIndexes(database, uploadDir, materialId, force = false) {
+  pruneStaleMaterialIndex(database, materialId);
   const files = database.all(
     `SELECT wma.work_material_id AS material_id,a.id AS attachment_id,a.stored_name,
       a.original_name,a.sha256
@@ -255,6 +298,8 @@ export function retrieveIndexedMaterials(database, question, limit = 6) {
          FROM assistant_material_chunks_fts f
          JOIN assistant_material_chunks c ON c.rowid=f.rowid
          JOIN work_materials m ON m.id=c.material_id
+         JOIN work_material_attachments wma ON wma.work_material_id=c.material_id
+           AND wma.attachment_id=c.attachment_id
          WHERE assistant_material_chunks_fts MATCH ?
          ORDER BY bm25(assistant_material_chunks_fts) LIMIT 120`,
         ftsTerms,
@@ -270,6 +315,8 @@ export function retrieveIndexedMaterials(database, question, limit = 6) {
          FROM assistant_material_bigrams_fts f
          JOIN assistant_material_chunks c ON c.rowid=f.rowid
          JOIN work_materials m ON m.id=c.material_id
+         JOIN work_material_attachments wma ON wma.work_material_id=c.material_id
+           AND wma.attachment_id=c.attachment_id
          WHERE assistant_material_bigrams_fts MATCH ?
          ORDER BY bm25(assistant_material_bigrams_fts),c.rowid LIMIT 120`,
         shortMatch,
@@ -330,8 +377,11 @@ export function materialIndexStatus(database) {
   return database.all(
     `SELECT f.attachment_id AS attachmentId,f.material_id AS materialId,a.original_name AS name,
       f.status,f.error,f.indexed_at AS indexedAt,
-      (SELECT COUNT(*) FROM assistant_material_chunks c WHERE c.attachment_id=f.attachment_id) AS chunks
+      (SELECT COUNT(*) FROM assistant_material_chunks c
+        WHERE c.material_id=f.material_id AND c.attachment_id=f.attachment_id) AS chunks
      FROM assistant_material_files f JOIN attachments a ON a.id=f.attachment_id
+     JOIN work_material_attachments wma ON wma.work_material_id=f.material_id
+       AND wma.attachment_id=f.attachment_id
      ORDER BY f.indexed_at DESC`,
   );
 }

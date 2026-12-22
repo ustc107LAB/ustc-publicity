@@ -3,6 +3,17 @@ import { fail } from './validation.mjs';
 
 // Only relays responses for an authenticated user's active request. No provider URL or key
 // is accepted here, and this transport never opens an outbound model connection.
+function relayReceipt(input) {
+  return JSON.stringify([
+    input.sequence,
+    input.status,
+    input.contentType,
+    input.chunk,
+    input.done === true,
+    input.failed === true,
+    input.reason,
+  ]);
+}
 export function createBrowserRelay() {
   const pending = new Map();
   function request({ userId, payload, images = [], signal, emit }) {
@@ -31,6 +42,7 @@ export function createBrowserRelay() {
         sequence: 0,
         bytes: 0,
         started: false,
+        lastReceipt: null,
         resolve,
         stream,
         streamController,
@@ -54,7 +66,12 @@ export function createBrowserRelay() {
   function receive(userId, requestId, input) {
     const item = pending.get(requestId);
     if (!item || item.userId !== userId) fail(404, '本机请求已结束或不存在');
-    if (input.sequence !== item.sequence) fail(409, '本机响应顺序有误');
+    if (input.sequence !== item.sequence) {
+      // A retried delivery can repeat a fragment whose acknowledgement was lost.
+      if (input.sequence === item.sequence - 1 && item.lastReceipt === relayReceipt(input))
+        return { ok: true };
+      fail(409, '本机响应顺序有误');
+    }
     if (input.failed === true) {
       item.stop(
         Object.assign(
@@ -87,11 +104,12 @@ export function createBrowserRelay() {
       fail(413, '模型响应片段过大');
     const chunk = Buffer.from(input.chunk || '', 'utf8');
     item.bytes += chunk.length;
-    if (item.bytes > 2 * 1024 * 1024 || (item.streamController.desiredSize ?? 0) < -256) {
+    if (item.bytes > 2 * 1024 * 1024) {
       item.stop(Object.assign(Error('本机模型响应超过大小限制'), { status: 413 }));
       fail(413, '本机模型响应超过大小限制');
     }
     item.sequence++;
+    item.lastReceipt = relayReceipt(input);
     if (!item.started) {
       item.started = true;
       item.resolve(

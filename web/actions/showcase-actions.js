@@ -1,4 +1,5 @@
 import { S } from '../state.js';
+import { apiUrl } from '../api-url.js';
 import { api } from '../api.js';
 import { createPageLoader } from '../list-paging.js';
 import { esc } from '../ui.js';
@@ -103,7 +104,7 @@ export async function handleShowcaseAction(action, button) {
       .querySelector('h2')
       ?.insertAdjacentHTML(
         'afterend',
-        `<div class="showcase-preview"><img src="/api/attachments/${encodeURIComponent(button.dataset.id)}?preview=1" alt="成果图片预览"></div>`,
+        `<div class="showcase-preview"><img src="${apiUrl('/api/attachments/' + encodeURIComponent(button.dataset.id) + '?preview=1')}" alt="成果图片预览"></div>`,
       );
     return true;
   }

@@ -32,6 +32,7 @@ import {
   parseWorkPlan,
   prepareWorkDocument,
   prepareWorkProposal,
+  workContextFrom,
   workInstructions,
   workPlanningContext,
   workSnapshot,
@@ -182,7 +183,7 @@ export function createAssistantWorkRoutes({
       const input = await body(req, 1024);
       if (!['chat', 'work'].includes(input.mode)) fail(400, '小宣模式无效');
       if (input.mode === conversation.operationMode) return { mode: input.mode };
-      if (hasInflight(user.id)) fail(409, '小宣正在回答，请等待本轮结束');
+      if (hasInflight(user.id, conversation.id)) fail(409, '小宣正在回答，请等待本轮结束');
       const updated = run(
         `UPDATE assistant_conversations SET operation_mode=? WHERE id=? AND user_id=?
          AND NOT EXISTS (SELECT 1 FROM assistant_messages WHERE conversation_id=?)`,
@@ -262,7 +263,7 @@ export function createAssistantWorkRoutes({
         proposal.attachmentIds || [],
       );
       // Held only across the execution itself; the CAS below decides who runs it.
-      acquireInflight(user.id);
+      acquireInflight(user.id, row.conversation_id);
       const locked = run(
         "UPDATE assistant_work_proposals SET status='executing' WHERE id=? AND user_id=? AND status='pending'",
         row.id,
@@ -327,7 +328,7 @@ export function createAssistantWorkRoutes({
         );
         throw error;
       } finally {
-        releaseInflight(user.id);
+        releaseInflight(user.id, row.conversation_id);
       }
       return {
         proposal: publicProposal(get('SELECT * FROM assistant_work_proposals WHERE id=?', row.id)),
@@ -339,6 +340,7 @@ export function createAssistantWorkRoutes({
     try {
       const question = str(input.question, '操作说明', 800);
       if (!input.conversationId || !UUID.test(input.conversationId)) fail(400, '对话编号无效');
+      const pageContext = workContextFrom(input.context);
       const conversation = conversationFor(user.id, input.conversationId);
       if (conversation.operationMode !== 'work')
         fail(409, '此对话属于 Chat 模式，请在 Work 模式开启新对话');
@@ -346,6 +348,7 @@ export function createAssistantWorkRoutes({
       const browserProvider = input.transport === 'browser';
       if (input.transport !== undefined && !['browser', 'server'].includes(input.transport))
         fail(400, '请求方式无效');
+      if (input.apiKey !== undefined) fail(400, '操作请求不能包含 API Key，请在模型设置中保存');
       const browserConfig = browserFor(user.id);
       if (browserProvider) {
         if (!browserConfig?.enabled || input.browserRevision !== browserConfig.revision)
@@ -359,10 +362,10 @@ export function createAssistantWorkRoutes({
         await assertPublicProvider(provider.endpoint, dnsLookup, allowedProviderHosts);
       const writingRequest = WRITING_REQUEST.test(question);
       const needsTaskContext =
-        !writingRequest || TASK_CONTEXT_REQUEST.test(question) || Boolean(input.context?.taskId);
+        !writingRequest || TASK_CONTEXT_REQUEST.test(question) || Boolean(pageContext.taskId);
       const context =
         preferences.shareLiveData && needsTaskContext
-          ? workPlanningContext(database, user, input.context || {})
+          ? workPlanningContext(database, user, pageContext)
           : '本轮没有发送实时任务数据；没有足够信息时只能写文稿或询问用户，不能猜测任务目标。';
       let catalog = preferences.shareMaterials ? writingCatalog(database) : [];
       let formatGuides = [];
@@ -375,7 +378,7 @@ export function createAssistantWorkRoutes({
         : [];
       let messages;
       rateLimit(user.id);
-      acquireInflight(user.id);
+      acquireInflight(user.id, conversation.id);
       const modelUsage = { prompt: 0, completion: 0 };
       let modelCalls = 0;
       let reasoningReported = false;
@@ -813,7 +816,7 @@ export function createAssistantWorkRoutes({
         clearTimeout(timeout);
         res.off('close', abortForDisconnect);
         if (browserProvider) controller.abort();
-        releaseInflight(user.id);
+        releaseInflight(user.id, conversation.id);
       }
     } finally {
       await attachmentService.removeIncomingUploads(uploaded);

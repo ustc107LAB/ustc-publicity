@@ -3,7 +3,7 @@ name: Source checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, qoder_sites]
 
 jobs:
   verify:
@@ -29,13 +29,18 @@ jobs:
             'PDF renderer cannot load WenQuanYi Zen Hei; check the Chinese font installation',
           );
           NODE
+      - run: npm run pretest
       - run: npm run format:check
       - run: npm run check:source
       - run: npm test
+      - run: npm run build:site
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
         env:
           UX_BROWSER_CHANNEL: chromium
       - run: npm run test:browser-model
+        env:
+          UX_BROWSER_CHANNEL: chromium
+      - run: npm run test:native-browser
         env:
           UX_BROWSER_CHANNEL: chromium

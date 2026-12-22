@@ -10,7 +10,8 @@ export async function verifyBrowserSemesterSummary({ browser, base, dir }) {
     requests = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('request', (request) => {
-    if (request.method() === 'POST') requests.push(new URL(request.url()).pathname);
+    if (request.method() === 'POST')
+      requests.push(new URL(request.url()).pathname.replace(/^\/functions\/v1\/app/, ''));
   });
   try {
     await page.goto(base);
@@ -41,7 +42,8 @@ export async function verifyBrowserSemesterSummary({ browser, base, dir }) {
       await page.evaluate(async () => (await import('/assistant-state.js')).operationMode()),
       'chat',
     );
-    const source = page.locator('.assistant-source[href^="/api/reports/my-semester?"]');
+    // The deployment package prefixes same-origin API paths, so match the suffix.
+    const source = page.locator('.assistant-source[href*="/api/reports/my-semester?"]');
     await source.waitFor();
     const download = await page.request.get(base + (await source.getAttribute('href')));
     assert.equal(download.status(), 200);

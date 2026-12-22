@@ -166,24 +166,99 @@ export async function streamingCompletion(response, onDelta, onUsage = () => {})
   }
 }
 
+function ipv6Groups(value) {
+  let text = String(value || '').toLowerCase();
+  const zone = text.indexOf('%');
+  if (zone >= 0) text = text.slice(0, zone);
+  const parts = text.split('::');
+  if (parts.length > 2) return null;
+  const parse = (part) => {
+    if (!part) return [];
+    const tokens = part.split(':');
+    const groups = [];
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (token.includes('.')) {
+        if (index !== tokens.length - 1) return null;
+        const octets = token.split('.').map(Number);
+        if (
+          octets.length !== 4 ||
+          octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)
+        )
+          return null;
+        groups.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(token)) return null;
+        groups.push(parseInt(token, 16));
+      }
+    }
+    return groups;
+  };
+  const head = parse(parts[0]);
+  const tail = parts.length === 2 ? parse(parts[1]) : [];
+  if (!head || !tail) return null;
+  if (parts.length === 2) {
+    const missing = 8 - head.length - tail.length;
+    if (missing < 1) return null;
+    return [...head, ...Array(missing).fill(0), ...tail];
+  }
+  return head.length === 8 ? head : null;
+}
+
+function privateIPv4FromGroups(high, low) {
+  return privateHostname(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+}
+
+function privateIPv6(value) {
+  const groups = ipv6Groups(value);
+  if (!groups) return true;
+  // :: (unspecified) and ::1 (loopback).
+  if (groups.slice(0, 7).every((group) => group === 0)) return true;
+  // IPv4-mapped ::ffff:0:0/96.
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff)
+    return privateIPv4FromGroups(groups[6], groups[7]);
+  // Deprecated IPv4-compatible ::/96; :: and ::1 were handled above.
+  if (groups.slice(0, 6).every((group) => group === 0))
+    return privateIPv4FromGroups(groups[6], groups[7]);
+  // NAT64 well-known 64:ff9b::/96 and local-use 64:ff9b:1::/48 are not public unicast.
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b) return true;
+  // Unique local fc00::/7, link-local fe80::/10, deprecated site-local fec0::/10.
+  if ((groups[0] & 0xfe00) === 0xfc00) return true;
+  if ((groups[0] & 0xffc0) === 0xfe80) return true;
+  if ((groups[0] & 0xffc0) === 0xfec0) return true;
+  // Multicast ff00::/8.
+  if ((groups[0] & 0xff00) === 0xff00) return true;
+  // Discard-only 100::/64 and documentation 2001:db8::/32.
+  if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true;
+  if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true;
+  // 6to4 2002::/16 embeds an IPv4 address in groups 1 and 2.
+  if (groups[0] === 0x2002) return privateIPv4FromGroups(groups[1], groups[2]);
+  return false;
+}
+
 function privateHostname(hostname) {
-  const value = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const value = String(hostname || '')
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
   if (value === 'localhost' || value.endsWith('.localhost') || value.endsWith('.local'))
     return true;
-  if (isIP(value) === 4) {
-    const [a, b] = value.split('.').map(Number);
+  const family = isIP(value);
+  if (family === 4) {
+    const [a, b, c] = value.split('.').map(Number);
     return (
       a === 0 ||
       a === 10 ||
+      (a === 100 && b >= 64 && b <= 127) ||
       a === 127 ||
       (a === 169 && b === 254) ||
       (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 0 && c === 0) ||
       (a === 192 && b === 168) ||
+      (a === 198 && (b === 18 || b === 19)) ||
       a >= 224
     );
   }
-  if (isIP(value) === 6)
-    return value === '::1' || value === '::' || /^f[cd]/.test(value) || /^fe[89ab]/.test(value);
+  if (family === 6) return privateIPv6(value);
   return false;
 }
 
@@ -191,15 +266,15 @@ function privateAddress(address) {
   let value = String(address || '')
     .toLowerCase()
     .replace(/^\[|\]$/g, '');
-  if (isIP(value) === 6) value = new URL(`https://[${value}]/`).hostname.slice(1, -1);
-  // URL normalizes mapped IPv4 literals to two hexadecimal IPv6 groups.
-  const mapped = value.match(/^::ffff:([a-f0-9]{1,4}):([a-f0-9]{1,4})$/);
-  if (mapped) {
-    const high = parseInt(mapped[1], 16),
-      low = parseInt(mapped[2], 16);
-    value = `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  if (isIP(value) === 6) {
+    try {
+      // URL canonicalization expands/collapses IPv6 forms such as 0:0:0:0:0:ffff:7f00:1.
+      value = new URL(`https://[${value}]/`).hostname.slice(1, -1);
+    } catch {
+      return true;
+    }
   }
-  return privateHostname(value.replace(/^::ffff:/, ''));
+  return privateHostname(value);
 }
 
 export function providerEndpoint(value, allowLocal = false) {

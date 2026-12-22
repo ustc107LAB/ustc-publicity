@@ -82,6 +82,7 @@ function validateDatabase(path, attachments) {
   try {
     const integrity = db.prepare('PRAGMA integrity_check').get();
     if (integrity.integrity_check !== 'ok') throw Error('备份数据库完整性检查失败');
+    if (db.prepare('PRAGMA foreign_key_check').all().length) throw Error('备份数据库关联检查失败');
     const tables = new Set(
       db
         .prepare("SELECT name FROM sqlite_master WHERE type='table'")
@@ -158,11 +159,17 @@ function main() {
       // Keep a partial replacement aside and put the former live data back whenever possible.
       try {
         const priorDatabase = join(rollback, databaseName),
-          priorUploads = join(rollback, 'uploads');
+          priorUploads = join(rollback, 'uploads'),
+          priorWal = join(rollback, databaseName + '-wal'),
+          priorShm = join(rollback, databaseName + '-shm');
         if (existsSync(priorDatabase)) {
           moveIfExists(database, join(rollback, 'failed-restored-' + databaseName));
           moveIfExists(priorDatabase, database);
         }
+        // The WAL and SHM files belong to the original database state; restore them
+        // too so committed transactions that lived only in the WAL are not lost.
+        moveIfExists(priorWal, database + '-wal');
+        moveIfExists(priorShm, database + '-shm');
         if (existsSync(priorUploads)) {
           moveIfExists(uploads, join(rollback, 'failed-restored-uploads'));
           moveIfExists(priorUploads, uploads);

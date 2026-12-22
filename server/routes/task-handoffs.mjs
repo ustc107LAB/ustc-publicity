@@ -22,6 +22,9 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
         // Body parsing yields to other requests; authorize against the rows we write.
         const task = domain.taskExists(transferMatch[1]);
         domain.requireMutable(task);
+        const actor = get('SELECT * FROM users WHERE id=?', user.id);
+        if (!actor || actor.status !== 'approved') fail(403, '账号已停用，请重新登录');
+        requireMinister(actor);
         const target = get(
           "SELECT id,name,nickname FROM users WHERE id=? AND status='approved' AND access_role IN ('minister','vice_minister')",
           input.userId,
@@ -39,7 +42,7 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
         record(
           db,
           task.id,
-          user.id,
+          actor.id,
           '交接任务负责人',
           `${task.title} → ${target.nickname || target.name}`,
         );
@@ -50,7 +53,7 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
         ))
           recipients.add(claim.user_id);
         for (const recipient of recipients)
-          if (recipient !== user.id)
+          if (recipient !== actor.id)
             notify(run, {
               userId: recipient,
               taskId: task.id,
@@ -69,9 +72,6 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
         dependencyMatch[1],
       );
       if (!target) fail(404, '岗位不存在');
-      const task = domain.taskExists(target.task_id);
-      requireTaskOwnerOrMinister(task, user);
-      domain.requireMutable(task);
       const input = await body(req, 2048);
       return transaction(db, () => {
         const target = get(
@@ -80,7 +80,9 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
         );
         if (!target) fail(404, '岗位不存在');
         const task = domain.taskExists(target.task_id);
-        requireTaskOwnerOrMinister(task, user);
+        const actor = get('SELECT * FROM users WHERE id=?', user.id);
+        if (!actor || actor.status !== 'approved') fail(403, '账号已停用，请重新登录');
+        requireTaskOwnerOrMinister(task, actor);
         domain.requireMutable(task);
         const sourceId = input.dependsOnSlotId || null;
         if (sourceId) {
@@ -109,7 +111,7 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
         record(
           db,
           task.id,
-          user.id,
+          actor.id,
           '调整岗位交接',
           `${target.name}：${sourceId ? '设置前置岗位' : '取消前置岗位'}`,
         );
@@ -123,18 +125,18 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
         blockerMatch[1],
       );
       if (!claim) fail(404, '认领不存在');
-      const task = domain.taskExists(claim.task_id);
-      if (claim.user_id !== user.id && !canManageTask(user, task)) fail(403, '无权调整阻塞状态');
       if (!['active', 'revision'].includes(claim.status)) fail(409, '当前岗位不能报告阻塞');
       const input = await body(req, 2048);
       const reason = str(input.reason, '受阻原因', 500, true);
       return transaction(db, () => {
         const current = get('SELECT * FROM claims WHERE id=?', claim.id);
         const currentTask = domain.taskExists(claim.task_id);
+        const actor = get('SELECT * FROM users WHERE id=?', user.id);
+        if (!actor || actor.status !== 'approved') fail(403, '账号已停用，请重新登录');
         domain.requireActive(currentTask);
         if (!current || !['active', 'revision'].includes(current.status))
           fail(409, '当前岗位不能报告阻塞');
-        if (current.user_id !== user.id && !canManageTask(user, currentTask))
+        if (current.user_id !== actor.id && !canManageTask(actor, currentTask))
           fail(403, '无权调整阻塞状态');
         run(
           'UPDATE claims SET blocker_reason=?,blocker_since=? WHERE id=?',
@@ -144,19 +146,19 @@ export function createTaskHandoffRoutes({ db, get, all, run, domain }) {
         );
         record(
           db,
-          task.id,
-          user.id,
+          currentTask.id,
+          actor.id,
           reason ? '报告岗位受阻' : '解除岗位受阻',
           `${claim.slot_name}${reason ? '：' + reason : ''}`,
         );
-        if (reason && task.created_by !== user.id)
+        if (reason && currentTask.created_by !== actor.id)
           notify(run, {
-            userId: task.created_by,
-            taskId: task.id,
+            userId: currentTask.created_by,
+            taskId: currentTask.id,
             claimId: claim.id,
             type: 'task-blocked',
             title: '岗位需要协助',
-            content: `《${task.title}》的「${claim.slot_name}」受阻：${reason}`,
+            content: `《${currentTask.title}》的「${claim.slot_name}」受阻：${reason}`,
             dedupeKey: `task-blocked:${claim.id}:${id()}`,
           });
         return { ok: true };

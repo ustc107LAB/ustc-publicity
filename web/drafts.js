@@ -1,4 +1,5 @@
 import { S } from './state.js';
+import { apiUrl } from './api-url.js';
 import { esc, notify } from './ui.js';
 const types = new Set(['create', 'edit', 'submit', 'material']);
 const memory = new Map();
@@ -8,12 +9,13 @@ const remoteTimers = new Map();
 const remoteSnapshots = new Map();
 const remoteVersions = new Map();
 const remoteConflicts = new Map();
+const remoteWriteGenerations = new Map();
 function remoteKey(form) {
   const source = form.querySelector('[name="sourceTaskId"]')?.value || '';
   return `${form.dataset.form}:${form.dataset.id || source || 'new'}`;
 }
 function remoteUrl(key) {
-  return `/api/drafts?key=${encodeURIComponent(key)}`;
+  return apiUrl(`/api/drafts?key=${encodeURIComponent(key)}`);
 }
 function queueRemote(key, method, content) {
   const [owner, draft] = key.split('|');
@@ -24,6 +26,7 @@ function queueRemote(key, method, content) {
       if (S.me?.id !== owner) return;
       // Queued saves must also stop after a conflict, including queued deletes.
       if (remoteConflicts.has(key)) throw Error('draft_conflict');
+      remoteWriteGenerations.set(key, (remoteWriteGenerations.get(key) || 0) + 1);
       const version = remoteVersions.get(key) ?? 0;
       const response = await fetch(
         remoteUrl(draft) + (method === 'DELETE' ? `&revision=${version}` : ''),
@@ -31,7 +34,8 @@ function queueRemote(key, method, content) {
           method,
           credentials: 'same-origin',
           keepalive: true,
-          headers: method === 'PUT' ? { 'Content-Type': 'application/json' } : {},
+          // The backend validates Content-Type on every write, including empty DELETEs.
+          headers: { 'Content-Type': 'application/json' },
           body:
             method === 'PUT' ? JSON.stringify({ content, expectedRevision: version }) : undefined,
         },
@@ -223,20 +227,25 @@ export function attachDraft(form) {
   form.prepend(status);
   const restoredSnapshot = JSON.stringify(snapshotForm(form));
   const userId = S.me?.id;
+  const readGeneration = remoteWriteGenerations.get(form._remoteDraftKey) || 0;
   fetch(remoteUrl(remoteKey(form)), { credentials: 'same-origin' })
     .then(async (response) => {
       if (!response.ok) throw Error('草稿读取失败');
       return response.json();
     })
     .then((remote) => {
+      if (!form._draftReady || S.me?.id !== userId) return;
+      form._remoteLoaded = true;
+      // The opening GET may describe the state before a save, deletion or conflict.
+      // Only that write's response can update its revision and conflict snapshot.
+      if ((remoteWriteGenerations.get(form._remoteDraftKey) || 0) !== readGeneration) return;
       if (remoteConflicts.has(form._remoteDraftKey)) {
         remoteConflicts.set(form._remoteDraftKey, remote);
         showConflict(form);
         return;
       }
       remoteVersions.set(form._remoteDraftKey, remote.revision || 0);
-      form._remoteLoaded = true;
-      if (!form._draftReady || S.me?.id !== userId || form._draftTouched) return;
+      if (form._draftTouched) return;
       if (JSON.stringify(snapshotForm(form)) !== restoredSnapshot) return;
       const remoteTime = Date.parse(remote.updatedAt || '') || 0;
       if (remote.content && remoteTime > (saved?.savedAt || 0)) {

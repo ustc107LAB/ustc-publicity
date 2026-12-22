@@ -5,6 +5,10 @@ import { S } from '../web/state.js';
 import { api, ApiError } from '../web/api.js';
 import { createPageLoader, cancelPageLoads } from '../web/list-paging.js';
 import { attachDraft, saveDraft, clearDraft, registerDraftEvents } from '../web/drafts.js';
+import { createApp } from '../server/app.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 function globals(t, values) {
   for (const [key, value] of Object.entries(values)) {
@@ -20,6 +24,95 @@ function globals(t, values) {
     Object.assign(S, state);
   });
 }
+
+test('clearing a browser draft deletes its account copy through the real HTTP boundary', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'publicity-browser-draft-http-'));
+  const app = createApp({
+    demo: true,
+    database: ':memory:',
+    uploadDir: join(directory, 'uploads'),
+  });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    app.close();
+    await new Promise((resolve) => app.server.close(resolve));
+    app.db.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const origin = `http://127.0.0.1:${app.server.address().port}`;
+  const transport = globalThis.fetch;
+  const login = await transport(origin + '/api/web/demo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', origin },
+    body: JSON.stringify({ account: 'minister' }),
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.getSetCookie()[0].split(';')[0];
+  const user = (await login.json()).user;
+  const pending = new Set(),
+    requests = [],
+    storage = new Map();
+  globals(t, {
+    document: { createElement: () => ({ setAttribute() {} }) },
+    sessionStorage: {
+      getItem: (key) => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
+    },
+    fetch: (path, options = {}) => {
+      const promise = transport(origin + path, {
+        ...options,
+        headers: { ...options.headers, cookie, origin },
+      }).then((response) => {
+        requests.push({ method: options.method || 'GET', status: response.status });
+        return response;
+      });
+      pending.add(promise);
+      void promise.finally(() => pending.delete(promise));
+      return promise;
+    },
+  });
+  S.me = user;
+  async function settle() {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await delay(0);
+      await Promise.all([...pending]);
+    }
+  }
+  const status = {
+    innerHTML: '',
+    setAttribute() {},
+    get textContent() {
+      return this.innerHTML;
+    },
+    set textContent(value) {
+      this.innerHTML = value;
+    },
+  };
+  const field = { name: 'title', type: 'text', value: '', closest: () => null };
+  const form = {
+    dataset: { form: 'create' },
+    elements: [field],
+    querySelector: (selector) => (selector === '.draft-status' ? status : null),
+    querySelectorAll: () => [],
+    prepend() {},
+  };
+  attachDraft(form);
+  await settle();
+  field.value = '提交成功后需要清除的账号草稿';
+  saveDraft(form, true);
+  await settle();
+  const read = async () =>
+    (await transport(origin + '/api/drafts?key=create:new', { headers: { cookie } })).json();
+  assert.equal((await read()).content.fields.title[0], field.value);
+  clearDraft(form);
+  await settle();
+  assert.deepEqual(
+    requests.find((request) => request.method === 'DELETE'),
+    { method: 'DELETE', status: 200 },
+  );
+  assert.equal((await read()).content, null);
+});
 
 for (const change of ['account', 'route', 'list', 'cursor', 'filter', 'cancel'])
   test(`分页在 ${change} 变化后丢弃晚到的响应`, async (t) => {
@@ -207,4 +300,109 @@ for (const choice of ['local', 'remote'])
     clearDraft(form);
     await delay(0);
     assert.equal(writes.length, count);
+  });
+
+for (const scenario of ['save', 'delete', 'conflict'])
+  test(`晚到的草稿读取不能覆盖 ${scenario} 后的账号版本`, async (t) => {
+    const initialRead = Promise.withResolvers();
+    const storage = new Map();
+    let reads = 0,
+      revision = 0,
+      content = null,
+      click;
+    const writes = [];
+    function makeForm() {
+      const status = {
+        innerHTML: '',
+        get textContent() {
+          return this.innerHTML;
+        },
+        set textContent(value) {
+          this.innerHTML = value;
+        },
+        setAttribute() {},
+      };
+      const field = { name: 'title', type: 'text', value: '', closest: () => null };
+      const form = {
+        dataset: { form: 'create', id: `late-read-${scenario}` },
+        elements: [field],
+        querySelector: (selector) => (selector === '.draft-status' ? status : null),
+        querySelectorAll: () => [],
+        prepend() {},
+      };
+      return { form, field, status };
+    }
+    const dialog = {
+      addEventListener(type, handler) {
+        if (type === 'click') click = handler;
+      },
+      close() {},
+    };
+    globals(t, {
+      document: {
+        createElement: () => ({ setAttribute() {} }),
+        querySelector: () => dialog,
+        addEventListener() {},
+      },
+      window: { addEventListener() {} },
+      sessionStorage: {
+        getItem: (key) => storage.get(key),
+        setItem: (key, value) => storage.set(key, value),
+        removeItem: (key) => storage.delete(key),
+      },
+      fetch: async (url, options = {}) => {
+        if (!options.method) {
+          reads++;
+          const snapshot = { revision, content, updatedAt: new Date().toISOString() };
+          if (reads === (scenario === 'delete' ? 2 : 1)) await initialRead.promise;
+          return Response.json(snapshot);
+        }
+        const expected =
+          options.method === 'PUT'
+            ? JSON.parse(options.body).expectedRevision
+            : Number(new URL(url, 'http://localhost').searchParams.get('revision'));
+        writes.push({ method: options.method, expected });
+        if (expected !== revision) return Response.json({}, { status: 409 });
+        content = options.method === 'PUT' ? JSON.parse(options.body).content : null;
+        revision = options.method === 'PUT' ? revision + 1 : 0;
+        return Response.json({ revision });
+      },
+    });
+    S.me = { id: `late-read-user-${scenario}` };
+    const first = makeForm();
+    attachDraft(first.form);
+    registerDraftEvents();
+    await delay(0);
+    if (scenario === 'conflict') {
+      revision = 1;
+      content = { fields: { title: ['另一设备'] }, slots: [], files: [] };
+    }
+    first.field.value = '本机第一版';
+    saveDraft(first.form, true);
+    await delay(0);
+    await delay(0);
+    let selected = first;
+    if (scenario === 'delete') {
+      selected = makeForm();
+      attachDraft(selected.form);
+      await delay(0);
+      clearDraft(first.form);
+      await delay(0);
+      assert.equal(content, null);
+    }
+    initialRead.resolve();
+    await delay(0);
+    await delay(0);
+    if (scenario === 'conflict') {
+      const button = { dataset: { draftChoice: 'local' }, closest: () => first.form };
+      click({ target: { closest: () => button } });
+    } else {
+      selected.field.value = '本机第二版';
+      saveDraft(selected.form, true);
+    }
+    await delay(0);
+    await delay(0);
+    assert.equal(content.fields.title[0], scenario === 'conflict' ? '本机第一版' : '本机第二版');
+    assert.equal(writes.at(-1).expected, scenario === 'delete' ? 0 : 1);
+    assert.doesNotMatch(selected.status.innerHTML, /data-draft-choice/);
   });

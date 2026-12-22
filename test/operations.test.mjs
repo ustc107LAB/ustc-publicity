@@ -146,6 +146,52 @@ test('后台截止提醒无需打开任务列表即可生成且保持去重', ()
   }
 });
 
+test('原生只读请求跳过启动扫描，任务列表仍可按需补做提醒', () => {
+  const db = openStore(':memory:');
+  seedDemo(db);
+  const statements = createStatements(db);
+  const task = statements.get('SELECT id FROM tasks ORDER BY rowid LIMIT 1');
+  const slot = statements.get(
+    'SELECT id FROM slots WHERE task_id=? ORDER BY rowid LIMIT 1',
+    task.id,
+  );
+  statements.run(
+    'UPDATE tasks SET deadline=? WHERE id=?',
+    new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    task.id,
+  );
+  statements.run(
+    'INSERT INTO claims (id,slot_id,user_id,status,created_at,updated_at) VALUES (?,?,?,?,?,?)',
+    id(),
+    slot.id,
+    'member-b',
+    'active',
+    now(),
+    now(),
+  );
+  const reminders = createDeadlineReminderService({
+    db,
+    ...statements,
+    intervalMs: 60000,
+    startupScan: false,
+  });
+  try {
+    assert.equal(
+      statements.get("SELECT COUNT(*) AS n FROM notifications WHERE type='deadline'").n,
+      0,
+    );
+    assert.equal(reminders.enqueueIfStale('member-b'), 1);
+    assert.equal(
+      statements.get("SELECT COUNT(*) AS n FROM notifications WHERE type='deadline'").n,
+      1,
+    );
+    assert.equal(reminders.enqueueIfStale('member-b'), 0);
+  } finally {
+    reminders.close();
+    db.close();
+  }
+});
+
 test('成员可单独设置截止提醒和每日摘要，摘要每天只产生一次', () => {
   const db = openStore(':memory:');
   seedDemo(db);

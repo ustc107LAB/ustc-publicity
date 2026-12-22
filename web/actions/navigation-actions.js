@@ -68,7 +68,7 @@ async function performNavigationAction(action, button) {
     return;
   }
   if (action === 'nav') {
-    if (button.dataset.view === 'review') S.reviewTask = null;
+    S.reviewTask = null;
     rememberList();
     if (location.hash === '#' + button.dataset.view) await navigate();
     else location.hash = button.dataset.view;
@@ -109,7 +109,7 @@ async function performNavigationAction(action, button) {
     return;
   }
   if (action === 'metric') {
-    if (button.dataset.view === 'review') S.reviewTask = null;
+    S.reviewTask = null;
     rememberList();
     S.nextListState = {
       view: button.dataset.view,

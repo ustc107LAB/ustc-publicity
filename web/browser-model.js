@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { apiUrl } from './api-url.js';
 
 const browserImageMime = new Map([
   ['png', 'image/png'],
@@ -40,7 +41,7 @@ async function imageDataUrl(file) {
 
 async function embeddedImageDataUrl(requestId, index, signal) {
   if (!/^[a-f0-9-]{36}$/i.test(requestId || '')) throw Error('文档内图片附件请求无效');
-  const response = await fetch(`/api/assistant/browser-image/${requestId}/${index}`, {
+  const response = await fetch(apiUrl(`/api/assistant/browser-image/${requestId}/${index}`), {
     credentials: 'same-origin',
     cache: 'no-store',
     signal,
@@ -163,17 +164,66 @@ export async function testBrowserModel(config) {
   }
 }
 
+// Each relay POST is a full Function invocation that reloads the workspace, so
+// per-token uploads exhaust the platform database rate limit during one answer.
+const RELAY_FLUSH_MS = 1500;
+const RELAY_FLUSH_CHARS = 8192;
+const RELAY_SEND_ATTEMPTS = 3;
+const RELAY_FAILURE_ATTEMPTS = 3;
+const RELAY_RETRY_BASE_MS = 500;
+
+function browserFailureReason(error) {
+  const message = String(error?.message || '');
+  if (message.includes('图片附件')) return 'image';
+  if (message.includes('模型响应过大')) return 'too-large';
+  return '';
+}
+
+function waitForRetry(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
+}
+
+function retryableRelayFailure(error) {
+  if (!error || error.name === 'AbortError') return false;
+  if (typeof error.status === 'number')
+    return [408, 425, 429, 500, 502, 503, 504].includes(error.status);
+  // Network failures from fetch surface as TypeError; ApiError carries a status.
+  return error.name !== 'ApiError';
+}
+
 // The backend supplies permission-filtered context and tools. Only this browser adds its Key.
 export async function relayBrowserModel(event, config, signal, files = []) {
   let sequence = 0;
   let reader;
-  const send = (data) =>
-    api(
-      '/api/assistant/browser-response/' + encodeURIComponent(event.requestId),
-      'POST',
-      { sequence: sequence++, ...data },
-      { signal },
-    );
+  const path = '/api/assistant/browser-response/' + encodeURIComponent(event.requestId || '');
+  // The sequence advances only after the platform acknowledges the fragment, so a
+  // retry repeats the same delivery instead of desynchronising the relay.
+  const post = (data, postSignal = signal) =>
+    api(path, 'POST', { sequence, ...data }, { signal: postSignal });
+  const send = async (data) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await post(data);
+        sequence++;
+        return;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (attempt + 1 >= RELAY_SEND_ATTEMPTS || !retryableRelayFailure(error)) throw error;
+        await waitForRetry(RELAY_RETRY_BASE_MS * (attempt + 1), signal);
+      }
+    }
+  };
   try {
     if (!/^[a-f0-9-]{36}$/i.test(event.requestId) || !config) throw Error('本机配置不可用');
     const response = await requestModel(
@@ -204,32 +254,54 @@ export async function relayBrowserModel(event, config, signal, files = []) {
     reader = response.body.getReader();
     const decoder = new TextDecoder();
     let bytes = 0;
+    let pending = '';
+    let lastFlush = Date.now();
+    const flush = async () => {
+      if (!pending) return;
+      const text = pending;
+      pending = '';
+      lastFlush = Date.now();
+      await send({ chunk: text });
+    };
     while (true) {
       const { value, done } = await reader.read();
       bytes += value?.byteLength || 0;
       if (bytes > 2 * 1024 * 1024) throw Error('模型响应过大');
-      const text = decoder.decode(value, { stream: !done });
-      for (let offset = 0; offset < text.length; ) {
-        let end = Math.min(offset + 8192, text.length);
-        if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
-        await send({ chunk: text.slice(offset, end) });
-        offset = end;
+      pending += decoder.decode(value, { stream: !done });
+      while (pending.length >= RELAY_FLUSH_CHARS) {
+        let end = RELAY_FLUSH_CHARS;
+        if (/[\uD800-\uDBFF]/.test(pending[end - 1])) end--;
+        const text = pending.slice(0, end);
+        pending = pending.slice(end);
+        lastFlush = Date.now();
+        await send({ chunk: text });
       }
+      if (pending && Date.now() - lastFlush >= RELAY_FLUSH_MS) await flush();
       if (done) {
+        await flush();
         await send({ done: true });
         break;
       }
     }
   } catch (error) {
-    if (!signal.aborted) {
-      // Do not forward provider errors, URLs, or keys to the workspace.
-      try {
-        await send({
-          failed: true,
-          ...(error.message?.includes('图片附件') ? { reason: 'image' } : {}),
-        });
-      } catch {
-        /* The parent request may already be closed. */
+    if (!signal?.aborted) {
+      // Do not forward provider errors, URLs, or keys to the workspace. Report at
+      // the unacknowledged sequence so the server stops waiting immediately, and
+      // keep retrying the terminal sentinel until the platform records it.
+      const reason = browserFailureReason(error);
+      const failure = { failed: true, ...(reason ? { reason } : {}) };
+      for (let attempt = 0; attempt < RELAY_FAILURE_ATTEMPTS && !signal?.aborted; attempt++) {
+        try {
+          await post(failure, new AbortController().signal);
+          break;
+        } catch (deliveryError) {
+          if (attempt + 1 >= RELAY_FAILURE_ATTEMPTS || !retryableRelayFailure(deliveryError)) break;
+          try {
+            await waitForRetry(RELAY_RETRY_BASE_MS * (attempt + 1), signal);
+          } catch {
+            break;
+          }
+        }
       }
     }
   } finally {

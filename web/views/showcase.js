@@ -1,4 +1,5 @@
 import { S } from '../state.js';
+import { apiUrl } from '../api-url.js';
 import { $, attachmentList, esc, fmt, isMinister } from '../ui.js';
 import { materialsTabs } from './materials.js';
 
@@ -66,7 +67,7 @@ export function renderShowcaseResults() {
         .querySelector('h2')
         ?.insertAdjacentHTML(
           'beforebegin',
-          `<img class="showcase-thumb" loading="lazy" decoding="async" src="/api/attachments/${encodeURIComponent(thumbnail.id)}?thumbnail=1" alt="${esc(item.taskTitle)}的缩略图">`,
+          `<img class="showcase-thumb" loading="lazy" decoding="async" src="${apiUrl('/api/attachments/' + encodeURIComponent(thumbnail.id) + '?thumbnail=1')}" alt="${esc(item.taskTitle)}的缩略图">`,
         );
     element
       .querySelector('h2')

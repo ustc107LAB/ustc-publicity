@@ -25,6 +25,8 @@ export const assets = Object.freeze({
   '/views/assistant-settings.js': 'views/assistant-settings.js',
   '/ui.js': 'ui.js',
   '/api.js': 'api.js',
+  '/api-url.js': 'api-url.js',
+  '/native-transfers.js': 'native-transfers.js',
   '/list-paging.js': 'list-paging.js',
   '/browser-model.js': 'browser-model.js',
   '/router.js': 'router.js',

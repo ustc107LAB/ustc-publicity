@@ -37,6 +37,18 @@ const {
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean),
+  ...(process.env.SITE_PROXY_SECRET
+    ? {
+        siteProxy: {
+          secret: process.env.SITE_PROXY_SECRET,
+          origins: process.env.SITE_PUBLIC_ORIGINS,
+        },
+        publicOrigins: String(process.env.SITE_PUBLIC_ORIGINS || '')
+          .split(',')
+          .map((value) => value.trim())
+          .filter(Boolean),
+      }
+    : {}),
   trustedProxyAddresses: String(process.env.TRUSTED_PROXY_ADDRESSES || '')
     .split(',')
     .map((value) => value.trim())

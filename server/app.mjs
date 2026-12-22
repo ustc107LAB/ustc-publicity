@@ -31,6 +31,7 @@ const packageVersion = JSON.parse(
 
 // Composition root: initialize per-instance resources and wire feature routes.
 export function createApp({
+  httpServerFactory = createHttpServer,
   database = ':memory:',
   demo = false,
   inviteCode = '',
@@ -38,6 +39,7 @@ export function createApp({
   secureCookies = false,
   trustProxy = false,
   trustedProxyAddresses = [],
+  throttleByIp = true,
   uploadDir,
   llmApiKey = '',
   llmBaseUrl = 'https://api.llm.ustc.edu.cn/v1',
@@ -49,8 +51,10 @@ export function createApp({
   assistantAllowedHosts = [],
   assistantBrowserOrigins = ['https://api.llm.ustc.edu.cn'],
   publicOrigins = [],
+  siteProxy,
   requestTimeoutMs = 10 * 60 * 1000,
   reminderIntervalMs = 15 * 60 * 1000,
+  startupReminderScan = true,
   automaticBackupDir = '',
   automaticBackupIntervalHours = 0,
   automaticBackupRetention = 14,
@@ -93,6 +97,7 @@ export function createApp({
     all,
     run,
     intervalMs: reminderIntervalMs,
+    startupScan: startupReminderScan,
   });
   const backupService = createBackupService({ db, all, uploadDir });
   const materialIndexJobs = createMaterialIndexJobs({ db, get, all, run }, uploadDir);
@@ -112,6 +117,7 @@ export function createApp({
     secureCookies,
     trustProxy,
     trustedProxyAddresses,
+    throttleByIp,
   });
   const taskRoutes = createTaskRoutes({ ...databaseContext, uploadDir, deadlineReminders });
   const assistantRoutes = createAssistantRoutes({
@@ -256,11 +262,12 @@ export function createApp({
     );
   }
   return {
-    server: createHttpServer(dispatch, {
+    server: httpServerFactory(dispatch, {
       observability,
       requestTimeoutMs,
       connectOrigins: browserOrigins,
       publicOrigins,
+      siteProxy,
     }),
     db,
     close() {
